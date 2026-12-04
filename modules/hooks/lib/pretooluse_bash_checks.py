@@ -90,6 +90,7 @@ def git_workflow_check(data: dict) -> "hd.Result":
     try:
         with redirect_stderr(buf):
             egw.check_destructive_git(command, data.get("cwd"))
+            egw.check_git_rules(command, data.get("cwd"))
             if not branch:
                 return hd.Result()
             if egw.is_commit_command(command):
