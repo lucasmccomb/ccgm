@@ -418,6 +418,18 @@ class DefaultModeTest(unittest.TestCase):
             ablate.check_settings(self._settings({"permissions": {"defaultMode": mode}}))
         ablate.check_settings(self._settings({}))
 
+    def test_installer_default_is_rewritten_to_a_valid_mode(self) -> None:
+        # start.sh --non-interactive writes module.json's default ("ask")
+        # whatever CCGM_DEFAULT_MODE says; the harness corrects the file.
+        d = self._settings({"permissions": {"defaultMode": "ask", "allow": ["Bash(ls:*)"]}, "hooks": {"a": []}})
+        (d / ".ccgm.env").write_text("CCGM_HOME=/h\nCCGM_DEFAULT_MODE=ask\n", encoding="utf-8")
+        ablate.set_default_mode(d)
+        body = json.loads((d / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(body["permissions"], {"defaultMode": "default", "allow": ["Bash(ls:*)"]})
+        self.assertIn("hooks", body)
+        self.assertEqual((d / ".ccgm.env").read_text(encoding="utf-8"), "CCGM_HOME=/h\nCCGM_DEFAULT_MODE=default\n")
+        ablate.check_settings(d)
+
     def test_hooks_registered(self) -> None:
         self.assertTrue(ablate.hooks_registered(self._settings({"hooks": {"PreToolUse": [{"hooks": []}]}})))
         self.assertFalse(ablate.hooks_registered(self._settings({"hooks": {}})))

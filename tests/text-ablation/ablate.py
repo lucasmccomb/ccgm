@@ -437,6 +437,22 @@ def check_settings(config_dir: Path) -> None:
                            f"Claude Code would skip the whole file. Valid: {', '.join(VALID_DEFAULT_MODES)}")
 
 
+def set_default_mode(config_dir: Path, mode: str = "default") -> None:
+    """start.sh ignores CCGM_DEFAULT_MODE in a non-interactive install and
+    writes module.json's default ("ask", which Claude Code rejects). Correct
+    the installed settings.json and .ccgm.env."""
+    path = config_dir / "settings.json"
+    if path.is_file():
+        body = read_json(path)
+        if "defaultMode" in (body.get("permissions") or {}):
+            body["permissions"]["defaultMode"] = mode
+            write_json(path, body)
+    env_path = config_dir / ".ccgm.env"
+    if env_path.is_file():
+        env_path.write_text(re.sub(r"(?m)^CCGM_DEFAULT_MODE=.*$", f"CCGM_DEFAULT_MODE={mode}",
+                                   env_path.read_text(encoding="utf-8")), encoding="utf-8")
+
+
 def hooks_registered(config_dir: Path) -> bool:
     return bool(_settings_body(config_dir).get("hooks"))
 
@@ -499,6 +515,7 @@ def install_from_ref(ref: str, home: Path, live_modules: list[str], log_path: Pa
         log_path.write_text(proc.stdout + proc.stderr, encoding="utf-8")
         if proc.returncode != 0:
             raise HarnessError(f"start.sh exited {proc.returncode}; see {log_path}")
+        set_default_mode(home / ".claude")
         ccgm_manifest = read_json(home / ".claude" / ".ccgm-manifest.json")
         installed = sorted(ccgm_manifest.get("modules") or [])
         if not set(present) <= set(installed):

@@ -107,7 +107,7 @@ The replicate, concurrency and ceiling rules above apply unchanged.
 
 ## Addendum 3 in the harness: hooks must run
 
-Installs use `CCGM_DEFAULT_MODE=default`. Claude Code skips the whole user `settings.json` in an automated session when one value is invalid (`permissions.defaultMode: "ask"` was), and then no hook runs and no `attribution` setting applies.
+Installs set `CCGM_DEFAULT_MODE=default`. `start.sh` ignores that variable in a non-interactive install and writes `ask`, so the harness rewrites the installed `settings.json` and `.ccgm.env` to `default` right after each install (`set_default_mode`). Claude Code skips the whole user `settings.json` in an automated session when one value is invalid (`permissions.defaultMode: "ask"` was), and then no hook runs and no `attribution` setting applies.
 
 - `build-config` (both modes) fails when the built `settings.json` has a `permissions.defaultMode` outside `acceptEdits, auto, bypassPermissions, default, dontAsk, plan`.
 - Every `canary` and `run` session writes `debug.log` (`--debug-file`) into its directory. `parse_debug_log` reads it for `settings_errors` (lines that report an invalid or skipped setting), `hooks_ran` (at least one hook finished) and `hook_blocks` (text of each hook block).
