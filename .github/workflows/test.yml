@@ -42,6 +42,12 @@ jobs:
       - name: Prompt sections in sync (composer --check)
         run: python3 lib/compose-sections.py --check
 
+      - name: Catalog docs generator self-test
+        run: bash tests/test-gen-docs.sh
+
+      - name: Catalog docs in sync (generator --check)
+        run: python3 lib/gen-docs.py --check
+
       - name: Plugin marketplace in sync (generator --check)
         run: python3 modules/plugin-marketplace/lib/gen_marketplace.py --check
 
@@ -261,6 +267,12 @@ jobs:
 
       - name: Prompt sections in sync (composer --check)
         run: python3 lib/compose-sections.py --check
+
+      - name: Catalog docs generator self-test
+        run: bash tests/test-gen-docs.sh
+
+      - name: Catalog docs in sync (generator --check)
+        run: python3 lib/gen-docs.py --check
 
       - name: Plugin marketplace in sync (generator --check)
         run: python3 modules/plugin-marketplace/lib/gen_marketplace.py --check

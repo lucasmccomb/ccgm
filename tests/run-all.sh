@@ -18,6 +18,16 @@ for test_script in "$SCRIPT_DIR"/test-*.sh; do
   fi
 done
 
+# Generated docs in sync (test-gen-docs.sh above covers the generator itself).
+echo ""
+echo "=== Running gen-docs.py --check ==="
+if python3 "$SCRIPT_DIR/../lib/gen-docs.py" --check; then
+  PASS=$((PASS + 1))
+else
+  FAIL=$((FAIL + 1))
+  FAILED_TESTS+=("gen-docs.py --check")
+fi
+
 # Per-module unit tests (pytest + shell).
 if [[ -x "$SCRIPT_DIR/run-unit-tests.sh" ]]; then
   echo ""
