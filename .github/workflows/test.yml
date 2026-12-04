@@ -33,6 +33,9 @@ jobs:
       - name: Check doc counts + preset coverage
         run: bash tests/test-doc-counts.sh
 
+      - name: Agent-text lints (links, embeds, rule bans, byte budget) and self-test
+        run: bash tests/test-agent-text.sh
+
       - name: Validate command/skill/agent frontmatter YAML
         run: bash tests/test-frontmatter-yaml.sh
 
@@ -252,6 +255,9 @@ jobs:
 
       - name: Check doc counts + preset coverage
         run: bash tests/test-doc-counts.sh
+
+      - name: Agent-text lints (links, embeds, rule bans, byte budget) and self-test
+        run: bash tests/test-agent-text.sh
 
       - name: Validate command/skill/agent frontmatter YAML
         run: bash tests/test-frontmatter-yaml.sh

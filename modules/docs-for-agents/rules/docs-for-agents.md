@@ -34,7 +34,7 @@ Skip `AGENTS.md` if the project is a one-off script, a personal prototype, or ha
 
 ## What Goes in AGENTS.md
 
-Exactly six labeled sections. Each section is one code block or a small sequence of code blocks. No prose between sections except one-line clarifications when the command alone is ambiguous.
+Exactly five labeled sections. Each section is one code block or a small sequence of code blocks. No prose between sections except one-line clarifications when the command alone is ambiguous.
 
 ### Section labels and what each contains
 
