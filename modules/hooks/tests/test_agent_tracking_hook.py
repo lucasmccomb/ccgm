@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for agent-tracking hooks (pre and post)."""
 
+import importlib.util
 import json
 import os
 import sys
@@ -16,13 +17,19 @@ sys.path.insert(0, os.path.abspath(_HOOKS_DIR))
 sys.path.insert(0, os.path.abspath(_LIB_DIR))
 
 
+def _load_hook(name, filename):
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(os.path.abspath(_HOOKS_DIR), filename))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
 class TestPreHookPatterns(unittest.TestCase):
     """Test PreToolUse hook command pattern matching."""
 
     def test_extract_issue_from_branch(self):
-        from importlib.machinery import SourceFileLoader
-        pre = SourceFileLoader("pre", os.path.join(
-            os.path.abspath(_HOOKS_DIR), "agent-tracking-pre.py")).load_module()
+        pre = _load_hook("pre", "agent-tracking-pre.py")
 
         self.assertEqual(pre.extract_issue_from_branch("git checkout -b 42-fix-auth origin/main"), "42")
         self.assertEqual(pre.extract_issue_from_branch("git checkout -b 123-add-tests"), "123")
@@ -34,9 +41,7 @@ class TestPostHookPatterns(unittest.TestCase):
     """Test PostToolUse hook command pattern matching."""
 
     def setUp(self):
-        from importlib.machinery import SourceFileLoader
-        self.post = SourceFileLoader("post", os.path.join(
-            os.path.abspath(_HOOKS_DIR), "agent-tracking-post.py")).load_module()
+        self.post = _load_hook("post", "agent-tracking-post.py")
 
     def test_extract_issue_from_branch_cmd(self):
         self.assertEqual(
@@ -101,9 +106,7 @@ class TestPostHookCommands(unittest.TestCase):
     """Test that the right command patterns trigger the right actions."""
 
     def setUp(self):
-        from importlib.machinery import SourceFileLoader
-        self.post = SourceFileLoader("post", os.path.join(
-            os.path.abspath(_HOOKS_DIR), "agent-tracking-post.py")).load_module()
+        self.post = _load_hook("post", "agent-tracking-post.py")
 
     def test_checkout_pattern_matches(self):
         import re
