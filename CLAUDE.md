@@ -4,11 +4,7 @@ Instructions for Claude Code when working on the CCGM (Claude Code God Mode) rep
 
 ## What This Repo Is
 
-CCGM is a modular Claude Code configuration system. It contains 82 modules that users can selectively install to configure Claude Code's behavior, hooks, commands, and permissions.
-
-```
-modules/            # 82 self-contained modules
-```
+CCGM is a modular Claude Code configuration system. It contains modules that users can selectively install to configure Claude Code's behavior, hooks, commands, and permissions.
 
 ## Key Rules
 
@@ -18,7 +14,7 @@ This is a public repo: never commit GitHub usernames, personal directory paths, 
 
 ### Template Variables
 
-Rule files (rules/*.md) use generic language, NOT template variables; only config files (hooks, settings) may use `__PLACEHOLDER__` variables (`lib/template.sh`).
+Rule files (rules/*.md) use generic language, NOT template variables; only config files (hooks, settings) may use `__PLACEHOLDER__` variables (`lib/template.sh`); `tests/test-agent-text.py` enforces it.
 
 ### Testing
 
@@ -73,4 +69,4 @@ Feature branches from main. PRs with squash merge.
 
 ## Post-Merge: Always Run /docupdate
 
-**After every PR merge to this repo**, and after a `/ccgm-sync` that changed files, run `/docupdate` before moving on. The docs describe the modules themselves, so stale counts or command descriptions silently mislead users.
+**After every PR merge to this repo**, and after a `/ccgm-sync` that changed files, run `/docupdate` before moving on. The docs describe the modules themselves, so stale counts or command descriptions silently mislead users. `python3 lib/gen-docs.py` regenerates the catalog docs, and CI fails on drift.

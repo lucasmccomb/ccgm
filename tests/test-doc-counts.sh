@@ -69,8 +69,6 @@ $current"
   fi
 }
 
-check_count_claim "CLAUDE.md"               "It contains __N__ modules"          "$MODULE_COUNT"
-check_count_claim "CLAUDE.md"               "# __N__ self-contained modules"     "$MODULE_COUNT"
 check_count_claim "docs/getting-started.md" "all __N__ modules"                  "$MODULE_COUNT"
 
 # --- (a2) generic stale-count phrasings anywhere in tracked docs -------------
