@@ -20,12 +20,6 @@ from pathlib import Path
 EMBED_MAX_LINES = 150
 BUDGET_FILE = "tests/rule-byte-budget.tsv"
 
-# Rule files that still violate a rule-bans check and belong to another change.
-# Remove an entry when its file is fixed; a stale entry is harmless.
-RULE_BAN_ALLOW = {
-    "modules/pr-review-toolkit/rules/fix-first-review.md": {"slogan", "announce"},
-}
-
 FENCE = re.compile(r"^\s*(```|~~~)")
 CODE_SPAN = re.compile(r"`[^`\n]*`")
 INLINE_LINK = re.compile(r"\[[^\]\n]*\]\(([^)\n]*)\)")
@@ -157,7 +151,6 @@ def check_rule_bans(root):
     errs = []
     for f in rule_files(root):
         key = rel(root, f)
-        allowed = RULE_BAN_ALLOW.get(key, set())
         for n, line in prose_lines(f):
             text = CODE_SPAN.sub("", line)
             hits = []
@@ -169,9 +162,8 @@ def check_rule_bans(root):
                 hits.append(("announce", "announce-at-start instruction"))
             if TRAILER.match(line):
                 hits.append(("attribution", "AI-attribution trailer"))
-            for kind, label in hits:
-                if kind not in allowed:
-                    errs.append(f"{key}:{n}: {label} (see rule-authoring)")
+            for _kind, label in hits:
+                errs.append(f"{key}:{n}: {label} (see rule-authoring)")
     return errs
 
 
