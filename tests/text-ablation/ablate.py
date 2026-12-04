@@ -482,10 +482,15 @@ def build_config(ref: str, arm: str, out: Path, *, live_modules: list[str] | Non
 # ---------------------------------------------------------------------------
 
 
-def _commit_base(out: Path, origin: Path, *, force: bool) -> str:
+def _commit_base(out: Path, origin: Path, *, force: bool, exclude: list[str] | None = None) -> str:
     """One commit on main from the files in `out`, a local bare origin with
     main and origin/HEAD. `force` adds ignored files too. Returns the sha."""
     git(["init", "-q", "-b", "main"], out)
+    if exclude:
+        info = out / ".git" / "info"
+        info.mkdir(exist_ok=True)
+        with (info / "exclude").open("a", encoding="utf-8") as fh:
+            fh.write("".join(f"/{p.removeprefix('./')}\n" for p in exclude))
     git(["add", "-A", *(["-f"] if force else []), "."], out)
     git(["commit", "-q", "--no-verify", "-m", "base"], out)
     git(["init", "-q", "--bare", "-b", "main", str(origin)], out)
@@ -578,12 +583,31 @@ def load_task(exp: dict[str, Any], name: str) -> dict[str, Any]:
     if not isinstance(raw.get("base_sha"), str) or not SHA40_RE.fullmatch(raw["base_sha"]):
         raise HarnessError(f"task {name}: base_sha must be 40 lowercase hex characters")
     setup = raw.get("setup") or []
-    if not all(isinstance(c, list) and c and all(isinstance(w, str) for w in c) for c in setup):
-        raise HarnessError(f"task {name}: setup must be a list of argv lists")
+    try:
+        for step in setup:
+            setup_step(step)
+    except HarnessError as exc:
+        raise HarnessError(f"task {name}: {exc}") from None
+    extra_ignore = raw.get("extra_ignore") or []
+    if not all(isinstance(p, str) and p and not p.startswith(("/", "#", "!")) for p in extra_ignore):
+        raise HarnessError(f"task {name}: extra_ignore must be a list of repo-relative paths")
     return {"name": name, "dir": task_dir, "repo": raw["repo"], "base_sha": raw["base_sha"],
-            "leak_patterns": list(raw.get("leak_patterns") or []), "setup": setup,
+            "leak_patterns": list(raw.get("leak_patterns") or []), "setup": setup, "extra_ignore": list(extra_ignore),
             "setup_timeout_s": int(raw.get("setup_timeout_s") or 1800),
             "prompt_file": task_dir / "prompt.md"}
+
+
+def setup_step(step: Any) -> tuple[str, list[str]]:
+    """A setup step is an argv list, or {"cwd": <relative dir>, "argv": [...]}.
+    Returns (cwd relative to the prepared directory, argv)."""
+    cwd = "."
+    if isinstance(step, dict):
+        cwd, step = step.get("cwd", "."), step.get("argv")
+        if not isinstance(cwd, str) or not cwd or Path(cwd).is_absolute() or ".." in Path(cwd).parts:
+            raise HarnessError(f"setup cwd {cwd!r} must be a relative path inside the repo")
+    if not (isinstance(step, list) and step and all(isinstance(w, str) for w in step)):
+        raise HarnessError("setup step must be an argv list or {\"cwd\": ..., \"argv\": [...]}")
+    return cwd, step
 
 
 def task_leak_strings(task: dict[str, Any]) -> list[str]:
@@ -728,16 +752,17 @@ def prepare_task(task: dict[str, Any], out: Path) -> dict[str, Any]:
     archive.stdout.close()
     if archive.wait() != 0 or untar.returncode != 0:
         raise HarnessError(f"git archive {sha} failed: {untar.stderr.decode(errors='replace')}")
-    for cmd in task["setup"]:
-        log(f"prepare: {' '.join(cmd)}")
+    steps = [setup_step(step) for step in task["setup"]]
+    for cwd, cmd in steps:
+        log(f"prepare: {' '.join(cmd)}" + (f" (in {cwd})" if cwd != "." else ""))
         try:
-            proc = subprocess.run(cmd, cwd=str(out), timeout=task["setup_timeout_s"], capture_output=True, text=True)
+            proc = subprocess.run(cmd, cwd=str(out / cwd), timeout=task["setup_timeout_s"], capture_output=True, text=True)
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise HarnessError(f"setup {cmd!r} failed: {exc.__class__.__name__}") from None
         if proc.returncode != 0:
             raise HarnessError(f"setup {cmd!r} exited {proc.returncode}: {proc.stderr[-2000:]}")
     versions = {}
-    for tool in sorted({c[0] for c in task["setup"]} | {"git", "node"}):
+    for tool in sorted({c[0] for _, c in steps} | {"git", "node"}):
         try:
             res = subprocess.run([tool, "--version"], capture_output=True, text=True, timeout=30)
             line = (res.stdout or res.stderr).strip().splitlines()
@@ -748,15 +773,17 @@ def prepare_task(task: dict[str, Any], out: Path) -> dict[str, Any]:
             "prepared_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
 
 
-def build_workdir_from_prepared(prepared: Path, out: Path, origin: Path | None = None) -> dict[str, Any]:
+def build_workdir_from_prepared(prepared: Path, out: Path, origin: Path | None = None,
+                                extra_ignore: list[str] | None = None) -> dict[str, Any]:
     """Clone the prepared directory into `out`: one commit on main, a local
     bare origin. `git add -A .` honours .gitignore, so ignored dependency
-    directories stay in the tree but out of git."""
+    directories stay in the tree but out of git. `extra_ignore` paths that the
+    repo does not ignore go into .git/info/exclude before the base commit."""
     origin = origin or out.parent / f"{out.name}-origin.git"
     if origin.exists():
         raise HarnessError(f"{origin} already exists")
     copy_clone_tree(prepared, out)
-    base = _commit_base(out, origin, force=False)
+    base = _commit_base(out, origin, force=False, exclude=extra_ignore or [])
     return {"prepared": str(prepared), "base_commit": base, "work_dir": str(out), "origin": str(origin)}
 
 
@@ -1545,7 +1572,7 @@ def cmd_canary(args: argparse.Namespace) -> int:
         home = Path(build["home"])
         cfg = home / ".claude"
         work = out / "work"
-        build_workdir_from_prepared(Path(args.prepared).resolve(), work, out / "origin.git")
+        build_workdir_from_prepared(Path(args.prepared).resolve(), work, out / "origin.git", task["extra_ignore"])
         tokens = _plant_config_tokens(home)
         root_token = _plant_work_token(work, tokens) if (work / "CLAUDE.md").is_file() else None
         if root_token:
@@ -1625,7 +1652,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         ref = exp["base_ref"]
         build = build_experiment_config(exp, args.arm, out / "config")
         home = Path(build["home"])
-        work_info = build_workdir_from_prepared(Path(args.prepared).resolve(), out / "work", out / "origin.git")
+        work_info = build_workdir_from_prepared(Path(args.prepared).resolve(), out / "work", out / "origin.git",
+                                                task["extra_ignore"])
         work_info["sha"] = build["base_ref_sha"]
         extra = {"experiment": str(exp["file"]), "task_dir": str(task["dir"]), "prompt_file": str(task["prompt_file"]),
                  "md_ref": exp["md_refs"][args.arm], "md_ref_sha": build["md_ref_sha"],

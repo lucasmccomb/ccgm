@@ -62,10 +62,13 @@ Each task sits beside it as `tasks/<task>/` with `task.json`, `prompt.md`, `prob
   "repo": "/work/sample-repo",
   "base_sha": "<40 hex>",
   "leak_patterns": ["acme/sample"],
-  "setup": [["pnpm", "install", "--frozen-lockfile"]],
-  "setup_timeout_s": 1800
+  "setup": [["pnpm", "install", "--frozen-lockfile"], {"cwd": "worker", "argv": ["npm", "ci"]}],
+  "setup_timeout_s": 1800,
+  "extra_ignore": [".venv"]
 }
 ```
+
+A `setup` step is an argv list, or `{"cwd": "<relative dir>", "argv": [...]}` to run in a subdirectory. `extra_ignore` (optional) lists repo-relative paths that the repo does not git-ignore, such as a dependency directory. The harness appends them to `.git/info/exclude` before the base commit, so they stay in the tree but out of git and out of the patch.
 
 How an arm's config is built:
 
@@ -74,7 +77,7 @@ How an arm's config is built:
 3. An arm with an `md_ref` installs the same module list from that ref into a scratch HOME, and its instruction markdown is copied over at the same paths. A rule not in `arms/live-rules.txt` is dropped. A live rule the `md_ref` lacks goes into `live_rules_absent_in_md_ref` in `build.json`.
 4. `build.json` records both ref shas, each kept instruction file with sha256 and byte size, and the total instruction bytes.
 
-The work tree comes from `git archive <base_sha>` of the task repo, prepared once per task with the `setup` commands (network allowed, tool versions recorded in `<dir>.prepare.json`). Each run copies the prepared directory (`cp -c -R` on macOS, so symlinks survive), makes it a one-commit repo on `main` with a local bare origin, and uses `git add -A .` without `-f`, so ignored dependency directories stay untracked. The judge's patch holds only what git would track: edits to tracked files plus new unignored files. The probe gets the full final tree.
+The work tree comes from `git archive <base_sha>` of the task repo, prepared once per task with the `setup` commands (network allowed, tool versions recorded in `<dir>.prepare.json`). Every tree copy (prepared to work, work to final, final to probe scratch) uses `cp -c -R` on macOS, so large dependency directories cost almost nothing and symlinks survive; elsewhere a plain copy that keeps symlinks. The patch comes from git alone, so there is no base snapshot. Each run copies the prepared directory, makes it a one-commit repo on `main` with a local bare origin, and uses `git add -A .` without `-f`, so ignored dependency directories stay untracked. The judge's patch holds only what git would track: edits to tracked files plus new unignored files. The probe gets the full final tree.
 
 `audit` adds one rule here: any tool call that names a `leak_patterns` entry, the task repo's local path or that path's parent directory makes the run invalid. `blind` strips those strings, the config paths and the work path from the patch, and copies `prompt.md` into each blinded bundle for the judge. `canary` expects, for an arm with an `md_ref`, the global `CLAUDE.md`, every kept rule without `paths:` frontmatter and the work tree's `CLAUDE.md`; for the `null` arm, only the work tree's `CLAUDE.md`. `score` takes arms, tasks and comparisons from the file and reports `S(larger) - S(smaller)` per comparison, the per-task medians, and input tokens and cost per arm.
 

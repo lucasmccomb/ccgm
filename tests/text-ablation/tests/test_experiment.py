@@ -228,6 +228,85 @@ class PrepareTaskTest(unittest.TestCase):
                 ablate.prepare_task(task, root / "prepared")
 
 
+class SetupStepTest(unittest.TestCase):
+    def _repo(self, root: Path) -> tuple[Path, str]:
+        repo = root / "sample-repo"
+        _write(repo, "worker/a.txt", "one\n")
+        _git(repo.parent, "init", "-q", "-b", "main", str(repo))
+        _git(repo, "add", "-A")
+        _git(repo, "commit", "-q", "-m", "one")
+        return repo, _git(repo, "rev-parse", "HEAD").strip()
+
+    def test_setup_accepts_argv_lists_and_cwd_objects(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, sha = self._repo(root)
+            touch = "open('made','w').write('ok')"
+            task = {"repo": str(repo), "base_sha": sha, "leak_patterns": [], "setup_timeout_s": 60,
+                    "setup": [[sys.executable, "-c", touch],
+                              {"cwd": "worker", "argv": [sys.executable, "-c", touch]}]}
+            out = root / "prepared"
+            ablate.prepare_task(task, out)
+            self.assertTrue((out / "made").is_file())
+            self.assertTrue((out / "worker" / "made").is_file())
+
+    def test_load_task_validates_setup_steps(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "experiment.json", json.dumps({"base_ref": "r", "arms": [{"name": "P", "md_ref": None}],
+                                                        "tasks": ["X1"]}))
+            exp = ablate.load_experiment(root / "experiment.json")
+            base = {"repo": "/work/sample-repo", "base_sha": "a" * 40}
+            for bad in ([{"cwd": "../up", "argv": ["x"]}], [{"cwd": "/abs", "argv": ["x"]}],
+                        [{"cwd": "w"}], ["not-a-list"], [{"cwd": "w", "argv": []}]):
+                _write(root, "tasks/X1/task.json", json.dumps(base | {"setup": bad}))
+                with self.assertRaises(ablate.HarnessError, msg=str(bad)):
+                    ablate.load_task(exp, "X1")
+            _write(root, "tasks/X1/task.json", json.dumps(base | {"setup": [{"cwd": "worker", "argv": ["pnpm", "i"]}],
+                                                                "extra_ignore": [".venv", "worker/node_modules"]}))
+            task = ablate.load_task(exp, "X1")
+            self.assertEqual(task["extra_ignore"], [".venv", "worker/node_modules"])
+
+    def test_extra_ignore_defaults_to_empty(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            _write(root, "experiment.json", json.dumps({"base_ref": "r", "arms": [{"name": "P", "md_ref": None}],
+                                                        "tasks": ["X1"]}))
+            _write(root, "tasks/X1/task.json", json.dumps({"repo": "/work/sample-repo", "base_sha": "a" * 40}))
+            task = ablate.load_task(ablate.load_experiment(root / "experiment.json"), "X1")
+            self.assertEqual(task["extra_ignore"], [])
+
+
+class ExtraIgnoreTest(unittest.TestCase):
+    def test_extra_ignore_keeps_an_unignored_dependency_directory_out_of_git_and_the_patch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prepared = root / "prepared"
+            _write(prepared, "src/app.py", "print('app')\n")
+            _write(prepared, ".venv/lib/site.py", "dep\n")  # the repo has no .gitignore for it
+            _write(prepared, "worker/node_modules/pkg/i.js", "dep\n")
+            info = ablate.build_workdir_from_prepared(prepared, root / "work", root / "origin.git",
+                                                      extra_ignore=[".venv", "worker/node_modules"])
+            work = root / "work"
+            tracked = _git(work, "ls-files").split()
+            self.assertEqual(tracked, ["src/app.py"])
+            self.assertTrue((work / ".venv/lib/site.py").is_file())
+            _write(work, ".venv/lib/more.py", "dep\n")
+            _write(work, "src/new.py", "new\n")
+            patch = ablate.make_git_patch(work, info["base_commit"])
+            self.assertIn("b/src/new.py", patch)
+            self.assertNotIn(".venv", patch)
+            self.assertNotIn("node_modules", patch)
+
+    def test_without_extra_ignore_the_directory_is_committed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            prepared = root / "prepared"
+            _write(prepared, ".venv/lib/site.py", "dep\n")
+            ablate.build_workdir_from_prepared(prepared, root / "work", root / "origin.git")
+            self.assertIn(".venv/lib/site.py", _git(root / "work", "ls-files"))
+
+
 class ExperimentFileTest(unittest.TestCase):
     def _write_experiment(self, root: Path, **over) -> Path:
         exp = {"base_ref": "origin/base", "arms": [{"name": "P", "md_ref": "origin/p"},
