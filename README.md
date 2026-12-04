@@ -380,7 +380,7 @@ The `docs/` directory contains comprehensive documentation:
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on creating modules, the module.json schema, and how to submit changes.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on creating modules, which module.json fields change install behavior, and how to submit changes.
 
 ## License
 
