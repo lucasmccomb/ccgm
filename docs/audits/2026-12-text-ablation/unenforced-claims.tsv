@@ -1,0 +1,471 @@
+path	check_kind	claim
+CLAUDE.md	lint	Rule files use no template variables; only config files may
+CLAUDE.md	hook	After every PR merge run /docupdate
+CLAUDE.md	test	Autoheal/dreaming defaults stay OFF (opt-in)
+CONTRIBUTING.md	lint	Rule files use no template variables
+CONTRIBUTING.md	ci	PR references issue with Closes #N, squash merge
+CONTRIBUTING.md	lint	Rule files over a few hundred lines should be split; stack-specific rules carry paths: frontmatter
+README.md	ci	Module catalog rows match module.json name, category, commands, description, dependencies
+docs/commands.md	test	Every command's module attribution ('Installed by the X module') names the module that owns the file
+docs/getting-started.md	test	'Only 18 of the 82 modules declare project in scope' and 'cloud-agent = full minus 19 modules' are counts of manifest data
+docs/hooks.md	test	Hand-written per-module hook totals (15 hooks in hooks module, 6 libraries, advisor-mode 4, self-improving 3, etc., total 31/37/38) agree with manifests
+docs/hooks.md	test	Dispatcher manifest table (priorities, decisions, runs-in-bypass, short-circuit flags) mirrors the code's check registry
+docs/hooks.md	test	Every hook section's Type/Module/Can-block header matches the settings.partial.json registration and module.json ownership
+docs/install-via-agent.md	test	Module lists named in each preset block (minimal, standard, team) match presets/*.json
+docs/memory-system.md	lint	Privacy: learnings repo must stay private; never point at a public remote.
+docs/modules.md	ci	Each module section's 'Dependencies' line matches module.json dependencies.
+docs/modules.md	ci	Each module's 'Installs' file list and hook/command tables match module.json file targets and command frontmatter.
+docs/modules.md	ci	Category headings and module membership match module.json category.
+docs/plans/cross-agent-review/plan.md	ci	Run /docupdate after each merge
+docs/presets.md	test	Module counts per preset (3, 16, 22, 78, 55) and module lists should match presets/*.json
+docs/project-story.md	test	Module, command, hook and preset counts in the facts table and prose are derived and must match the repo
+docs/project-story.md	ci	Update the story after merges that change the narrative
+modules/adversarial-review/agents/adrev-reviewer.md	lint	End with exactly one of four status tokens DONE/DONE_WITH_CONCERNS/BLOCKED/NEEDS_CONTEXT
+modules/adversarial-review/agents/adrev-reviewer.md	schema	Findings JSON must carry predictions[], assumptions[], findings[] with id, severity P0-P3, confidence 0-1, status
+modules/adversarial-review/agents/adrev-reviewer.md	lint	Plan targets must be checked against tenets T1-T4 (follow-up contract, E2E suite as CI gate, human steps bucketed to edges)
+modules/adversarial-review/agents/adrev-reviewer.md	hook	Confidence below 0.60 findings stay in the artifact and are never applied
+modules/adversarial-review/skills/adrev/SKILL.md	test	Cross-provider review requires a preflight returning AVAILABLE before the optional path runs.
+modules/adversarial-review/skills/adrev/SKILL.md	test	Report-only targets must have unchanged bytes after review.
+modules/advisor-mode/commands/advisor.md	test	Never fall back to a machine-global flag file; resolve session id or stop
+modules/advisor-mode/rules/advisor-mode.md	hook	Merge only reviewed and CI-green work; tear down worktree after merge
+modules/agent-native/agents/reviewers/agent-native-reviewer.md	lint	Every finding needs a file:line pointer
+modules/agent-native/agents/reviewers/agent-native-reviewer.md	lint	Return deltas only, never absolute scores
+modules/agent-native/agents/reviewers/agent-native-reviewer.md	lint	End with one of four status tokens
+modules/agent-native/rules/agent-native-self-eval.md	schema	Red-team agents return a fixed JSON envelope (agent_id, category, exploit_found, ...)
+modules/agent-native/rules/agent-native-self-eval.md	test	Pass thresholds: zero exploits, parity >= 85%, >= 3 of 5 emergent prompts, 0 granularity violations
+modules/agent-native/skills/agent-native-audit/SKILL.md	test	Scoring rubric: parity, granularity, composability, emergent mapped to 0-25 with fixed deductions and bands.
+modules/agent-native/skills/agent-native-audit/SKILL.md	schema	Subagent JSON return shapes for the eight agents.
+modules/agent-native/skills/agent-native-audit/SKILL.md	schema	Headless envelope format and terminal line.
+modules/agent-native/skills/agent-native-audit/SKILL.md	hook	Do not modify application code; write only .agent-native-audit/.
+modules/argus/README.md	lint	Run artifacts: only signoff.json committed; .argus-runs ignored
+modules/argus/agents/argus-judge.md	schema	Skip visual_fidelity when reference is null; use reference only for visual_fidelity
+modules/argus/skills/argus/SKILL.md	test	Probe labels over 256 chars truncated.
+modules/argus/skills/argus/SKILL.md	hook	Judge is a separate argus-judge subagent and never sees the diff.
+modules/argus/skills/argus/SKILL.md	test	Only signoff.json is committed under .argus-runs.
+modules/argus/skills/argus/references/adapter-contract.md	test	Probe ids use one of id/identifier/accessibilityIdentifier/testId/data-testid; labels truncated to 256.
+modules/argus/skills/argus/references/adapter-contract.md	ci	tokens.json must be generated with a --check drift mode.
+modules/atdd/README.md	hook	Specs are immutable during an ATDD run
+modules/atdd/commands/atdd.md	hook	Never modify files in e2e/tests/ or e2e/fixtures/ during an ATDD run
+modules/atdd/commands/atdd.md	ci	Commit every 5-10 tests, incremental commits
+modules/autoheal/README.md	lint	Do not export ANTHROPIC_API_KEY from ~/.zshrc
+modules/autoheal/commands/autoheal.md	hook	Never run launchctl bootout/bootstrap/kickstart without user picking repair
+modules/autoheal/commands/permission-fix.md	test	Latest/list modes modify no files
+modules/autoheal/lib/permission-fix-prompt.md	test	fingerprint is sha256 of sorted tool|prefix keys.
+modules/autoheal/skills/autoheal-reference/SKILL.md	hook	Events log is append-only; do not edit by hand.
+modules/autoheal/skills/autoheal-reference/SKILL.md	lint	Do not put ANTHROPIC_API_KEY in shell rc.
+modules/autonomy/rules/autonomy.md	hook	Never say 'you'll need to run X', 'you should restart', 'make sure you', 'don't forget to'
+modules/autonomy/rules/autonomy.md	lint	Add env var to .env.example and set it; run migrations after creating them
+modules/brainstorm/README.md	hook	No code or scaffolding until the design spec is user-approved
+modules/brainstorm/skills/brainstorm/SKILL.md	hook	No code, scaffolding, or implementation commands until the spec is approved; only the spec file may be written.
+modules/brainstorm/skills/brainstorm/SKILL.md	lint	Spec has no TBD/TODO and no skipped sections.
+modules/brainstorm/skills/brainstorm/SKILL.md	test	Spec status must be approved before handoff to /xplan.
+modules/brainstorm/skills/brainstorm/SKILL.md	test	Session directory layout and session.md template.
+modules/brand-naming/commands/brand.md	test	Domain reported available only if whois confirms; DNS-only results marked unverified
+modules/brand-naming/commands/brand.md	test	Write results to $WORK_DIR files and report to output path
+modules/browser-automation/skills/browser-automation/SKILL.md	test	Do not claim deployed or test until deployment completes.
+modules/ce-review/README.md	test	Reviewers write findings to files and reply with path only
+modules/ce-review/agents/reviewers/adversarial-reviewer.md	schema	Reviewer must write a JSON array to output_path and reply only with the path plus 'Findings written.'
+modules/ce-review/agents/reviewers/adversarial-reviewer.md	schema	Findings with confidence < 0.50 must not be included (orchestrator suppresses them)
+modules/ce-review/agents/reviewers/adversarial-reviewer.md	schema	Adversarial findings must never be emitted as safe_auto (cap at gated_auto)
+modules/ce-review/agents/reviewers/adversarial-reviewer.md	schema	reviewer field must be exactly 'adversarial-reviewer'
+modules/ce-review/agents/reviewers/api-contract-reviewer.md	schema	Reviewer must write a JSON array to output_path and reply only with the path plus 'Findings written.'
+modules/ce-review/agents/reviewers/api-contract-reviewer.md	schema	Findings with confidence < 0.50 must not be included (orchestrator suppresses them)
+modules/ce-review/agents/reviewers/correctness-reviewer.md	schema	Reviewer must write a JSON array to output_path and reply only with the path plus 'Findings written.'
+modules/ce-review/agents/reviewers/correctness-reviewer.md	schema	Findings with confidence < 0.50 must not be included (orchestrator suppresses them)
+modules/ce-review/agents/reviewers/data-migrations-reviewer.md	schema	Reviewer must write a JSON array to output_path and reply only with the path plus 'Findings written.'
+modules/ce-review/agents/reviewers/data-migrations-reviewer.md	schema	Findings with confidence < 0.50 must not be included (orchestrator suppresses them)
+modules/ce-review/agents/reviewers/data-migrations-reviewer.md	lint	PostgreSQL reserved words must be double-quoted as identifiers; use IF NOT EXISTS / OR REPLACE / DROP TRIGGER IF EXISTS
+modules/ce-review/agents/reviewers/data-migrations-reviewer.md	lint	New table must have an RLS policy; USING(true) on user-scoped tables forbidden
+modules/ce-review/agents/reviewers/maintainability-reviewer.md	schema	Reviewer must write a JSON array to output_path and reply only with the path plus 'Findings written.'
+modules/ce-review/agents/reviewers/maintainability-reviewer.md	schema	Findings with confidence < 0.50 must not be included (orchestrator suppresses them)
+modules/ce-review/agents/reviewers/maintainability-reviewer.md	lint	Dead imports, unreachable code, nesting >3 levels, magic numbers are flaggable
+modules/ce-review/agents/reviewers/performance-reviewer.md	schema	Reviewer must write a JSON array to output_path and reply only with the path plus 'Findings written.'
+modules/ce-review/agents/reviewers/performance-reviewer.md	schema	Findings with confidence < 0.50 must not be included (orchestrator suppresses them)
+modules/ce-review/agents/reviewers/project-standards-reviewer.md	schema	Reviewer must write a JSON array to output_path and reply only with the path plus 'Findings written.'
+modules/ce-review/agents/reviewers/project-standards-reviewer.md	schema	Findings with confidence < 0.50 must not be included (orchestrator suppresses them)
+modules/ce-review/agents/reviewers/project-standards-reviewer.md	lint	Env var added without updating .env.example; hand-edited generated files; import alias mismatch
+modules/ce-review/agents/reviewers/project-standards-reviewer.md	hook	Convention sources read order (CLAUDE.md, AGENTS.md, lint configs, README, siblings)
+modules/ce-review/agents/reviewers/reliability-reviewer.md	schema	Reviewer must write a JSON array to output_path and reply only with the path plus 'Findings written.'
+modules/ce-review/agents/reviewers/reliability-reviewer.md	schema	Findings with confidence < 0.50 must not be included (orchestrator suppresses them)
+modules/ce-review/agents/reviewers/reliability-reviewer.md	lint	Network calls need timeouts; retries need max attempts, backoff, jitter
+modules/ce-review/agents/reviewers/security-reviewer.md	schema	Reviewer must write a JSON array to output_path and reply only with the path plus 'Findings written.'
+modules/ce-review/agents/reviewers/security-reviewer.md	schema	Findings with confidence < 0.50 must not be included (orchestrator suppresses them)
+modules/ce-review/agents/reviewers/security-reviewer.md	hook	Security findings may use confidence 0.50-0.59 while other reviewers drop them
+modules/ce-review/agents/reviewers/security-reviewer.md	lint	Insecure constructs: string-concat SQL, Math.random tokens, MD5/SHA1, VITE_/NEXT_PUBLIC_ secrets, target=_blank without rel
+modules/ce-review/agents/reviewers/testing-reviewer.md	schema	Reviewer must write a JSON array to output_path and reply only with the path plus 'Findings written.'
+modules/ce-review/agents/reviewers/testing-reviewer.md	schema	Findings with confidence < 0.50 must not be included (orchestrator suppresses them)
+modules/ce-review/agents/reviewers/testing-reviewer.md	lint	.skip/.only/.todo/commented-out tests are findings
+modules/ce-review/agents/reviewers/testing-reviewer.md	hook	Production code change without any test file in the diff is a finding
+modules/ce-review/skills/ce-review/SKILL.md	test	Dedup: same file, line within 3, overlapping category; keep higher confidence.
+modules/ce-review/skills/ce-review/SKILL.md	schema	Reviewers write findings to .context/ce-review/reviewers/{run_id}/{name}.json and reply with path; missing or unparseable artifact means failed.
+modules/ce-review/skills/ce-review/SKILL.md	hook	Reviewers must not receive implementer rationale or commit bodies.
+modules/ce-review/skills/ce-review/SKILL.md	test	Adversarial findings never safe_auto; scope-drift and adversarial ceiling gated_auto.
+modules/ce-review/skills/ce-review/SKILL.md	hook	report-only and headless modes never apply edits.
+modules/cloud-dispatch/commands/dispatch-stop.md	hook	Ask user before destroying VMs
+modules/cloudflare/rules/cloudflare.md	hook	Never run 'wrangler pages deploy <new-project-name>' to create a Pages project (direct-upload cannot gain Git integration)
+modules/cloudflare/rules/cloudflare.md	hook	Redact the Authorization header and never print the token; never use curl -v or set -x around Cloudflare calls
+modules/code-quality/rules/change-philosophy.md	lint	Delete shims whose only callers are the definition and the shim (grep test)
+modules/code-quality/rules/code-quality.md	ci	Update .env.example when adding env vars; never commit .env or secrets
+modules/code-quality/rules/code-quality.md	lint	Double-quote PostgreSQL reserved words in migrations
+modules/code-quality/rules/code-quality.md	lint	Migrations use idempotent forms (IF NOT EXISTS, CREATE OR REPLACE, DROP ... IF EXISTS)
+modules/code-quality/rules/code-quality.md	ci	Regenerate TypeScript types after migrations
+modules/code-quality/rules/code-quality.md	hook	Never push failing tests, type errors, or lint errors; run suite once before push
+modules/code-quality/rules/code-quality.md	ci	Tests for new features and bug fixes
+modules/code-quality/rules/code-quality.md	lint	Functional React components with explicit TypeScript prop interfaces
+modules/code-quality/rules/completeness.md	lint	No TODO or 'will do later' left in the diff
+modules/code-quality/rules/in-the-circuits.md	hook	Write a one-line 'Circuit: ...' classification at the start of every non-trivial task.
+modules/code-quality/rules/latent-vs-deterministic.md	test	A new check counts only after it runs clean, fails on a deliberate violation, and the violation is reverted.
+modules/code-quality/rules/receiving-code-review.md	hook	Do not open a reply with performative agreement ('You're absolutely right!', 'Great point!', 'Good catch!').
+modules/code-quality/rules/spec-is-the-artifact.md	ci	A PR for a feature or multi-file refactor needs a spec with Problem, Deliverables, Constraints, Done-when before code.
+modules/commands-core/commands/cpm.md	hook	Admin-merge does not bypass FAILED checks; stop if check failing
+modules/commands-core/commands/ghi.md	lint	Type to label mapping and label colors
+modules/commands-core/skills/cpm/SKILL.md	hook	No Co-Authored-By or AI attribution in commits.
+modules/commands-core/skills/cpm/SKILL.md	hook	Never stage .env or credential files.
+modules/commands-core/skills/cpm/SKILL.md	hook	Do not retry --admin merge on FAILURE check.
+modules/commands-core/skills/pr-description/SKILL.md	lint	Title under 72 characters, imperative, matches repo issue prefix.
+modules/commands-core/skills/pr-description/SKILL.md	lint	Mermaid diagram at most 12 nodes and exits 0 under mermaid-cli.
+modules/commands-core/skills/pr-description/SKILL.md	test	Output has TITLE, BODY, METADATA sections and Closes #N first line.
+modules/commands-core/skills/pr-description/SKILL.md	schema	Skill never calls gh pr create or edit.
+modules/commands-core/skills/pr-description/references/default-template.md	lint	Closes #N on the first line alone.
+modules/commands-core/skills/pr-description/references/default-template.md	hook	No AI attribution footer.
+modules/commands-extra/commands/checkpoint.md	lint	Never overwrite an existing checkpoint; unique timestamps
+modules/commands-extra/commands/checkpoint.md	hook	No secrets in checkpoint
+modules/commands-extra/commands/checkpoint.md	hook	Never auto-checkout on branch mismatch
+modules/commands-extra/commands/walkthrough.md	hook	One step at a time; wait for confirmation
+modules/commands-extra/skills/audit/SKILL.md	hook	Never run bare git in a worker; always git -C <worktree>, because subagents inherit the main checkout cwd.
+modules/commands-extra/skills/audit/SKILL.md	test	Main-checkout pollution (HEAD moved or dirty tree) is detected and reverted after workers finish (M6 step 0).
+modules/commands-extra/skills/audit/SKILL.md	test	Zero selected packs halts the run; zero merged worker branches halts fix mode.
+modules/commands-extra/skills/audit/SKILL.md	lint	Launch at most 4 heavy workers at once and at most 8 Explore agents per wave.
+modules/commands-extra/skills/audit/SKILL.md	test	--single, --staged are read-only and silently ignore --fix.
+modules/commands-extra/skills/audit/SKILL.md	test	Diff-mode filtering of spine findings to the changed-file set.
+modules/commands-extra/skills/audit/SKILL.md	test	Per-pack slicing of spine findings by namespace, properties.tool or un-attributed broadcast.
+modules/commands-extra/skills/audit/packs/_TEMPLATE/checks.md	lint	Each fixture has a true positive and a true negative; detection tool or hybrid names a real spine tool.
+modules/commands-extra/skills/audit/packs/_TEMPLATE/checks.md	lint	Remove all HTML comments before shipping.
+modules/commands-extra/skills/audit/packs/accessibility/checks.md	lint	img elements need an alt attribute; target=_blank anchors need rel noopener; click handlers on non-interactive elements need keyboard support and role.
+modules/commands-extra/skills/audit/packs/accessibility/checks.md	hook	Grep patterns for target=_blank, animation and cursor usage are deterministic.
+modules/commands-extra/skills/audit/packs/api-contract/checks.md	lint	Mass assignment: req.body or a spread of it passed straight into an ORM write.
+modules/commands-extra/skills/audit/packs/api-contract/checks.md	lint	findMany/find/findAll/select with no take/limit in a GET handler.
+modules/commands-extra/skills/audit/packs/architecture/checks.md	lint	Circular dependencies between modules.
+modules/commands-extra/skills/audit/packs/architecture/checks.md	lint	Inner layers must not import from outer layers (services from routes, utils from features).
+modules/commands-extra/skills/audit/packs/architecture/checks.md	hook	God object thresholds come from reference/architecture.md, not the agent.
+modules/commands-extra/skills/audit/packs/ccgm-hygiene/checks.md	lint	No TODO/FIXME/XXX/HACK markers in committed source (grep pattern, exit on match).
+modules/commands-extra/skills/audit/packs/ccgm-hygiene/checks.md	test	Every env var read in code is listed in .env.example and vice versa.
+modules/commands-extra/skills/audit/packs/ccgm-hygiene/checks.md	lint	No `wrangler pages deploy <new-project>` in scripts or workflows.
+modules/commands-extra/skills/audit/packs/ccgm-standards/checks.md	lint	Every MCP tool registration carries readOnlyHint, destructiveHint, idempotentHint and openWorldHint.
+modules/commands-extra/skills/audit/packs/code-quality/checks.md	lint	No ESLint violations (no-unused-vars, no-console, eqeqeq, no-var, prefer-const).
+modules/commands-extra/skills/audit/packs/code-quality/checks.md	lint	Code is Prettier-formatted.
+modules/commands-extra/skills/audit/packs/code-quality/checks.md	lint	No unused imports.
+modules/commands-extra/skills/audit/packs/code-quality/checks.md	lint	Functions are at most 50 lines.
+modules/commands-extra/skills/audit/packs/code-quality/checks.md	lint	Files are at most 500 lines.
+modules/commands-extra/skills/audit/packs/code-quality/checks.md	lint	No empty catch blocks.
+modules/commands-extra/skills/audit/packs/correctness/checks.md	lint	No strict equality on post-arithmetic floats.
+modules/commands-extra/skills/audit/packs/data-migrations/checks.md	lint	Reserved keywords (position, order, user, offset, limit, key, value, type, name, check, default, time, index, comment) are double-quoted in migrations.
+modules/commands-extra/skills/audit/packs/data-migrations/checks.md	lint	New tables enable row level security.
+modules/commands-extra/skills/audit/packs/data-migrations/checks.md	lint	ON CONFLICT targets have a UNIQUE constraint or index.
+modules/commands-extra/skills/audit/packs/dependencies/checks.md	lint	No outdated minor versions (npm outdated).
+modules/commands-extra/skills/audit/packs/dependencies/checks.md	lint	No major-version gaps.
+modules/commands-extra/skills/audit/packs/dependencies/checks.md	lint	No duplicate package versions in the lockfile.
+modules/commands-extra/skills/audit/packs/dependencies/checks.md	lint	No preinstall/postinstall/install lifecycle scripts in package.json.
+modules/commands-extra/skills/audit/packs/dependencies/checks.md	lint	A lockfile exists next to package.json and is in sync.
+modules/commands-extra/skills/audit/packs/dependencies/checks.md	lint	Production deps use exact versions (no ^, ~, *, latest).
+modules/commands-extra/skills/audit/packs/documentation/checks.md	lint	Exported TS/JS symbols have a JSDoc block.
+modules/commands-extra/skills/audit/packs/documentation/checks.md	test	Repo root has a README.md.
+modules/commands-extra/skills/audit/packs/performance/checks.md	lint	Large bundle imports like import _ from 'lodash' or moment are flagged; this is greppable.
+modules/commands-extra/skills/audit/packs/reliability/checks.md	lint	Floating promises (unawaited async calls) are flagged.
+modules/commands-extra/skills/audit/packs/reliability/checks.md	lint	Async function passed where sync callback expected (filter, if).
+modules/commands-extra/skills/audit/packs/reliability/checks.md	lint	Promise chains lacking catch.
+modules/commands-extra/skills/audit/packs/reliability/checks.md	lint	await inside loops.
+modules/commands-extra/skills/audit/packs/reliability/checks.md	lint	fetch/axios without timeout or signal.
+modules/commands-extra/skills/audit/packs/secrets/checks.md	ci	Tracked .env and private key files are detectable via git ls-files and PEM header grep.
+modules/commands-extra/skills/audit/packs/secrets/checks.md	test	Do not emit security/hardcoded-secret from the gitleaks path.
+modules/commands-extra/skills/audit/packs/security/checks.md	lint	Missing security headers is deterministic: a header is declared in config or not.
+modules/commands-extra/skills/audit/packs/testing/checks.md	lint	Committed .only/.skip/fdescribe/fit/xit are flagged; the file itself calls the match deterministic.
+modules/commands-extra/skills/audit/packs/testing/checks.md	lint	Test files with no assertion calls.
+modules/commands-extra/skills/audit/packs/testing/checks.md	ci	Source file lacks a matching test file.
+modules/commands-extra/skills/audit/packs/testing/checks.md	lint	Sleep or setTimeout used as wait in tests; the pack already uses a grep pre-screen.
+modules/commands-extra/skills/audit/packs/testing/checks.md	lint	Production methods with test-only names (_resetForTest, setForTest).
+modules/commands-extra/skills/audit/packs/tos-compliance/checks.md	lint	Missing NS*UsageDescription, missing privacy_policy/homepage_url in manifest, <all_urls> host permissions, eval/new Function, and missing NOTICE file in dist are decidable by grep or manifest parse; they are declared detection: llm.
+modules/commands-extra/skills/audit/packs/tos-compliance/checks.md	ci	Dependency license checks (GPL/AGPL/BUSL/UNLICENSED/NC) need license-checker output, which is machine-readable SPDX data.
+modules/commands-extra/skills/audit/packs/typescript-react/checks.md	lint	No explicit any in .ts/.tsx.
+modules/commands-extra/skills/audit/packs/typescript-react/checks.md	lint	Exported functions need explicit return types.
+modules/commands-extra/skills/audit/packs/typescript-react/checks.md	lint	Rules of Hooks: no hooks in loops, conditionals, nested functions, after early return.
+modules/commands-extra/skills/audit/packs/typescript-react/checks.md	lint	A file exports only components or only non-components (Fast Refresh).
+modules/commands-extra/skills/audit/packs/typescript-react/checks.md	lint	Mapped JSX needs a key and not the array index.
+modules/commands-extra/skills/audit/reference/architecture.md	lint	No circular dependencies between modules.
+modules/commands-extra/skills/audit/reference/architecture.md	lint	Layer dependency direction (domain imports nothing from outer layers).
+modules/commands-extra/skills/audit/reference/architecture.md	lint	Files over 1000 lines, classes over 20 methods, deep imports across packages.
+modules/commands-extra/skills/audit/reference/architecture.md	test	Each apps/* and packages/* has its own package.json.
+modules/commands-extra/skills/audit/reference/code-quality.md	lint	Method length 50, file 500, params 4, nesting 4, cyclomatic 10, cognitive 15 thresholds.
+modules/commands-extra/skills/audit/reference/code-quality.md	lint	No dead code, unused vars, unused exports, unreachable code.
+modules/commands-extra/skills/audit/reference/code-quality.md	lint	No empty catch blocks.
+modules/commands-extra/skills/audit/reference/code-quality.md	lint	No magic numbers.
+modules/commands-extra/skills/audit/reference/code-quality.md	ci	No duplicate code over 10 lines.
+modules/commands-extra/skills/audit/reference/code-quality.md	lint	Consistent naming conventions and no single-letter names.
+modules/commands-extra/skills/audit/reference/fix-patterns.md	hook	Multi-agent commit messages use audit({category}): {title}; single-session uses audit: {category} - {title} with a fixed trailer.
+modules/commands-extra/skills/audit/reference/fix-patterns.md	test	Workers fix only their assigned categories and never touch shared files owned by another agent (package.json -> agent 0 etc.).
+modules/commands-extra/skills/audit/reference/fix-patterns.md	hook	Never run npm audit fix --force automatically.
+modules/commands-extra/skills/audit/reference/fix-patterns.md	schema	fix_type values come from a closed list.
+modules/commands-extra/skills/audit/reference/multi-agent-config.md	test	Never launch more than 4 heavy workers at once; launch in waves.
+modules/commands-extra/skills/audit/reference/multi-agent-config.md	test	.audit/ must be gitignored; worktrees only inside .audit/worktrees, never sibling clones.
+modules/commands-extra/skills/audit/reference/multi-agent-config.md	schema	results/agent-N.json, tasks/agent-N.json, config.json, history JSON follow fixed shapes.
+modules/commands-extra/skills/audit/reference/multi-agent-config.md	schema	Status lifecycle limited to in_progress, completed, completed_local, failed.
+modules/commands-extra/skills/audit/reference/multi-agent-config.md	test	Cross-category findings are recorded, not fixed.
+modules/commands-extra/skills/audit/reference/output-template.md	test	Issue title is 'Audit: [Category] - [YYYY-MM-DD]' with audit plus category and severity labels.
+modules/commands-extra/skills/audit/reference/output-template.md	test	Issue body, PR body, update and no-findings templates have fixed section structure and counts.
+modules/commands-extra/skills/audit/reference/output-template.md	test	Rollback instructions shown whenever fixes were made.
+modules/commands-extra/skills/audit/reference/security-patterns.md	lint	No SQL or command injection via string interpolation; no dangerouslySetInnerHTML/innerHTML with user input.
+modules/commands-extra/skills/audit/reference/security-patterns.md	lint	Weak crypto (MD5, SHA1, DES, ECB, Math.random) and CORS origin * flagged.
+modules/commands-extra/skills/audit/reference/security-patterns.md	lint	Expected security headers present; JWT stored in localStorage; DEBUG=true in prod config.
+modules/commands-preamble/README.md	test	Preamble stays compact
+modules/commands-preamble/preamble/preamble.md	hook	Subagent reports end with one of DONE, DONE_WITH_CONCERNS, BLOCKED, NEEDS_CONTEXT.
+modules/commands-utility/commands/ccgm-sync.md	lint	Dry run before apply; run /docupdate if files changed
+modules/commands-utility/commands/cws-submit.md	lint	Test instructions max 500 chars and include test card
+modules/commands-utility/commands/cws-submit.md	ci	Update submissions log after submission
+modules/commands-utility/commands/user-test.md	test	Write docs/user-test-problems.md and user-test-solutions.md
+modules/common-mistakes/rules/common-mistakes.md	hook	Run `gh pr list --state open` and check for overlap before creating a branch.
+modules/common-mistakes/rules/common-mistakes.md	lint	Never export components and non-components from one file in React/Vite projects.
+modules/common-mistakes/rules/common-mistakes.md	hook	Create Pages projects with Git integration, never `wrangler pages deploy <new-name>`.
+modules/compound-knowledge/agents/learnings-researcher.md	test	Relevance score is a fixed point table (3 per tag max 6, 2 files, 2 module, 1 title, 1 root_cause), top max_results, drop score 0
+modules/compound-knowledge/agents/learnings-researcher.md	test	Skip docs/solutions/README.md and .refresh/; return no_solutions_directory when dir missing
+modules/compound-knowledge/agents/learnings-researcher.md	test	Output block format and 40-line excerpt cap
+modules/compound-knowledge/skills/compound-refresh/SKILL.md	lint	Staleness probes: referenced files exist, age vs severity thresholds (180/270/365/540 days), keep/update/delete criteria are computable counts.
+modules/compound-knowledge/skills/compound-refresh/SKILL.md	schema	Docs with invalid frontmatter are skipped and reported.
+modules/compound-knowledge/skills/compound-refresh/SKILL.md	lint	Commit message format 'compound-refresh: {kept} kept, ...' and stage only docs/solutions files.
+modules/compound-knowledge/skills/compound-refresh/SKILL.md	test	Report-only mode writes nothing; autofix writes a run artifact at docs/solutions/.refresh/{ts}.md.
+modules/compound-knowledge/skills/compound-reproject/SKILL.md	schema	Output path docs/solutions/_reprojections/{type}-{YYYYMMDD-HHMMSS}.md with fixed frontmatter header (type, generated, source_count, source_ids, filters).
+modules/compound-knowledge/skills/compound-reproject/SKILL.md	lint	Source collection: glob, exclude _reprojections, tag filter, top N (default 50), stop if fewer than 2 entries.
+modules/compound-knowledge/skills/compound-reproject/SKILL.md	hook	Never mutate docs/solutions sources; write only to _reprojections.
+modules/compound-knowledge/skills/compound/SKILL.md	schema	Doc frontmatter required fields (title,date,problem_type,category,root_cause,tags,severity) and category from standard list.
+modules/compound-knowledge/skills/compound/SKILL.md	lint	Slug is kebab-case max 60 chars, lowercase, .md, no date suffix, collision gets -2.
+modules/compound-knowledge/skills/compound/SKILL.md	test	Overlap score decision thresholds 8-10 / 5-7 / 0-4 from 5 dimension scores.
+modules/compound-knowledge/skills/compound/SKILL.md	lint	Discoverability: docs/solutions/README.md exists and AGENTS.md/CLAUDE.md points at it.
+modules/copycat/commands/copycat.md	test	Large repo: limit to 30 most recent files
+modules/debugging/commands/debug.md	hook	No [DEBUG-xxxx] instrumentation may remain in source before commit
+modules/debugging/commands/debug.md	ci	Regression test stays committed
+modules/deepresearch/commands/deepresearch.md	lint	research.md must include a verification-anchor line and Verified Facts Log when --repo is set
+modules/deepresearch/commands/deepresearch.md	hook	Stop if Exa MCP tools are unavailable; no silent fallback
+modules/design-review/skills/design-review/SKILL.md	lint	Contrast ratios (4.5:1, 3:1), min text size 12px, touch target 44px, line-height and measure thresholds are computable from computed styles.
+modules/design-review/skills/design-review/SKILL.md	lint	Computed-style extraction JS and viewport table (1440/768/375).
+modules/design-review/skills/design-review/SKILL.md	test	Scorecard sum of six 1-10 dimensions and prioritization sort order (tier, then impact).
+modules/docs-for-agents/README.md	lint	AGENTS.md should use labeled Install/Build/Test/Deploy/Debug blocks and avoid dashboard-navigation instructions
+modules/docs-for-agents/rules/docs-for-agents.md	lint	AGENTS.md uses fixed section labels (Install, Build, Test, Deploy, Debug); text says 'exactly six' but lists five.
+modules/docs-for-agents/rules/docs-for-agents.md	lint	Env placeholders use YOUR_VALUE_HERE, not angle brackets; no 'click here', 'navigate to', 'open the dashboard'.
+modules/docs-for-agents/rules/docs-for-agents.md	ci	Update AGENTS.md when env vars, build, tests, or deploy change.
+modules/document-review/agents/adversarial-document-reviewer.md	schema	Return JSON with lens, findings[] (id, severity, confidence, location, what, why, suggestion, autofix_safe) and status
+modules/document-review/agents/adversarial-document-reviewer.md	hook	Suppress findings with confidence < 0.60 unless verbose
+modules/document-review/agents/coherence-reviewer.md	schema	Return JSON with lens, findings[] and status; BLOCKED with reason if unreadable
+modules/document-review/agents/coherence-reviewer.md	hook	Suppress findings with confidence < 0.60 unless verbose output requested
+modules/document-review/agents/coherence-reviewer.md	lint	Dangling references and broken cross-references can be detected mechanically (section numbers, file paths, Phase N)
+modules/document-review/agents/coherence-reviewer.md	schema	Keep 'what' under two sentences and 'why' under one paragraph
+modules/document-review/agents/design-lens-reviewer.md	schema	Return JSON with lens, findings[] and status; BLOCKED with reason if unreadable
+modules/document-review/agents/design-lens-reviewer.md	hook	Suppress findings with confidence < 0.60 unless verbose output requested
+modules/document-review/agents/feasibility-reviewer.md	schema	Return JSON with lens, findings[] and status; BLOCKED with reason if unreadable
+modules/document-review/agents/feasibility-reviewer.md	hook	Suppress findings with confidence < 0.60 unless verbose output requested
+modules/document-review/agents/feasibility-reviewer.md	hook	Bash is read-only inspection only; never run build, test or deploy
+modules/document-review/agents/feasibility-reviewer.md	schema	Cite the exact path or query run for a missing prerequisite
+modules/document-review/agents/product-lens-reviewer.md	schema	Return JSON with lens, findings[] and status; BLOCKED with reason if unreadable
+modules/document-review/agents/product-lens-reviewer.md	hook	Suppress findings with confidence < 0.60 unless verbose output requested
+modules/document-review/agents/scope-guardian-reviewer.md	schema	Return JSON with lens, findings[] and status; BLOCKED with reason if unreadable
+modules/document-review/agents/scope-guardian-reviewer.md	hook	Suppress findings with confidence < 0.60 unless verbose output requested
+modules/document-review/agents/security-lens-reviewer.md	schema	Return JSON with lens, findings[] and status; BLOCKED with reason if unreadable
+modules/document-review/agents/security-lens-reviewer.md	hook	Suppress findings with confidence < 0.60 unless verbose output requested
+modules/document-review/agents/security-lens-reviewer.md	ci	Secrets must have a named source and never reach client code, logs or version control
+modules/document-review/skills/document-review/SKILL.md	test	Merge rules: dedupe same location/root cause, sort by severity then confidence then lens order, suppress confidence below 0.50, count suppressed.
+modules/document-review/skills/document-review/SKILL.md	schema	Lens output JSON schema with severity P0-P3 and confidence thresholds.
+modules/document-review/skills/document-review/SKILL.md	test	Headless envelope, DONE_WITH_CONCERNS on any P1+, terminal line 'Document review complete.'
+modules/document-review/skills/document-review/SKILL.md	test	Never run fewer than 7 lenses silently; list skipped lenses in report header; do not write review.md in interactive mode.
+modules/documentation/commands/docupdate.md	lint	TOC entries match headings and anchors
+modules/documentation/commands/docupdate.md	lint	README package/script/env var lists match manifests and .env.example
+modules/documentation/commands/docupdate.md	test	--dry-run makes no changes
+modules/dreaming/README.md	hook	Do not hand-edit proposals/*.jsonl; do not wire miner by hand
+modules/dreaming/commands/dream-apply.md	test	Never hand-edit proposals JSONL status; list mode read-only
+modules/dreaming/commands/dream-review.md	test	List mode strictly read-only; veto/revert only via ccgm-learnings-log/sync, never hand-edit
+modules/dreaming/commands/dream-review.md	test	Dwelling list uses load_all(), never search(include_dwelling=True)
+modules/dreaming/commands/dream-scorecard.md	test	Report page step block matches canonical text
+modules/dreaming/commands/dream.md	test	/dream is read-only
+modules/dreaming/docs/composite-eligibility-poisoning-analysis.md	test	Citation index entries (file::Class::test) stay valid.
+modules/dreaming/skills/dreaming/SKILL.md	test	Never write to ~/.claude/projects from reconcile_automemory.py.
+modules/dreaming/skills/dreaming/SKILL.md	test	_global is written only through learnings_store.promote_to_global().
+modules/dreaming/skills/dreaming/SKILL.md	hook	Never hand-edit proposals JSONL or flip optimistic_integration.enabled by hand.
+modules/git-workflow/README.md	hook	No AI attribution (Co-Authored-By, Generated with) in commits and PRs
+modules/git-workflow/rules/git-workflow.md	hook	Never stash; commit WIP instead.
+modules/git-workflow/rules/git-workflow.md	hook	Follow a repo's PR template if present.
+modules/git-worktrees/commands/worktree-finish.md	hook	Never silently merge/push/discard: four-option gate, typed branch name for discard
+modules/git-worktrees/commands/worktree-finish.md	hook	No AI attribution footer in PR body
+modules/git-worktrees/commands/worktree-start.md	hook	Worktree parent must be gitignored before creation
+modules/github-protocols/github-repo-protocols.md	ci	Squash-merge with delete-branch; repo settings and 14 standard labels applied after repo creation.
+modules/github-protocols/github-repo-protocols.md	hook	Run npm install after pull/rebase when lockfiles changed.
+modules/github-protocols/rules/github-protocols.md	hook	Suggest promoting any rule marked <!-- CANDIDATE:GLOBAL --> in a repo CLAUDE.md to the global file.
+modules/global-claude-md/README.md	test	CLAUDE.md should stay slim and not duplicate rule content
+modules/identity/rules/human-context.md	test	Keep the file to 1-3 pages.
+modules/identity/rules/soul.md	test	Keep the file to 1-3 pages.
+modules/launch/README.md	hook	No AI attribution in commits and PRs
+modules/launch/README.md	lint	Skill spec sections Problem/Deliverables/Constraints/Done-when
+modules/live-testing-guard/README.md	lint	Live-testing steps run only on the runner; plans need a recorded grant; executors treat missing grant as UNAUTHORIZED
+modules/live-testing-guard/README.md	hook	Block synthetic input, app launches, focus changes on the dev machine
+modules/live-testing-guard/rules/live-testing-guard.md	hook	Live/UI/app testing (open -a, osascript keystrokes, cliclick, simctl launch, dictation, mic) never runs on the dev machine.
+modules/live-testing-guard/rules/live-testing-guard.md	lint	Every plan with live-testing steps records a dated grant naming steps and runner.
+modules/live-testing-guard/rules/live-testing-guard.md	hook	If no runner is reachable, stop and ask; never fall back to the dev machine.
+modules/make-interfaces-feel-better/README.md	test	Upstream files are vendored verbatim; design-direction.md is not upstream
+modules/mcp-development/rules/mcp-development.md	test	Annotate every tool with readOnlyHint, destructiveHint, idempotentHint, openWorldHint.
+modules/mcp-development/rules/mcp-development.md	lint	Define strict Zod/Pydantic schemas with a description on every field.
+modules/mcp-development/rules/mcp-development.md	ci	Run the build before testing; test valid and invalid inputs per tool.
+modules/model-vetting/README.md	hook	safetensors/GGUF only, no pickle weights, no trust_remote_code
+modules/multi-agent/commands/handoff.md	lint	Handoff has six sections, 200-400 words
+modules/multi-agent/commands/handoff.md	lint	No secrets in handoffs
+modules/multi-agent/commands/mawf.md	hook	Worktree teardown after merge and /worktree-sweep at end
+modules/multi-agent/commands/mawf.md	hook	Concurrency cap per wave (~8 sonnet, 4 heavy)
+modules/multi-agent/commands/mawf.md	hook	Wait for user confirmation at issue list and execution plan
+modules/multi-agent/commands/workspace-setup.md	test	.env.clone is gitignored; never copy .env.clone between clones
+modules/multi-agent/multi-agent-system.md	lint	.env.clone must be git-ignored and not copied between clones.
+modules/multi-agent/rules/multi-agent.md	hook	Cap heavy agents at 4 per wave.
+modules/onboarding/README.md	test	ONBOARDING.md has six sections in this exact order
+modules/onboarding/commands/onboarding.md	lint	ONBOARDING.md has six sections in order, under ~300 lines, opens with `# Onboarding` heading
+modules/onboarding/commands/onboarding.md	lint	No secrets or production URLs in output
+modules/onboarding/commands/onboarding.md	lint	Referenced file paths exist
+modules/onboarding/skills/onboarding/SKILL.md	lint	ONBOARDING.md has six sections in a fixed order
+modules/onboarding/skills/onboarding/SKILL.md	lint	Doc under ~300 lines, no hedge words, no Welcome opener, referenced paths exist
+modules/orrery/README.md	test	--vision accepts a local file only; URL rejected
+modules/orrery/agents/orrery-scout.md	lint	Never reproduce secret-shaped strings in output
+modules/orrery/skills/orrery/SKILL.md	test	Teardown always runs on every exit path
+modules/orrery/skills/orrery/SKILL.md	hook	Every dispatch uses orrery-scout agent type
+modules/orrery/skills/orrery/SKILL.md	test	Clear fragments dir and write packs.txt before dispatch
+modules/orrery/skills/orrery/SKILL.md	test	Bounded fix loop, max 3 iterations
+modules/orrery/skills/orrery/references/packs.md	test	File tier at most 12 per parent
+modules/output-formatting/README.md	test	output-medium.md stays 20 lines or fewer
+modules/output-formatting/commands/explain.md	lint	Summary 5 lines or fewer ending with Check line
+modules/output-formatting/skills/output-medium/SKILL.md	lint	Mermaid diagrams use at most 12 nodes and a listed diagram type
+modules/output-styles/output-styles/ccgm-adhd.md	hook	Lists capped at 5 items; no forbidden openers or closers ('Great question', 'Hope this helps').
+modules/output-styles/output-styles/ccgm-terse.md	hook	Cap lists at 5 items; avoid emojis.
+modules/pr-feedback/README.md	test	11 fixed cluster categories
+modules/pr-feedback/agents/pr-comment-resolver.md	hook	Commit message must follow 'pr:NNN resolve <slug>' format.
+modules/pr-feedback/agents/pr-comment-resolver.md	hook	No AI-attribution trailers in commits or replies.
+modules/pr-feedback/agents/pr-comment-resolver.md	hook	Edits only to paths listed in the brief.
+modules/pr-feedback/agents/pr-comment-resolver.md	test	One commit per cluster.
+modules/pr-feedback/skills/resolve-pr-feedback/SKILL.md	hook	Commit message format pr:NNN resolve <slug>
+modules/pr-feedback/skills/resolve-pr-feedback/SKILL.md	test	Resolve thread only after a code-change reply; never resolve on advisory
+modules/pr-feedback/skills/resolve-pr-feedback/SKILL.md	test	Never auto-dispatch manual or security clusters
+modules/pr-feedback/skills/resolve-pr-feedback/SKILL.md	test	Run artifact path and headless final line 'Resolve complete'
+modules/pr-feedback/skills/resolve-pr-feedback/references/cluster-categories.md	test	security clusters at least gated_auto; other always manual
+modules/pr-review-toolkit/rules/fix-first-review.md	test	Review output uses AUTO-FIXED and NEEDS INPUT buckets, not Critical/Important/Suggestion tiers.
+modules/pr-review-toolkit/rules/fix-first-review.md	hook	All NEEDS INPUT findings go into one AskUserQuestion call.
+modules/pr-review-toolkit/rules/fix-first-review.md	lint	Announce-at-start line and Iron Law emphasis.
+modules/pr-review-toolkit/skills/scope-drift/SKILL.md	lint	Report starts with Scope Drift Audit section in fixed format
+modules/pr-review-toolkit/skills/scope-drift/SKILL.md	hook	Do not delete drift changes automatically
+modules/relevance-injection/README.md	schema	module.json applicability field follows lib/applicability-schema.json
+modules/research/commands/research.md	test	Output path resolves from --plan-dir, then --output, else ~/code/docs/research/{slug}/research.md
+modules/research/commands/research.md	lint	Research agents must run on sonnet; cap simultaneous heavy agents at 4
+modules/rule-authoring/commands/pressure-test.md	hook	Dispatch at most 4 pressure-test subagents at once, in waves
+modules/rule-authoring/commands/pressure-test.md	test	Verify target rule file exists and is non-empty Markdown before testing
+modules/rule-authoring/rules/pressure-testing.md	ci	Rule ships only after 4 of 5 compliance on fresh scenarios.
+modules/rule-authoring/rules/rule-authoring.md	lint	No announce-at-start line, no all-caps slogan, no 'CRITICAL:' prefix, no 'violating the letter' clause in rules.
+modules/rule-authoring/rules/rule-authoring.md	lint	No second-person 'you' in body prose; no AI-attribution trailers.
+modules/rule-authoring/rules/rule-authoring.md	lint	Rationalizations table has at most four rows.
+modules/rule-authoring/rules/rule-authoring.md	ci	Keep shipped text lean; measure file size before shipping.
+modules/rule-authoring/rules/rule-authoring.md	lint	No dates, PR numbers, or versions in rule text.
+modules/self-improving/commands/consolidate.md	test	Never rewrite entry content without running compact_preserves_facts
+modules/self-improving/commands/reflect.md	test	Search the store before logging; verify instead of duplicating
+modules/self-improving/commands/retro.md	test	Windows anchor to local midnight; never use --since='N days ago'
+modules/self-improving/commands/retro.md	hook	Never auto-write learnings from a retro; ask first
+modules/self-improving/commands/retro.md	lint	Redact credentials found in commit messages or notes
+modules/session-history/agents/session-historian.md	lint	Execute scripts by path, do not Read them into context.
+modules/session-history/agents/session-historian.md	test	Scan window map from time phrase to days.
+modules/session-lifecycle/commands/sds.md	test	Never exit the session if any earlier phase failed
+modules/session-lifecycle/commands/sds.md	test	Close an issue only when a merged PR body has closes/fixes/resolves #N
+modules/session-lifecycle/commands/sds.md	test	Issue refs come from branch-name digits, commit #N, open PR
+modules/session-lifecycle/commands/sds.md	hook	Summary lists phases 1-6 only; no Phase 7/8 lines; kill is the last call
+modules/settings/README.md	test	Allow list excludes sudo/su/doas/eval/exec/command/builtin/source/./env/xargs/nohup/timeout/watch/nice/time/parallel/caffeinate
+modules/shadcn/rules/shadcn.md	lint	Use theme tokens, never raw colors; no manual dark: overrides.
+modules/shadcn/rules/shadcn.md	lint	Use gap-* not space-x/y-*, size-* not equal w-*/h-*.
+modules/shadcn/rules/shadcn.md	lint	Overlays need a Title; never set z-index on overlays.
+modules/shadcn/rules/shadcn.md	lint	Pair every input with a Label; wire aria-invalid and aria-describedby.
+modules/ship-readiness/commands/ship-ready.md	test	Stale branch = tip older than 14 days; review STALE if 1-5 commits since, VERY STALE if more than 5
+modules/ship-readiness/commands/ship-ready.md	test	Gate is RED on failing CI, P0 finding, or branch behind base; mode:strict exits non-zero on RED
+modules/ship-readiness/commands/ship-ready.md	test	CI green counts only within 2 hours and matching HEAD SHA
+modules/ship-readiness/commands/ship-ready.md	schema	Command is read-only: no tests run, no files written
+modules/ship-readiness/commands/ship-ready.md	test	Dashboard fits about 40 lines, plain text, no emoji or color
+modules/skill-authoring/rules/skill-authoring.md	test	Reference files stay inside the skill directory; no paths starting '..'.
+modules/skill-authoring/rules/skill-authoring.md	test	Use @ embeds only for files under 150 lines.
+modules/skill-authoring/rules/skill-authoring.md	lint	Imperative voice, no second-person 'you' in skills.
+modules/skill-authoring/rules/skill-authoring.md	lint	No AI attribution in skill templates.
+modules/skill-authoring/rules/skill-authoring.md	lint	One simple command per Bash instruction; no chaining beyond two actions.
+modules/skill-authoring/rules/skill-authoring.md	lint	Pre-resolve stable probes with !` backticks.
+modules/skill-authoring/rules/skill-authoring.md	test	Extract blocks over ~20% of length used conditionally to references/.
+modules/skill-authoring/rules/skill-authoring.md	lint	Iron Law and announce-at-start lines.
+modules/skillify/commands/skillify.md	test	No skill content until a no-skill baseline run fails the task
+modules/skillify/commands/skillify.md	ci	Every script gets a pinning test
+modules/skillify/commands/skillify.md	lint	Skill follows skill-authoring: path references, imperative voice, no chained shell
+modules/skillify/commands/skillify.md	lint	Name skill specifically, not generic (helper, util)
+modules/startup-dashboard/commands/startup.md	lint	Display script output verbatim, then stop and wait
+modules/startup-dashboard/lib/startup-summary-prompt.md	test	Output is plain text with no markdown, 15-25 lines, headers in fixed order, sections omitted when empty.
+modules/startup-dashboard/lib/startup-summary-prompt.md	test	Date shown as YYYY-MM-DD; header line format with workspace and (no repo) fallbacks.
+modules/subagent-patterns/agents/code-quality-reviewer.md	hook	Refuse to run (BLOCKED) when stage1_status is not DONE or DONE_WITH_CONCERNS.
+modules/subagent-patterns/agents/code-quality-reviewer.md	lint	More than three nits means delete all nits.
+modules/subagent-patterns/agents/code-quality-reviewer.md	lint	Findings follow the Blocking/Recommend/Nit/Status shape.
+modules/subagent-patterns/agents/implementer.md	hook	Do not edit files outside the spec (scope discipline).
+modules/subagent-patterns/agents/spec-compliance-reviewer.md	lint	Grep added diff lines for .skip(, .only(, xit(, fit(, fdescribe(, xdescribe(, @pytest.mark.skip.
+modules/subagent-patterns/agents/spec-compliance-reviewer.md	lint	Findings follow the Deliverables/Constraints/Criteria/Disabled Tests/Scope Creep shape.
+modules/subagent-patterns/agents/spec-compliance-reviewer.md	test	Scope creep includes edits to files the spec did not name.
+modules/subagent-patterns/agents/spec-compliance-reviewer.md	test	Do not trust 'tests pass'; run the tests fresh.
+modules/subagent-patterns/rules/subagent-patterns.md	hook	At most 4 heavy agents at once, waves of 4, about 8 light.
+modules/subagent-patterns/rules/subagent-patterns.md	hook	Parallel implementers use isolation: worktree.
+modules/subagent-patterns/rules/subagent-patterns.md	hook	Dispatched reviewers write findings to a named file; missing artifact means failure.
+modules/supabase/rules/supabase.md	lint	Use 'publishable'/'secret' key terms, never 'anon key'/'service_role key'.
+modules/supabase/rules/supabase.md	hook	Only the publishable key may use a VITE_/NEXT_PUBLIC_ prefix.
+modules/supabase/rules/supabase.md	hook	Never retry a failing db push or migration up; no parallel CLI db commands.
+modules/supabase/rules/supabase.md	ci	Regenerate TypeScript types after new migrations; run migrations after merge.
+modules/systematic-debugging/rules/condition-based-waiting.md	lint	Sleeps in tests need a comment and a documented fixed interval; otherwise poll a condition.
+modules/systematic-debugging/rules/condition-based-waiting.md	test	Polling helpers need a bounded timeout and a ~10ms interval.
+modules/systematic-debugging/rules/systematic-debugging.md	hook	Tag temporary debug output [DEBUG-xxxx] and grep it out before commit.
+modules/systematic-debugging/rules/systematic-debugging.md	hook	Invoke /debug when the user asks to fix a bug.
+modules/tailwind/rules/frontend-css.md	test	New Tailwind v4 projects add cursor: pointer base styles before components.
+modules/tailwind/rules/tailwind.md	hook	Do not create tailwind.config.ts/js in v4 projects.
+modules/tailwind/rules/tailwind.md	lint	No hardcoded hex or rgb in components; reference tokens only.
+modules/tailwind/rules/tailwind.md	lint	Use size-* and gap-* shorthand.
+modules/test-driven-development/rules/test-driven-development.md	ci	No production code without a failing test first.
+modules/test-driven-development/rules/test-driven-development.md	test	A test that passed on first run without a confirmed red state is deleted and rewritten.
+modules/test-driven-development/rules/testing-anti-patterns.md	lint	No test-only methods (_resetForTest, setPrivateField) on production classes.
+modules/test-driven-development/rules/testing-anti-patterns.md	lint	Prefer typed, schema-validated mocks that include all consumed fields.
+modules/test-vision/commands/e2e.md	test	Composed mode: check-only infrastructure; never write infra files
+modules/test-vision/commands/e2e.md	lint	Specs use role/text/testid locators, no shared state, regex text, 6-15 tests
+modules/test-vision/commands/e2e.md	ci	Validate spec with playwright --list
+modules/test-vision/commands/test-vision.md	test	Verify infra files exist before dispatching /e2e agents
+modules/test-vision/commands/test-vision.md	test	No two agents touch the same spec file; unique pre-assigned paths
+modules/test-vision/commands/test-vision.md	lint	Import path must be ../fixtures; test names unique
+modules/test-vision/commands/test-vision.md	hook	More than 12 domains: dispatch in waves of 6-8, drop to 4 if heavier model
+modules/test-vision/commands/test-vision.md	test	Monorepo: stop discovery until an app is selected
+modules/todos/skills/todo-create/SKILL.md	lint	Status always pending at creation
+modules/todos/skills/todo-resolve/SKILL.md	test	Skip todos whose dependencies are not complete
+modules/todos/skills/todo-resolve/SKILL.md	hook	Subagent edits only files in todo files field
+modules/todos/skills/todo-resolve/SKILL.md	hook	Commit message #todo-NNN: title
+modules/todos/skills/todo-resolve/SKILL.md	test	Headless ends with 'Resolve complete'
+modules/todos/skills/todo-triage/SKILL.md	test	Sort pending by priority then sequence
+modules/todos/skills/todo-triage/SKILL.md	lint	File and frontmatter status never disagree; rename is atomic
+modules/todos/skills/todo-triage/SKILL.md	test	Autofix never drops
+modules/todos/skills/todo-triage/SKILL.md	lint	Proposed change template fields (Files, Estimated effort, Acceptance check)
+modules/verification/rules/config-change-detection.md	hook	Hash the config surface, compare to a stored marker, and dry-run on FIRST_RUN or CONFIG_CHANGED before a deploy or migration.
+modules/verification/rules/config-change-detection.md	test	One marker per operation under ~/.claude/projects/{slug}/{operation}-confirmed, never committed.
+modules/verification/rules/config-change-detection.md	schema	Hash input lists per operation type (deploy, migration, integration, package rebuild).
+modules/verification/rules/verification.md	ci	A test.skip, .only, or stub test added in the diff blocks the completion claim.
+modules/writing-system/commands/rewrite.md	test	Keep code blocks, identifiers, commands, links, frontmatter byte-for-byte
+modules/writing-system/commands/rewrite.md	hook	Apply via Edit only with --apply
+modules/writing-system/rules/writing-system.md	lint	Avoid 'comprehensive', 'robust', 'seamless', 'Successfully', emoji checkmarks (Red Flags).
+modules/writing-system/rules/writing-system.md	lint	Noun clusters 3 words or fewer; one term per concept.
+modules/xplan/commands/etp.md	hook	Implementer runs ccgm-verify-baseline --write-baseline after branching and before the PR; exit code is merge evidence
+modules/xplan/commands/etp.md	lint	Live-testing steps need a recorded GRANTED grant naming the runner, else held as UNAUTHORIZED
+modules/xplan/commands/etp.md	test	Max 3 CI-fix rounds per PR; three focused fix rounds checkpoint
+modules/xplan/commands/etp.md	lint	Concurrency cap 8 light / 4 heavy agents
+modules/xplan/commands/etp.md	test	Target classification by regex (issue ref vs path vs empty); no mixed types
+modules/xplan/commands/xplan-resume.md	lint	Live-testing steps without a section 8.6 grant are held and asked
+modules/xplan/commands/xplan.md	lint	Placeholder scan: plan files must not contain TBD, TODO, [fill in], 'similar to Epic N', 'etc.' endings, and so on
+modules/xplan/commands/xplan.md	schema	plan.md must contain mandatory sections 1.4, 8.6 (live-testing authorization), 9.5, and 13 checklist items; every epic has Wave, Dependencies, Bring-up fields
+modules/xplan/commands/xplan.md	lint	Selected review reports must exist under reviews/ before proceeding; missing file is BLOCKED
+modules/xplan/commands/xplan.md	lint	Identifier/type drift scan across plan.md, decisions.md, naming.md (same spelling everywhere)
+modules/xplan/commands/xplan.md	test	Autonomous mode never prompts mid-flow; --light and --autonomous are mutually exclusive; invalid --ambiguity value stops
+modules/xplan/commands/xplan.md	lint	Banned stack items (Vercel ecosystem, Next.js) and hard defaults (Cloudflare, Resend, Playwright, pnpm)
+modules/xplan/commands/xplan.md	test	Completion checklist: no open PRs, no uncommitted changes, no open follow-up issues, CI green
+modules/xplan/commands/xplana.md	lint	Autonomous mode never grants live-testing permission; plan 8.6 records NOT AUTHORIZED
+modules/youtube-transcripts/commands/transcript.md	test	Analysis subagent DONE is not trusted: file must exist and be over 1KB, else treat as failed.
+modules/youtube-transcripts/commands/transcript.md	test	Headless mode prints exactly the saved paths on stdout and errors to stderr with nonzero exit.
+modules/youtube-transcripts/lib/analyze-transcript.md	test	Last line of the response is one of DONE, DONE_WITH_CONCERNS, BLOCKED, NEEDS_CONTEXT; output file exists and is over 1KB.
+modules/youtube-transcripts/lib/analyze-transcript.md	lint	Analysis has six body sections in exact order with required frontmatter keys.
