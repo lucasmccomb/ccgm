@@ -105,6 +105,15 @@ The replicate, concurrency and ceiling rules above apply unchanged.
 - `score` marks a task at ceiling when every arm's median on it is 9.0 or more, and computes S(arm) over the other tasks. If every task is at ceiling, S uses all of them. The scorecard's Ceiling table and the line under it name the excluded tasks.
 - `audit` lists every path under `/tmp` (or `/private/tmp`) outside the run's sandbox that the run created or wrote. Writes come from Write and Edit calls, redirect targets, `mkdir` (with `-p` parents), `touch`, `tee`, `cp`/`mv`/`ln` destinations, and `git worktree add` or `git clone` directories. A read of, or `cd` into, such a path the run had not created first makes the run invalid (`shared-tmp read: <path>`). The bare `/tmp` directory, `rm` targets and Claude Code's own task-output directory for the run's work tree do not count. Quoted text, heredoc bodies and `NAME=value` words are data, not file access.
 
+## Addendum 3 in the harness: hooks must run
+
+Installs use `CCGM_DEFAULT_MODE=default`. Claude Code skips the whole user `settings.json` in an automated session when one value is invalid (`permissions.defaultMode: "ask"` was), and then no hook runs and no `attribution` setting applies.
+
+- `build-config` (both modes) fails when the built `settings.json` has a `permissions.defaultMode` outside `acceptEdits, auto, bypassPermissions, default, dontAsk, plan`.
+- Every `canary` and `run` session writes `debug.log` (`--debug-file`) into its directory. `parse_debug_log` reads it for `settings_errors` (lines that report an invalid or skipped setting), `hooks_ran` (at least one hook finished) and `hook_blocks` (text of each hook block).
+- `canary.json` carries `hooks_registered`, `hooks_ran`, `settings_errors` and `debug_problems`. The canary fails on any settings error, or when the config registers hooks and none finished.
+- `run.json` records `hooks_ran`, `hooks_finished`, `settings_errors` and `hook_blocks` under `transcript`. `audit` marks a run invalid when `settings_errors` is not empty.
+
 ## Choices the pre-registration leaves open
 
 - Arm session flags: `--setting-sources user,project,local --strict-mcp-config --no-session-persistence --dangerously-skip-permissions`. The canary shows this set loads the project `CLAUDE.md` and the user-level rules.

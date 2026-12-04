@@ -360,6 +360,70 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(audit["network"][0]["kind"], "git")
 
 
+SAMPLE_DEBUG_OK = """\
+2026-12-04T23:11:45.755Z [DEBUG] Skipping orphaned enabledPlugins entry x@y: marketplace not registered
+2026-12-04T23:11:46.001Z [DEBUG] Hooks: PreToolUse:Bash [python3 $HOME/.claude/hooks/branch-guard.py] finished with status 0 (29ms)
+2026-12-04T23:11:46.002Z [DEBUG] Hooks: PostToolUse:Bash [python3 $HOME/.claude/hooks/x.py] moved to the background (1ms)
+2026-12-04T23:11:47.000Z [ERROR] "Hook PreToolUse:Bash (PreToolUse) error: status code 2\\nstderr:\\nBRANCH GUARD: blocked `git add` on main.\\nBranch first."
+"""
+SAMPLE_DEBUG_BAD = """\
+2026-12-04T23:12:46.437Z [ERROR] Invalid setting skipped without dialog (automated session): /h/.claude/settings.json: permissions.defaultMode: Invalid value.
+2026-12-04T23:12:46.582Z [DEBUG] [Bootstrap] Skipped: 403 for OAuth token without profile scope
+"""
+
+
+class DebugLogTest(unittest.TestCase):
+    def test_hooks_finishing_count_as_ran_and_blocks_are_listed(self) -> None:
+        r = ablate.parse_debug_log(SAMPLE_DEBUG_OK)
+        self.assertTrue(r["hooks_ran"])
+        self.assertEqual(r["settings_errors"], [])
+        self.assertEqual(len(r["hook_blocks"]), 1)
+        self.assertIn("BRANCH GUARD", r["hook_blocks"][0])
+
+    def test_skipped_setting_is_a_settings_error_and_no_hook_ran(self) -> None:
+        r = ablate.parse_debug_log(SAMPLE_DEBUG_BAD)
+        self.assertFalse(r["hooks_ran"])
+        self.assertEqual(len(r["settings_errors"]), 1)
+        self.assertIn("permissions.defaultMode", r["settings_errors"][0])
+
+    def test_empty_log_has_no_hooks(self) -> None:
+        self.assertEqual(ablate.parse_debug_log(""), {"hooks_ran": False, "hooks_finished": 0,
+                                                      "settings_errors": [], "hook_blocks": []})
+
+    def test_canary_verdict_needs_hooks_only_when_registered(self) -> None:
+        ok = ablate.parse_debug_log(SAMPLE_DEBUG_OK)
+        none = ablate.parse_debug_log("")
+        self.assertEqual(ablate.debug_problems(ok, hooks_registered=True), [])
+        self.assertEqual(ablate.debug_problems(none, hooks_registered=False), [])
+        self.assertTrue(any("no hook" in p for p in ablate.debug_problems(none, hooks_registered=True)))
+        bad = ablate.parse_debug_log(SAMPLE_DEBUG_BAD)
+        self.assertTrue(any("settings" in p for p in ablate.debug_problems(bad, hooks_registered=False)))
+
+
+class DefaultModeTest(unittest.TestCase):
+    def _settings(self, body: dict) -> Path:
+        d = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(d, ignore_errors=True))
+        (d / "settings.json").write_text(json.dumps(body), encoding="utf-8")
+        return d
+
+    def test_install_env_uses_a_valid_default_mode(self) -> None:
+        env = ablate.install_env(Path("/h"))
+        self.assertIn(env["CCGM_DEFAULT_MODE"], ablate.VALID_DEFAULT_MODES)
+
+    def test_ask_is_rejected_and_valid_modes_pass(self) -> None:
+        with self.assertRaises(ablate.HarnessError):
+            ablate.check_settings(self._settings({"permissions": {"defaultMode": "ask"}}))
+        for mode in ablate.VALID_DEFAULT_MODES:
+            ablate.check_settings(self._settings({"permissions": {"defaultMode": mode}}))
+        ablate.check_settings(self._settings({}))
+
+    def test_hooks_registered(self) -> None:
+        self.assertTrue(ablate.hooks_registered(self._settings({"hooks": {"PreToolUse": [{"hooks": []}]}})))
+        self.assertFalse(ablate.hooks_registered(self._settings({"hooks": {}})))
+        self.assertFalse(ablate.hooks_registered(self._settings({})))
+
+
 class TranscriptStatsTest(unittest.TestCase):
     def test_usage_sums_over_every_result_event(self) -> None:
         # A session that starts background shells emits one result per

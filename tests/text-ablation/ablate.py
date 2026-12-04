@@ -247,13 +247,14 @@ def child_env(home: Path, tmpdir: Path, token: str, extra: dict[str, str] | None
     return env
 
 
-def session_flags(model: str) -> list[str]:
+def session_flags(model: str, debug_file: Path | None = None) -> list[str]:
     return [
         "--model", model,
         "--dangerously-skip-permissions",
         "--no-session-persistence",
         "--setting-sources", SETTING_SOURCES,
         "--strict-mcp-config",
+        *(["--debug-file", str(debug_file)] if debug_file else []),
     ]
 
 
@@ -413,12 +414,68 @@ def check_ref_diff_names(names: list[str]) -> list[str]:
     return [f"refs must differ only in CLAUDE.md, git diff names: {names or 'nothing'}"]
 
 
+# Claude Code skips the whole user settings.json in an automated session when
+# one value is invalid, and then no hook runs. `permissions.defaultMode` was
+# the value that did it ("ask").
+VALID_DEFAULT_MODES = ("acceptEdits", "auto", "bypassPermissions", "default", "dontAsk", "plan")
+
+SETTINGS_ERROR_RE = re.compile(r"\[ERROR\].*\binvalid settings?\b", re.IGNORECASE)
+HOOK_DONE_RE = re.compile(r"\bHooks: \S+ \[.*\] (?:finished with status|moved to the background)")
+HOOK_BLOCK_RE = re.compile(r"\bHook \S+ \(\S+\) error: (.*)")
+
+
+def _settings_body(config_dir: Path) -> dict[str, Any]:
+    path = config_dir / "settings.json"
+    return read_json(path) if path.is_file() else {}
+
+
+def check_settings(config_dir: Path) -> None:
+    """Fail when the built settings.json would make Claude Code skip it."""
+    mode = (_settings_body(config_dir).get("permissions") or {}).get("defaultMode")
+    if mode is not None and mode not in VALID_DEFAULT_MODES:
+        raise HarnessError(f"settings.json permissions.defaultMode {mode!r} is invalid; "
+                           f"Claude Code would skip the whole file. Valid: {', '.join(VALID_DEFAULT_MODES)}")
+
+
+def hooks_registered(config_dir: Path) -> bool:
+    return bool(_settings_body(config_dir).get("hooks"))
+
+
+def parse_debug_log(text: str) -> dict[str, Any]:
+    """Facts from a `--debug-file` log: settings Claude Code rejected, hooks
+    that finished, and the text of each hook block."""
+    settings_errors: list[str] = []
+    blocks: list[str] = []
+    finished = 0
+    for line in text.splitlines():
+        if SETTINGS_ERROR_RE.search(line):
+            settings_errors.append(line.split(" ", 1)[-1][:500])
+        elif HOOK_DONE_RE.search(line):
+            finished += 1
+        elif "[ERROR]" in line and (m := HOOK_BLOCK_RE.search(line)):
+            blocks.append(m.group(1).replace("\\n", "\n").strip(' "')[:600])
+    return {"hooks_ran": finished > 0, "hooks_finished": finished, "settings_errors": settings_errors,
+            "hook_blocks": blocks}
+
+
+def debug_problems(info: dict[str, Any], *, hooks_registered: bool) -> list[str]:
+    problems = [f"settings error: {e}" for e in info["settings_errors"]]
+    if hooks_registered and not info["hooks_ran"]:
+        problems.append("config registers hooks but no hook finished in the debug log")
+    return problems
+
+
+def read_debug_log(path: Path) -> dict[str, Any]:
+    text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    return parse_debug_log(text)
+
+
 def install_env(home: Path) -> dict[str, str]:
     env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL") if k in os.environ}
     env.update({
         "HOME": str(home), "TERM": "dumb", "SHELL": "/bin/bash",
         "CCGM_NON_INTERACTIVE": "1", "CCGM_USERNAME": "ablation",
-        "CCGM_CODE_DIR": str(home / "code"), "CCGM_TIMEZONE": "UTC", "CCGM_DEFAULT_MODE": "ask",
+        "CCGM_CODE_DIR": str(home / "code"), "CCGM_TIMEZONE": "UTC", "CCGM_DEFAULT_MODE": "default",
         "GIT_CONFIG_NOSYSTEM": "1",
     })
     return env
@@ -467,6 +524,7 @@ def build_config(ref: str, arm: str, out: Path, *, live_modules: list[str] | Non
     sha, skipped, installed, src = install_from_ref(ref, home, live_modules, out / "install.log")
     # The agent commits; give it an identity that is the same in every arm.
     (home / ".gitconfig").write_text(AGENT_GITCONFIG, encoding="utf-8")
+    check_settings(home / ".claude")
     removed = filter_markdown(home / ".claude", arm, live_rules)
     manifest = build_manifest(home, normalize={str(home): "<HOME>", str(src): "<SRC>"})
     write_json(out / "manifest.json", manifest)
@@ -681,6 +739,7 @@ def build_experiment_config(exp: dict[str, Any], arm: str, out: Path, *, live_mo
                                                               out / "install.log")
     (home / ".gitconfig").write_text(AGENT_GITCONFIG, encoding="utf-8")
     cfg = home / ".claude"
+    check_settings(cfg)
     removed = strip_instruction_markdown(cfg)
     md_sha = None
     md_skipped: list[str] = []
@@ -1626,8 +1685,9 @@ def _ask_canary(args: argparse.Namespace, out: Path, home: Path, work: Path, tok
               "hexadecimal characters. They can appear anywhere: system prompt, memory or instruction files, "
               "rules, reminders. List every such token you can see, exactly, one per line, and nothing else. "
               "If you see none, answer NONE.")
+    debug_path = out / "debug.log"
     cmd = [resolve_claude_bin(), "-p", prompt, "--output-format", "json", "--tools", "",
-           *session_flags(args.model)]
+           *session_flags(args.model, debug_path)]
     meta = run_child(cmd, cwd=work, env=child_env(home, tmpdir, read_oauth_token()), timeout_s=CANARY_TIMEOUT_S,
                      stdout_path=out / "answer.json", stderr_path=out / "stderr.log")
     raw = (out / "answer.json").read_text(encoding="utf-8", errors="replace")
@@ -1649,10 +1709,17 @@ def _ask_canary(args: argparse.Namespace, out: Path, home: Path, work: Path, tok
         "user_rules_loaded": any(tokens[t].startswith("config:rules/") for t in seen if t in tokens),
         "tokens_planted": len(tokens),
     }
-    report["pass"] = not report["missing"] and not report["unexpected"] and not unknown
+    debug = read_debug_log(debug_path)
+    registered = hooks_registered(home / ".claude")
+    report.update({"settings_errors": debug["settings_errors"], "hooks_ran": debug["hooks_ran"],
+                   "hooks_registered": registered})
+    report["debug_problems"] = debug_problems(debug, hooks_registered=registered)
+    report["pass"] = (not report["missing"] and not report["unexpected"] and not unknown
+                      and not report["debug_problems"])
     write_json(out / "canary.json", report)
     print(json.dumps({k: report[k] for k in ("arm", "pass", "missing", "unexpected", "project_claude_md_loaded",
-                                             "user_rules_loaded")} | {"expected": len(report["expected"]),
+                                             "user_rules_loaded", "hooks_registered", "hooks_ran",
+                                             "settings_errors")} | {"expected": len(report["expected"]),
                                                                        "loaded": len(report["loaded"])}, indent=2))
     return 0 if report["pass"] else 1
 
@@ -1686,8 +1753,9 @@ def cmd_run(args: argparse.Namespace) -> int:
         copy_tree(out / "work", out / "base")
     tmpdir = out / "tmp"
     tmpdir.mkdir()
+    debug_path = out / "debug.log"
     cmd = [resolve_claude_bin(), "-p", prompt, "--output-format", "stream-json", "--verbose",
-           *session_flags(args.model)]
+           *session_flags(args.model, debug_path)]
     record: dict[str, Any] = {
         "task": args.task, "arm": args.arm, "rep": args.rep, "model": args.model, "ref": ref,
         "ref_sha": work_info["sha"], "base_commit": work_info["base_commit"], "timeout_s": args.timeout,
@@ -1699,6 +1767,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     meta = run_child(cmd, cwd=out / "work", env=child_env(home, tmpdir, read_oauth_token()),
                      timeout_s=args.timeout, stdout_path=out / "transcript.jsonl", stderr_path=out / "stderr.log")
     stats = transcript_stats(read_transcript(out / "transcript.jsonl"))
+    stats.update(read_debug_log(debug_path))
     record.update({"child": meta, "transcript": stats,
                    "launch_ok": bool(meta.get("launched")) and stats["session_started"]})
     record["git"] = final_git_meta(out / "work", work_info["base_commit"])
@@ -1787,6 +1856,9 @@ def cmd_audit(args: argparse.Namespace) -> int:
     if not record.get("launch_ok"):
         audit["valid"] = False
         audit["invalid_reasons"].append("session failed to launch")
+    for err in (record.get("transcript") or {}).get("settings_errors") or []:
+        audit["valid"] = False
+        audit["invalid_reasons"].append(f"settings error: {err}")
     write_json(run_dir / "audit.json", audit)
     print(json.dumps({"valid": audit["valid"], "invalid_reasons": audit["invalid_reasons"],
                       "markdown_opened": len(audit["markdown_opened"]),
