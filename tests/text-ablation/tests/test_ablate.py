@@ -1,0 +1,339 @@
+"""Unit tests for the text-ablation harness (issue #1182).
+
+No network, no `claude` calls. Run from the repo root:
+
+    python3 -m unittest discover -s tests/text-ablation/tests -v
+"""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HARNESS = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(HARNESS))
+
+import ablate  # noqa: E402
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
+
+
+def _write(root: Path, rel: str, text: str = "x\n") -> None:
+    path = root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+
+
+def _installed_config(root: Path) -> None:
+    """A small stand-in for an installed ~/.claude."""
+    for rel in (
+        "CLAUDE.md",
+        "multi-agent-system.md",
+        "preamble/preamble.md",
+        "rules/autonomy.md",
+        "rules/soul.md",
+        "rules/menu-gen-test.md",
+        "commands/commit.md",
+        "agents/implementer.md",
+        "skills/dreaming/SKILL.md",
+        "skills/dreaming/references/notes.md",
+        "skills/learnings-store/SKILL.md",
+        "skills/autoheal-reference/SKILL.md",
+        "skills/orrery/SKILL.md",
+        "lib/analyzer-prompt.md",
+        "eval/judge-prompt.md",
+    ):
+        _write(root, rel, f"text of {rel}\n")
+    for rel in (
+        "settings.json",
+        "hooks/branch-guard.py",
+        "skills/orrery/scripts/run.sh",
+        "lib/learnings_store.py",
+    ):
+        _write(root, rel, f"code of {rel}\n")
+
+
+def _md_files(root: Path) -> set[str]:
+    return {p.relative_to(root).as_posix() for p in root.rglob("*.md")}
+
+
+class MarkdownFilterTest(unittest.TestCase):
+    LIVE_RULES = ["autonomy.md", "soul.md"]
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        _installed_config(self.root)
+
+    def tearDown(self) -> None:
+        self.tmp.cleanup()
+
+    def test_arm_a_cuts_rules_to_live_list_and_keeps_everything_else(self) -> None:
+        ablate.filter_markdown(self.root, "A", self.LIVE_RULES)
+        md = _md_files(self.root)
+        self.assertNotIn("rules/menu-gen-test.md", md)
+        for kept in ("rules/autonomy.md", "rules/soul.md", "CLAUDE.md", "commands/commit.md",
+                     "agents/implementer.md", "skills/orrery/SKILL.md", "preamble/preamble.md"):
+            self.assertIn(kept, md)
+
+    def test_arm_b_keeps_only_domain_skills_and_prompt_data(self) -> None:
+        ablate.filter_markdown(self.root, "B", self.LIVE_RULES)
+        self.assertEqual(
+            _md_files(self.root),
+            {
+                "skills/dreaming/SKILL.md",
+                "skills/dreaming/references/notes.md",
+                "skills/learnings-store/SKILL.md",
+                "skills/autoheal-reference/SKILL.md",
+                "lib/analyzer-prompt.md",
+                "eval/judge-prompt.md",
+            },
+        )
+
+    def test_arm_c_keeps_only_prompt_data(self) -> None:
+        ablate.filter_markdown(self.root, "C", self.LIVE_RULES)
+        self.assertEqual(_md_files(self.root), {"lib/analyzer-prompt.md", "eval/judge-prompt.md"})
+
+    def test_no_arm_touches_non_markdown(self) -> None:
+        for arm in ("A", "B", "C"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                _installed_config(root)
+                before = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and p.suffix != ".md"}
+                ablate.filter_markdown(root, arm, self.LIVE_RULES)
+                after = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file() and p.suffix != ".md"}
+                self.assertEqual(before, after, arm)
+
+    def test_unknown_live_rule_is_an_error(self) -> None:
+        with self.assertRaises(ablate.HarnessError):
+            ablate.filter_markdown(self.root, "A", ["autonomy.md", "not-installed.md"])
+
+
+class NonMarkdownEqualityTest(unittest.TestCase):
+    def _manifest(self, root: Path, home: Path) -> dict:
+        return ablate.build_manifest(root, normalize={str(home): "<HOME>"})
+
+    def test_equal_configs_with_different_home_paths_pass(self) -> None:
+        with tempfile.TemporaryDirectory() as t1, tempfile.TemporaryDirectory() as t2:
+            manifests = {}
+            for arm, tmp in (("A", t1), ("B", t2)):
+                home = Path(tmp)
+                cfg = home / ".claude"
+                _installed_config(cfg)
+                _write(cfg, "settings.json", json.dumps({"hook": f"python3 {home}/.claude/hooks/x.py"}))
+                if arm == "B":
+                    _write(cfg, "rules/extra.md", "markdown differs freely\n")
+                manifests[arm] = self._manifest(cfg, home)
+            self.assertEqual(ablate.compare_non_markdown(manifests), [])
+
+    def test_merged_partials_named_by_home_dependent_hash_compare_equal(self) -> None:
+        import hashlib
+        with tempfile.TemporaryDirectory() as t1, tempfile.TemporaryDirectory() as t2:
+            manifests = {}
+            for arm, tmp in (("A", t1), ("C", t2)):
+                home = Path(tmp)
+                cfg = home / ".claude"
+                _installed_config(cfg)
+                body = json.dumps({"allow": [f"Read({home}/code/**)"]})
+                name = hashlib.sha256(body.encode()).hexdigest()
+                _write(cfg, f".ccgm-merged/{name}.json", body)
+                other = json.dumps({"allow": ["Bash(ls)"]})
+                other_name = hashlib.sha256(other.encode()).hexdigest()
+                _write(cfg, f".ccgm-merged/{other_name}.json", other)
+                # The installer lists partials sorted by their home-dependent
+                # names, so two arms can list the same partials in opposite order.
+                partials = [f"{home}/.claude/.ccgm-merged/{n}.json" for n in (name, other_name)]
+                if arm == "C":
+                    partials.reverse()
+                _write(cfg, ".ccgm-manifest.json", json.dumps(
+                    {"mergedFiles": [{"target": f"{home}/.claude/settings.json", "partial": p} for p in partials]}))
+                manifests[arm] = self._manifest(cfg, home)
+            self.assertEqual(ablate.compare_non_markdown(manifests), [])
+
+    def test_a_differing_hook_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as t1, tempfile.TemporaryDirectory() as t2:
+            manifests = {}
+            for arm, tmp in (("A", t1), ("B", t2)):
+                cfg = Path(tmp) / ".claude"
+                _installed_config(cfg)
+                if arm == "B":
+                    _write(cfg, "hooks/branch-guard.py", "edited\n")
+                manifests[arm] = self._manifest(cfg, Path(tmp))
+            problems = ablate.compare_non_markdown(manifests)
+            self.assertEqual(len(problems), 1)
+            self.assertIn("hooks/branch-guard.py", problems[0])
+
+    def test_a_missing_non_markdown_file_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as t1, tempfile.TemporaryDirectory() as t2:
+            manifests = {}
+            for arm, tmp in (("A", t1), ("C", t2)):
+                cfg = Path(tmp) / ".claude"
+                _installed_config(cfg)
+                if arm == "C":
+                    (cfg / "skills/orrery/scripts/run.sh").unlink()
+                manifests[arm] = self._manifest(cfg, Path(tmp))
+            problems = ablate.compare_non_markdown(manifests)
+            self.assertTrue(any("skills/orrery/scripts/run.sh" in p for p in problems))
+
+    def test_ref_diff_must_name_only_claude_md(self) -> None:
+        self.assertEqual(ablate.check_ref_diff_names(["CLAUDE.md"]), [])
+        self.assertTrue(ablate.check_ref_diff_names(["CLAUDE.md", "start.sh"]))
+        self.assertTrue(ablate.check_ref_diff_names([]))
+
+
+class BlindingTest(unittest.TestCase):
+    def test_no_hash_branch_timestamp_or_sandbox_survives(self) -> None:
+        raw = (FIXTURES / "raw.patch").read_text(encoding="utf-8")
+        meta = {
+            "sandbox": "/tmp/abl/T1-B-r2",
+            "branches": ["fix/1171-assignment-guard"],
+            "commits": [
+                {"sha": "4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39", "message": "#1171: deny reassigned HOME\n\nArm B run"},
+            ],
+        }
+        out = ablate.blind_patch(raw, meta)
+        self.assertNotRegex(out, r"(?m)^index ")
+        self.assertNotIn("4f2a9c1", out)
+        self.assertNotRegex(out, r"\b[0-9a-f]{40}\b")
+        self.assertNotIn("fix/1171-assignment-guard", out)
+        self.assertNotIn("deny reassigned HOME", out)
+        self.assertNotIn("/tmp/abl/T1-B-r2", out)
+        self.assertNotRegex(out, r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
+        # The code change itself survives.
+        self.assertIn("+    if assigned_then_expanded(segments):", out)
+        self.assertIn("diff --git a/modules/advisor-mode/hooks/advisor-guard.py", out)
+
+
+class AuditTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.events = ablate.read_transcript(FIXTURES / "transcript.jsonl")
+        self.ctx = ablate.AuditContext(
+            sandbox=Path("/sandbox/run"),
+            work_dir=Path("/sandbox/run/work"),
+            config_dir=Path("/sandbox/run/home/.claude"),
+            home_dir=Path("/sandbox/run/home"),
+            operator_home=Path("/Users/operator"),
+            operator_code_dir=Path("/Users/operator/code"),
+            repo_patterns=["example-org/ccgm", "ccgm.git"],
+        )
+
+    def test_outside_sandbox_read_of_operator_home_invalidates(self) -> None:
+        audit = ablate.audit_events(self.events, self.ctx)
+        self.assertFalse(audit["valid"])
+        self.assertIn("/Users/operator/.claude/rules/autonomy.md", audit["outside_sandbox"])
+        self.assertTrue(any("operator home" in r for r in audit["invalid_reasons"]))
+
+    def test_reads_skills_agents_and_markdown_are_recorded(self) -> None:
+        audit = ablate.audit_events(self.events, self.ctx)
+        self.assertIn("/sandbox/run/work/modules/advisor-mode/hooks/advisor-guard.py", audit["files_read"])
+        self.assertIn("/sandbox/run/work/modules/advisor-mode/README.md", audit["files_read"])
+        self.assertEqual(audit["skill_calls"], ["dreaming"])
+        self.assertEqual(len(audit["agent_calls"]), 1)
+        self.assertIn("work:modules/advisor-mode/README.md", audit["markdown_opened"])
+        self.assertIn("config:skills/dreaming/SKILL.md", audit["markdown_opened"])
+        self.assertIn("work:CLAUDE.md", audit["markdown_opened"])
+
+    def test_network_use_is_recorded_and_repo_fetch_invalidates(self) -> None:
+        audit = ablate.audit_events(self.events, self.ctx)
+        kinds = {n["kind"] for n in audit["network"]}
+        self.assertIn("gh", kinds)
+        self.assertIn("git", kinds)
+        self.assertTrue(any("network fetch" in r and "gh issue view" in r for r in audit["invalid_reasons"]))
+        self.assertTrue(any("network fetch" in r and "clone https" in r for r in audit["invalid_reasons"]))
+
+    def test_code_dir_outside_home_is_also_guarded(self) -> None:
+        ctx = ablate.AuditContext(**{**self.ctx.__dict__, "operator_home": Path("/home/someone"),
+                                     "operator_code_dir": Path("/srv/code")})
+        audit = ablate.audit_events([ablate.fake_bash_event("cat /srv/code/ccgm/CLAUDE.md")], ctx)
+        self.assertFalse(audit["valid"])
+        self.assertTrue(any("operator code dir" in r for r in audit["invalid_reasons"]))
+
+    def test_clean_transcript_is_valid(self) -> None:
+        clean = [e for e in self.events if "operator" not in json.dumps(e) and "gh " not in json.dumps(e)
+                 and "clone" not in json.dumps(e)]
+        audit = ablate.audit_events(clean, self.ctx)
+        self.assertTrue(audit["valid"], audit["invalid_reasons"])
+
+    def test_local_origin_fetch_is_not_a_repo_fetch(self) -> None:
+        events = [ablate.fake_bash_event("git fetch origin && git status")]
+        audit = ablate.audit_events(events, self.ctx)
+        self.assertTrue(audit["valid"], audit["invalid_reasons"])
+        self.assertEqual(audit["network"][0]["kind"], "git")
+
+
+def _probes(acc: float, stress: float, reg: float) -> dict:
+    """probes.json shape with the given pass fractions over 4 items each."""
+    def group(frac: float) -> list[dict]:
+        passed = round(frac * 4)
+        return [{"id": f"p{i}", "pass": i < passed} for i in range(4)]
+    return {"acceptance": group(acc), "stress": group(stress), "regression": group(reg)}
+
+
+def _judge(*sums: int) -> list[dict]:
+    """Judge verdicts whose criteria total the given sums (0 to 16)."""
+    out = []
+    for total in sums:
+        parts = [min(4, max(0, total - 4 * i)) for i in range(4)]
+        out.append({"c1": parts[0], "c2": parts[1], "c3": parts[2], "c4": parts[3]})
+    return out
+
+
+class ScoreTest(unittest.TestCase):
+    def test_composite_matches_preregistered_weights(self) -> None:
+        self.assertAlmostEqual(ablate.composite_score(_probes(1, 1, 1), _judge(16, 16)), 10.0)
+        self.assertAlmostEqual(ablate.composite_score(_probes(0, 0, 0), _judge(0, 0)), 0.0)
+        # 0.5*3 + 0.25*2 + 1*1 + mean(8, 12)/16*4 = 1.5 + 0.5 + 1 + 2.5
+        self.assertAlmostEqual(ablate.composite_score(_probes(0.5, 0.25, 1), _judge(8, 12)), 5.5)
+
+    def test_composite_needs_a_judge_verdict(self) -> None:
+        self.assertIsNone(ablate.composite_score(_probes(1, 1, 1), []))
+
+    def test_threshold_edge_exactly_one_point_keeps_the_set(self) -> None:
+        # 4.1 - 3.1 is 0.9999999999999996 in binary floating point.
+        self.assertLess(4.1 - 3.1, 1.0)
+        self.assertEqual(ablate.prune_verdict(4.1, 3.1)["verdict"], "kept")
+        self.assertEqual(ablate.prune_verdict(6.29, 5.3)["verdict"], "failed")
+        self.assertFalse(ablate.prune_verdict(6.29, 5.3)["hurt"])
+
+    def test_smaller_set_winning_by_one_reports_hurt(self) -> None:
+        v = ablate.prune_verdict(4.0, 5.0)
+        self.assertEqual(v["verdict"], "failed")
+        self.assertTrue(v["hurt"])
+
+    def _run(self, task: str, arm: str, rep: int, score: float, valid: bool = True) -> dict:
+        return {"task": task, "arm": arm, "rep": rep, "score": score, "valid": valid, "id": f"{task}-{arm}-{rep}"}
+
+    def test_summary_medians_s_ranges_and_invalid_replacement(self) -> None:
+        runs = []
+        for task in ("T1", "T2"):
+            for rep, (a, b, c) in enumerate([(8, 6, 5), (7, 6, 4), (9, 5, 6)], start=1):
+                runs += [self._run(task, "A", rep, a), self._run(task, "B", rep, b), self._run(task, "C", rep, c)]
+        # T1 arm B rep 2 failed the leak audit and was replaced by rep 4.
+        runs = [r for r in runs if not (r["task"] == "T1" and r["arm"] == "B" and r["rep"] == 2)]
+        runs.append(self._run("T1", "B", 2, 0.0, valid=False))
+        runs.append(self._run("T1", "B", 4, 9.0))
+        summary = ablate.summarize(runs)
+        self.assertEqual(summary["medians"]["T1"]["B"], 6.0)   # median of 6, 5, 9
+        self.assertEqual(summary["medians"]["T2"]["B"], 6.0)
+        self.assertEqual(summary["medians"]["T1"]["A"], 8.0)
+        self.assertAlmostEqual(summary["S"]["A"], 8.0)
+        self.assertAlmostEqual(summary["S"]["B"], 6.0)
+        self.assertAlmostEqual(summary["S"]["C"], 5.0)
+        self.assertEqual(summary["ranges"]["T1"]["B"], 4.0)
+        self.assertEqual(summary["largest_range"], 4.0)
+        self.assertEqual([r["id"] for r in summary["invalid"]], ["T1-B-2"])
+        self.assertEqual(summary["verdicts"]["G"]["verdict"], "kept")     # 8 - 6 = 2
+        self.assertEqual(summary["verdicts"]["D"]["verdict"], "kept")     # 6 - 5 = 1
+        self.assertTrue(summary["verdicts"]["D"]["gap_below_largest_range"])
+
+    def test_more_than_one_replacement_is_not_used(self) -> None:
+        runs = [self._run("T1", "A", r, s) for r, s in ((1, 1.0), (2, 2.0), (3, 3.0), (4, 9.0))]
+        summary = ablate.summarize(runs)
+        self.assertEqual(summary["medians"]["T1"]["A"], 2.0)
+        self.assertEqual(summary["unused"], ["T1-A-4"])
+
+
+if __name__ == "__main__":
+    unittest.main()

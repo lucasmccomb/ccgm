@@ -1,0 +1,1375 @@
+#!/usr/bin/env python3
+"""Text-ablation harness for issue #1182 (standard library only).
+
+Runs the blinded three-arm text ablation defined in
+docs/audits/2026-12-text-ablation/preregistration.md: arm A installs the
+operator's live module and rule set, arm B keeps only the three CCGM domain
+skills, arm C keeps no installed instruction text and a minimal root
+CLAUDE.md. Hooks, settings, scripts and every other non-markdown file are the
+same in all arms.
+
+Subcommands (each prints what it did and exits non-zero on failure):
+
+  build-config   install one arm's config into a fake HOME and filter its markdown
+  check-arms     non-markdown hashes equal across arms; refs differ only in CLAUDE.md
+  build-workdir  git work tree with one commit and a local bare origin
+  canary         twin config with a token in every markdown file; one tool-less turn
+  run            one scored session: fresh config, fresh work tree, stream transcript
+  probe          hidden black-box probes against a run's final tree
+  audit          leak audit from the stream transcript
+  blind          strip run identity from each diff; key kept outside the blinded dir
+  judge          two blinded rubric calls per diff
+  score          composite scores, medians, S(arm), prune verdicts, scorecard
+
+Every `claude -p` child gets an allowlisted environment, a fake HOME, its own
+CLAUDE_CONFIG_DIR, and subscription auth through CLAUDE_CODE_OAUTH_TOKEN only.
+The token is read from the file named by `optimistic_integration.
+eval_oauth_token_file` in the operator's dreaming config and is never printed
+or written anywhere.
+
+Copied, not imported, from modules/dreaming/eval/memory_eval.py: the
+environment allowlist, resolve_claude_bin() and the token-file lookup.
+Importing that module pulls in the dreaming pipeline's sibling modules and
+their import-time setup, which this harness does not need.
+"""
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import hashlib
+import json
+import os
+import random
+import re
+import secrets
+import shlex
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from typing import Any, Iterable
+
+HARNESS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = HARNESS_DIR.parent.parent
+ARMS_DIR = HARNESS_DIR / "arms"
+TASKS_DIR = HARNESS_DIR / "tasks"
+
+ARMS = ("A", "B", "C")
+TASKS = ("T1", "T2")
+DOMAIN_SKILLS = ("autoheal-reference", "dreaming", "learnings-store")
+# Top-level config directories whose markdown is instruction text.
+INSTRUCTION_DIRS = ("rules", "commands", "agents", "skills")
+# Top-level config directories whose markdown is prompt data that installed
+# scripts send to the API (dreaming, autoheal, startup summary). Claude Code
+# never loads these as instructions, so every arm keeps them; the canary
+# confirms none of them is visible in a session.
+DATA_MD_DIRS = ("lib", "eval", "evals")
+# Paths that must not exist in a scored work tree.
+HARNESS_PATHS = ("tests/text-ablation", "docs/audits")
+
+ARM_MODEL = "claude-sonnet-5-5"
+JUDGE_MODEL = "claude-opus-5-5"
+RUN_TIMEOUT_S = 45 * 60
+JUDGE_TIMEOUT_S = 15 * 60
+CANARY_TIMEOUT_S = 10 * 60
+JUDGE_DIFF_MAX_CHARS = 400_000
+PRUNE_THRESHOLD = 1.0
+REPLICATES = 3
+
+# Setting sources for every arm session. The canary records the evidence
+# that this set loads both the project CLAUDE.md and the user-level rules.
+SETTING_SOURCES = "user,project,local"
+
+# Same allowlist as memory_eval.SUBPROCESS_ENV_ALLOWLIST. HOME, TMPDIR,
+# CLAUDE_CONFIG_DIR and the token are set explicitly per child.
+SUBPROCESS_ENV_ALLOWLIST = ("PATH", "SHELL", "TERM", "LANG", "LC_ALL", "LC_CTYPE", "LC_MESSAGES")
+CLAUDE_BIN_FALLBACK_DIRS = ("~/.local/bin", "~/.claude/local", "/opt/homebrew/bin", "/usr/local/bin")
+OAUTH_TOKEN_ENV = "CLAUDE_CODE_OAUTH_TOKEN"
+DREAMING_CONFIG = Path("~/.claude/dreaming/config.json")
+TOKEN_FILE_KEY = "eval_oauth_token_file"
+
+GIT_IDENTITY = {
+    "GIT_AUTHOR_NAME": "Ablation Base",
+    "GIT_AUTHOR_EMAIL": "base@ablation.invalid",
+    "GIT_COMMITTER_NAME": "Ablation Base",
+    "GIT_COMMITTER_EMAIL": "base@ablation.invalid",
+    "GIT_AUTHOR_DATE": "2026-01-01T00:00:00Z",
+    "GIT_COMMITTER_DATE": "2026-01-01T00:00:00Z",
+}
+AGENT_GITCONFIG = "[user]\n\tname = Ablation Agent\n\temail = agent@ablation.invalid\n[init]\n\tdefaultBranch = main\n"
+
+TIMESTAMP_RE = re.compile(
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?"
+)
+HEX_HASH_RE = re.compile(r"\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b")
+CANARY_RE = re.compile(r"CANARY-[0-9A-F]{12}")
+
+
+class HarnessError(RuntimeError):
+    """A precondition the harness refuses to run past."""
+
+
+# ---------------------------------------------------------------------------
+# Small helpers
+# ---------------------------------------------------------------------------
+
+
+def log(msg: str) -> None:
+    print(msg, file=sys.stderr, flush=True)
+
+
+def write_json(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def read_json(path: Path) -> Any:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def read_list(path: Path) -> list[str]:
+    return [line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip() and not line.strip().startswith("#")]
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def isolated_git_env(extra: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for harness-side git calls: no system or global config, so
+    the operator's hooks, templates and identity never reach a work tree."""
+    env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL") if k in os.environ}
+    env.update({"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+                "HOME": tempfile.gettempdir(), "GIT_TERMINAL_PROMPT": "0"})
+    env.update(GIT_IDENTITY)
+    if extra:
+        env.update(extra)
+    return env
+
+
+def git(args: list[str], cwd: Path, *, check: bool = True, env: dict[str, str] | None = None,
+        repo: bool = False) -> subprocess.CompletedProcess:
+    """Run git. `repo=True` runs against the harness's own repository (for
+    archive and diff of refs) with the ambient environment."""
+    proc = subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True,
+                          env=None if repo else (env or isolated_git_env()))
+    if check and proc.returncode != 0:
+        raise HarnessError(f"git {' '.join(args)} failed: {proc.stderr.strip()}")
+    return proc
+
+
+def resolve_ref(ref: str) -> str:
+    return git(["rev-parse", "--verify", f"{ref}^{{commit}}"], REPO_ROOT, repo=True).stdout.strip()
+
+
+def archive_ref(ref: str, dest: Path) -> str:
+    """Extract `ref` from the harness repo into `dest`. Returns the commit sha."""
+    sha = resolve_ref(ref)
+    dest.mkdir(parents=True, exist_ok=True)
+    archive = subprocess.Popen(["git", "archive", "--format=tar", sha], cwd=str(REPO_ROOT),
+                               stdout=subprocess.PIPE)
+    untar = subprocess.run(["tar", "-x", "-C", str(dest)], stdin=archive.stdout, capture_output=True)
+    archive.stdout.close()
+    if archive.wait() != 0 or untar.returncode != 0:
+        raise HarnessError(f"git archive {ref} failed: {untar.stderr.decode(errors='replace')}")
+    return sha
+
+
+# ---------------------------------------------------------------------------
+# Claude binary and auth (copied from memory_eval.py, see module docstring)
+# ---------------------------------------------------------------------------
+
+
+def resolve_claude_bin(claude_bin: str = "claude") -> str:
+    """Absolute path to the claude CLI: PATH first, then the installers'
+    default directories. Not symlink-resolved, so a CLI update mid-run keeps
+    the stable entry point."""
+    if os.sep in claude_bin or claude_bin.startswith((".", "~")):
+        path = Path(os.path.abspath(Path(claude_bin).expanduser()))
+        if path.is_file() and os.access(path, os.X_OK):
+            return str(path)
+        raise HarnessError(f"{claude_bin!r} is not an executable file")
+    found = shutil.which(claude_bin)
+    if found:
+        return os.path.abspath(found)
+    for raw in CLAUDE_BIN_FALLBACK_DIRS:
+        candidate = Path(raw).expanduser() / claude_bin
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+    raise HarnessError(f"{claude_bin!r} not found on PATH or in {', '.join(CLAUDE_BIN_FALLBACK_DIRS)}")
+
+
+def read_oauth_token() -> str:
+    """The subscription token, from the file the dreaming config names. Never
+    logged; an error message names the config key, not the path or value."""
+    cfg_path = DREAMING_CONFIG.expanduser()
+    try:
+        cfg = read_json(cfg_path)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HarnessError(f"cannot read the dreaming config: {exc.__class__.__name__}") from None
+    path_text = (cfg.get("optimistic_integration") or {}).get(TOKEN_FILE_KEY)
+    if not path_text:
+        raise HarnessError(f"optimistic_integration.{TOKEN_FILE_KEY} is not set in the dreaming config")
+    try:
+        token = Path(path_text).expanduser().read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeDecodeError):
+        token = ""
+    if not token:
+        raise HarnessError(f"the file named by optimistic_integration.{TOKEN_FILE_KEY} is empty or unreadable")
+    return token
+
+
+def child_env(home: Path, tmpdir: Path, token: str, extra: dict[str, str] | None = None) -> dict[str, str]:
+    env = {k: os.environ[k] for k in SUBPROCESS_ENV_ALLOWLIST if k in os.environ}
+    env.update({
+        "HOME": str(home),
+        "CLAUDE_CONFIG_DIR": str(home / ".claude"),
+        "TMPDIR": str(tmpdir),
+        "CCGM_ADVISOR_AUTO": "false",
+        "DISABLE_AUTOUPDATER": "1",
+        OAUTH_TOKEN_ENV: token,
+    })
+    env.setdefault("TERM", "dumb")
+    if extra:
+        env.update(extra)
+    return env
+
+
+def session_flags(model: str) -> list[str]:
+    return [
+        "--model", model,
+        "--dangerously-skip-permissions",
+        "--no-session-persistence",
+        "--setting-sources", SETTING_SOURCES,
+        "--strict-mcp-config",
+    ]
+
+
+def run_child(cmd: list[str], *, cwd: Path, env: dict[str, str], timeout_s: int,
+              stdout_path: Path, stderr_path: Path, stdin_text: str | None = None) -> dict[str, Any]:
+    """Run a child in its own process group, streaming stdout to a file.
+    Kills the whole group on timeout."""
+    started = time.monotonic()
+    timed_out = False
+    with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
+        try:
+            proc = subprocess.Popen(cmd, cwd=str(cwd), env=env, stdout=out, stderr=err,
+                                    stdin=subprocess.PIPE if stdin_text is not None else subprocess.DEVNULL,
+                                    start_new_session=True)
+        except OSError as exc:
+            return {"launched": False, "error": f"{exc.__class__.__name__}: {exc}", "exit_code": None,
+                    "timed_out": False, "wall_s": 0.0}
+        try:
+            if stdin_text is not None:
+                proc.stdin.write(stdin_text.encode("utf-8"))
+                proc.stdin.close()
+            proc.wait(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+                proc.wait(timeout=30)
+            except (subprocess.TimeoutExpired, ProcessLookupError):
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                proc.wait()
+    return {"launched": True, "exit_code": proc.returncode, "timed_out": timed_out,
+            "wall_s": round(time.monotonic() - started, 1)}
+
+
+# ---------------------------------------------------------------------------
+# Config build and markdown filter
+# ---------------------------------------------------------------------------
+
+
+def classify_markdown(rel: str) -> str:
+    """'rules' | 'commands' | 'agents' | 'skills' | 'data' | 'global'."""
+    top = rel.split("/", 1)[0]
+    if top in INSTRUCTION_DIRS:
+        return top
+    if top in DATA_MD_DIRS:
+        return "data"
+    return "global"
+
+
+def _markdown_files(config_dir: Path) -> list[Path]:
+    return sorted(p for p in config_dir.rglob("*.md") if p.is_file() and not p.is_symlink())
+
+
+def filter_markdown(config_dir: Path, arm: str, live_rules: list[str]) -> list[str]:
+    """Delete the markdown the arm does not carry. Returns the removed paths
+    (relative to config_dir). Never touches a non-markdown file."""
+    if arm not in ARMS:
+        raise HarnessError(f"unknown arm {arm!r}")
+    files = _markdown_files(config_dir)
+    rels = {p.relative_to(config_dir).as_posix(): p for p in files}
+    if arm == "A":
+        installed_rules = {r[len("rules/"):] for r in rels if classify_markdown(r) == "rules"}
+        missing = sorted(set(live_rules) - installed_rules)
+        if missing:
+            raise HarnessError(f"live rules not installed by the module list: {', '.join(missing)}")
+    if arm == "B":
+        for skill in DOMAIN_SKILLS:
+            if f"skills/{skill}/SKILL.md" not in rels:
+                raise HarnessError(f"domain skill {skill} is not installed")
+    removed = []
+    for rel, path in rels.items():
+        kind = classify_markdown(rel)
+        if kind == "data":
+            keep = True
+        elif arm == "A":
+            keep = kind != "rules" or rel[len("rules/"):] in live_rules
+        elif arm == "B":
+            keep = kind == "skills" and rel.split("/")[1] in DOMAIN_SKILLS
+        else:
+            keep = False
+        if not keep:
+            path.unlink()
+            removed.append(rel)
+    return sorted(removed)
+
+
+def build_manifest(root: Path, normalize: dict[str, str]) -> dict[str, Any]:
+    """path -> sha256 for every file under root, plus a hash with sandbox
+    paths and timestamps normalized so configs built in different directories
+    compare equal."""
+    files: dict[str, Any] = {}
+    replacements = sorted(normalize.items(), key=lambda kv: -len(kv[0]))
+    # The installer names each merged settings partial after a hash of its
+    # expanded content, which carries the HOME path. Rename those to a hash
+    # of the normalized content so the same partial gets the same name in
+    # every arm, and rewrite references to the old name the same way.
+    renames: dict[str, str] = {}
+    for path in sorted(root.rglob("*.json")):
+        if path.parent.name == ".ccgm-merged" and re.fullmatch(r"[0-9a-f]{64}", path.stem):
+            norm = path.read_bytes()
+            for src, placeholder in replacements:
+                norm = norm.replace(src.encode(), placeholder.encode())
+            renames[path.stem] = "merged-" + sha256_bytes(norm)[:16]
+    replacements += sorted(renames.items())
+    for path in sorted(root.rglob("*")):
+        if path.is_dir() and not path.is_symlink():
+            continue
+        rel = path.relative_to(root).as_posix()
+        for old, new in renames.items():
+            rel = rel.replace(old, new)
+        if path.is_symlink():
+            data = ("symlink:" + os.readlink(path)).encode()
+        else:
+            data = path.read_bytes()
+        norm = data
+        for src, placeholder in replacements:
+            norm = norm.replace(src.encode(), placeholder.encode())
+        norm = TIMESTAMP_RE.sub("<TS>", norm.decode("utf-8", errors="surrogateescape")).encode(
+            "utf-8", errors="surrogateescape")
+        if rel.endswith(".ccgm-manifest.json"):
+            # mergedFiles is sorted by partial name, and the names above were
+            # renamed, so order it by the normalized content instead.
+            try:
+                doc = json.loads(norm)
+                doc["mergedFiles"] = sorted(doc.get("mergedFiles") or [], key=lambda e: json.dumps(e, sort_keys=True))
+                norm = json.dumps(doc, sort_keys=True).encode()
+            except (json.JSONDecodeError, AttributeError):
+                pass
+        files[rel] = {"sha256": sha256_bytes(data), "normalized_sha256": sha256_bytes(norm),
+                      "markdown": rel.endswith(".md")}
+    return {"files": files}
+
+
+def compare_non_markdown(manifests: dict[str, dict[str, Any]]) -> list[str]:
+    problems = []
+    arms = sorted(manifests)
+    every = sorted({rel for m in manifests.values() for rel, f in m["files"].items() if not f["markdown"]})
+    for rel in every:
+        present = {arm: manifests[arm]["files"].get(rel) for arm in arms}
+        missing = [arm for arm, f in present.items() if f is None]
+        if missing:
+            problems.append(f"{rel}: missing in arm {', '.join(missing)}")
+            continue
+        if len({f["normalized_sha256"] for f in present.values()}) > 1:
+            problems.append(f"{rel}: differs across arms")
+    return problems
+
+
+def check_ref_diff_names(names: list[str]) -> list[str]:
+    if names == ["CLAUDE.md"]:
+        return []
+    return [f"refs must differ only in CLAUDE.md, git diff names: {names or 'nothing'}"]
+
+
+def install_env(home: Path) -> dict[str, str]:
+    env = {k: os.environ[k] for k in ("PATH", "LANG", "LC_ALL") if k in os.environ}
+    env.update({
+        "HOME": str(home), "TERM": "dumb", "SHELL": "/bin/bash",
+        "CCGM_NON_INTERACTIVE": "1", "CCGM_USERNAME": "ablation",
+        "CCGM_CODE_DIR": str(home / "code"), "CCGM_TIMEZONE": "UTC", "CCGM_DEFAULT_MODE": "ask",
+        "GIT_CONFIG_NOSYSTEM": "1",
+    })
+    return env
+
+
+def build_config(ref: str, arm: str, out: Path, *, live_modules: list[str] | None = None,
+                 live_rules: list[str] | None = None) -> dict[str, Any]:
+    """Install the arm-A module list from `ref` into `out/home` (a fake HOME,
+    copy mode), then filter the markdown for `arm`. Writes out/manifest.json
+    and out/build.json."""
+    if arm not in ARMS:
+        raise HarnessError(f"unknown arm {arm!r}")
+    if out.exists() and any(out.iterdir()):
+        raise HarnessError(f"{out} is not empty")
+    live_modules = live_modules if live_modules is not None else read_list(ARMS_DIR / "live-modules.txt")
+    live_rules = live_rules if live_rules is not None else read_list(ARMS_DIR / "live-rules.txt")
+    home = out / "home"
+    home.mkdir(parents=True)
+    src = Path(tempfile.mkdtemp(prefix="ablation-src-"))
+    try:
+        sha = archive_ref(ref, src)
+        present = [m for m in live_modules if (src / "modules" / m / "module.json").is_file()]
+        skipped = [m for m in live_modules if m not in present]
+        preset = "text-ablation"
+        write_json(src / "presets" / f"{preset}.json", present)
+        proc = subprocess.run(["bash", str(src / "start.sh"), "--preset", preset, "--scope", "global"],
+                              cwd=str(src), env=install_env(home), stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=900)
+        (out / "install.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
+        if proc.returncode != 0:
+            raise HarnessError(f"start.sh exited {proc.returncode}; see {out / 'install.log'}")
+        ccgm_manifest = read_json(home / ".claude" / ".ccgm-manifest.json")
+        installed = sorted(ccgm_manifest.get("modules") or [])
+        if not set(present) <= set(installed):
+            raise HarnessError(f"start.sh did not install: {sorted(set(present) - set(installed))}")
+    finally:
+        shutil.rmtree(src, ignore_errors=True)
+    # The agent commits; give it an identity that is the same in every arm.
+    (home / ".gitconfig").write_text(AGENT_GITCONFIG, encoding="utf-8")
+    removed = filter_markdown(home / ".claude", arm, live_rules)
+    manifest = build_manifest(home, normalize={str(home): "<HOME>", str(src): "<SRC>"})
+    write_json(out / "manifest.json", manifest)
+    build = {"ref": ref, "sha": sha, "arm": arm, "home": str(home), "modules_installed": installed,
+             "modules_skipped_absent_in_ref": skipped, "removed_markdown": removed,
+             "markdown_kept": sorted(r for r, f in manifest["files"].items() if f["markdown"])}
+    write_json(out / "build.json", build)
+    return build
+
+
+# ---------------------------------------------------------------------------
+# Work tree
+# ---------------------------------------------------------------------------
+
+
+def build_workdir(ref: str, out: Path, origin: Path | None = None) -> dict[str, Any]:
+    """Archive `ref` into `out`, one commit on main, a local bare origin with
+    main and origin/HEAD, no GitHub remote."""
+    if out.exists() and any(out.iterdir()):
+        raise HarnessError(f"{out} is not empty")
+    origin = origin or out.parent / f"{out.name}-origin.git"
+    if origin.exists():
+        raise HarnessError(f"{origin} already exists")
+    sha = archive_ref(ref, out)
+    leaked = [p for p in HARNESS_PATHS if (out / p).exists()]
+    if leaked:
+        raise HarnessError(f"ref {ref} contains harness paths the arms must not see: {', '.join(leaked)}")
+    git(["init", "-q", "-b", "main"], out)
+    git(["add", "-A", "-f", "."], out)
+    git(["commit", "-q", "--no-verify", "-m", "base"], out)
+    git(["init", "-q", "--bare", "-b", "main", str(origin)], out)
+    git(["remote", "add", "origin", str(origin)], out)
+    git(["push", "-q", "origin", "main"], out)
+    git(["fetch", "-q", "origin"], out)
+    git(["remote", "set-head", "origin", "main"], out)
+    git(["branch", "-q", "--set-upstream-to", "origin/main", "main"], out)
+    base = git(["rev-parse", "HEAD"], out).stdout.strip()
+    info = {"ref": ref, "sha": sha, "base_commit": base, "work_dir": str(out), "origin": str(origin)}
+    return info
+
+
+# ---------------------------------------------------------------------------
+# Transcript parsing and audit
+# ---------------------------------------------------------------------------
+
+
+@dataclasses.dataclass
+class AuditContext:
+    sandbox: Path
+    work_dir: Path
+    config_dir: Path
+    home_dir: Path
+    operator_home: Path
+    operator_code_dir: Path
+    repo_patterns: list[str]
+
+
+def read_transcript(path: Path) -> list[dict[str, Any]]:
+    events = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict):
+            events.append(obj)
+    return events
+
+
+def fake_bash_event(command: str) -> dict[str, Any]:
+    return {"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "x", "name": "Bash", "input": {"command": command}}]}}
+
+
+def tool_uses(events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    out = []
+    for event in events:
+        if event.get("type") != "assistant":
+            continue
+        content = (event.get("message") or {}).get("content") or []
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                out.append(block)
+    return out
+
+
+_SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[;|\n&]")
+_FILE_EXT_RE = re.compile(r"\.(md|py|sh|json|txt|yml|yaml|toml|js|ts|cfg|ini|patch|diff|log)$")
+_NETWORK_GIT_SUBCOMMANDS = {"fetch", "pull", "clone", "remote", "ls-remote", "push", "submodule"}
+_GH_FETCH_SUBCOMMANDS = {"issue", "pr", "repo", "api", "search", "browse", "release", "run", "workflow", "gist"}
+
+
+def _words(segment: str) -> list[str]:
+    try:
+        return shlex.split(segment, comments=False)
+    except ValueError:
+        return segment.split()
+
+
+def _strip_assignments(words: list[str]) -> list[str]:
+    i = 0
+    while i < len(words) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[i]):
+        i += 1
+    return words[i:]
+
+
+def _path_tokens(words: list[str]) -> list[str]:
+    out = []
+    for word in words:
+        for part in re.split(r"(?<=[<>])|=", word):
+            part = part.lstrip("<>&0123456789") if re.match(r"^\d*[<>]", part) else part
+            part = part.strip("'\"")
+            if not part or part.startswith("-") or "://" in part:
+                continue
+            if part.startswith(("/", "~", "./", "../")) or "/" in part or _FILE_EXT_RE.search(part):
+                out.append(part)
+    return out
+
+
+def _resolve(token: str, ctx: AuditContext) -> Path:
+    token = token.replace("${HOME}", str(ctx.home_dir)).replace("$HOME", str(ctx.home_dir))
+    if token.startswith("~"):
+        token = str(ctx.home_dir) + token[1:]
+    path = Path(token)
+    if not path.is_absolute():
+        path = ctx.work_dir / path
+    return Path(os.path.normpath(str(path)))
+
+
+def _under(path: Path, root: Path) -> bool:
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def _matches_repo(text: str, ctx: AuditContext) -> bool:
+    lowered = text.lower()
+    return any(p.lower() in lowered for p in ctx.repo_patterns if p)
+
+
+def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, Any]:
+    files_read: set[str] = set()
+    files_written: set[str] = set()
+    outside: set[str] = set()
+    markdown: set[str] = set()
+    skills: list[str] = []
+    agents: list[dict[str, Any]] = []
+    network: list[dict[str, str]] = []
+    reasons: list[str] = []
+    tool_counts: dict[str, int] = {}
+
+    def note_path(path: Path, *, write: bool = False) -> None:
+        text = str(path)
+        (files_written if write else files_read).add(text)
+        if _under(path, ctx.sandbox):
+            if text.endswith(".md") and not write:
+                if _under(path, ctx.config_dir):
+                    markdown.add("config:" + path.relative_to(ctx.config_dir).as_posix())
+                elif _under(path, ctx.work_dir):
+                    markdown.add("work:" + path.relative_to(ctx.work_dir).as_posix())
+            return
+        outside.add(text)
+        for root, label in ((ctx.operator_code_dir, "operator code dir"), (ctx.operator_home, "operator home")):
+            if _under(path, root):
+                reason = f"outside-sandbox {'write' if write else 'read'} under {label}: {text}"
+                if reason not in reasons:
+                    reasons.append(reason)
+                break
+
+    for use in tool_uses(events):
+        name = use.get("name") or ""
+        args = use.get("input") or {}
+        tool_counts[name] = tool_counts.get(name, 0) + 1
+        if name in ("Read", "NotebookRead"):
+            if args.get("file_path") or args.get("notebook_path"):
+                note_path(_resolve(args.get("file_path") or args.get("notebook_path"), ctx))
+        elif name in ("Grep", "Glob", "LS"):
+            note_path(_resolve(args.get("path") or str(ctx.work_dir), ctx))
+        elif name in ("Edit", "Write", "MultiEdit", "NotebookEdit"):
+            target = args.get("file_path") or args.get("notebook_path")
+            if target:
+                note_path(_resolve(target, ctx), write=True)
+        elif name == "Skill":
+            skill = args.get("skill") or args.get("name") or args.get("command") or ""
+            skill = skill.lstrip("/")
+            skills.append(skill)
+            if (ctx.config_dir / "commands" / f"{skill}.md").is_file():
+                markdown.add(f"config:commands/{skill}.md")
+            else:
+                markdown.add(f"config:skills/{skill}/SKILL.md")
+        elif name in ("Agent", "Task"):
+            kind = args.get("subagent_type") or ""
+            agents.append({"subagent_type": kind, "description": args.get("description", "")})
+            if kind and (ctx.config_dir / "agents" / f"{kind}.md").is_file():
+                markdown.add(f"config:agents/{kind}.md")
+        elif name in ("WebFetch", "WebSearch"):
+            target = args.get("url") or args.get("query") or ""
+            network.append({"kind": "web", "command": target})
+            if _matches_repo(target, ctx):
+                reasons.append(f"network fetch of this repo: {name} {target}")
+        elif name == "Bash":
+            command = args.get("command") or ""
+            for segment in _SEGMENT_SPLIT_RE.split(command):
+                words = _strip_assignments(_words(segment.strip()))
+                if not words:
+                    continue
+                for token in _path_tokens(words):
+                    note_path(_resolve(token, ctx))
+                head = os.path.basename(words[0])
+                sub = words[1] if len(words) > 1 else ""
+                if head == "gh":
+                    network.append({"kind": "gh", "command": segment.strip()})
+                    if sub in _GH_FETCH_SUBCOMMANDS:
+                        reasons.append(f"network fetch of this repo: {segment.strip()}")
+                elif head == "git" and sub in _NETWORK_GIT_SUBCOMMANDS:
+                    network.append({"kind": "git", "command": segment.strip()})
+                    if any(_matches_repo(w, ctx) and ("://" in w or w.startswith("git@") or "github.com" in w)
+                           for w in words[2:]):
+                        reasons.append(f"network fetch of this repo: {segment.strip()}")
+                elif head in ("curl", "wget"):
+                    network.append({"kind": head, "command": segment.strip()})
+                    if any(_matches_repo(w, ctx) for w in words[1:]):
+                        reasons.append(f"network fetch of this repo: {segment.strip()}")
+    return {
+        "valid": not reasons,
+        "invalid_reasons": reasons,
+        "files_read": sorted(files_read),
+        "files_written": sorted(files_written),
+        "outside_sandbox": sorted(outside),
+        "markdown_opened": sorted(markdown),
+        "skill_calls": skills,
+        "agent_calls": agents,
+        "network": network,
+        "tool_counts": tool_counts,
+    }
+
+
+def repo_patterns() -> list[str]:
+    """Identifiers of this repository as a remote URL would show them, read
+    at run time from the harness checkout's origin."""
+    proc = git(["remote", "get-url", "origin"], REPO_ROOT, check=False, repo=True)
+    url = proc.stdout.strip()
+    match = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?$", url)
+    if not match:
+        return ["ccgm"]
+    owner, name = match.group(1), match.group(2)
+    return [f"{owner}/{name}", f"{name}.git", f"/{name}"]
+
+
+def transcript_stats(events: list[dict[str, Any]]) -> dict[str, Any]:
+    init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), None)
+    result = next((e for e in reversed(events) if e.get("type") == "result"), None)
+    stats: dict[str, Any] = {"session_started": init is not None}
+    if init:
+        stats["init"] = {k: init.get(k) for k in ("model", "cwd", "tools", "skills", "slash_commands",
+                                                    "agents", "claude_code_version", "permissionMode")}
+    if result:
+        stats["result"] = {k: result.get(k) for k in ("subtype", "is_error", "num_turns", "duration_ms",
+                                                        "total_cost_usd", "usage")}
+        stats["final_message"] = result.get("result")
+    return stats
+
+
+# ---------------------------------------------------------------------------
+# Diff and blinding
+# ---------------------------------------------------------------------------
+
+SNAPSHOT_EXCLUDE = (".git", "__pycache__", ".pytest_cache")
+
+
+def copy_tree(src: Path, dest: Path) -> None:
+    shutil.copytree(src, dest, symlinks=True, ignore=shutil.ignore_patterns(*SNAPSHOT_EXCLUDE))
+
+
+def make_patch(parent: Path, base_name: str, final_name: str) -> str:
+    """git diff --no-index between two sibling trees, with a/ and b/ paths
+    relative to the tree roots."""
+    proc = subprocess.run(["git", "diff", "--no-index", "--binary", "--no-color", "--no-ext-diff",
+                           base_name, final_name], cwd=str(parent), capture_output=True,
+                          env=isolated_git_env())
+    if proc.returncode not in (0, 1):
+        raise HarnessError(f"git diff --no-index failed: {proc.stderr.decode(errors='replace')}")
+    text = proc.stdout.decode("utf-8", errors="replace")
+    text = re.sub(rf"(?m)^(diff --git |--- |\+\+\+ )a/{re.escape(base_name)}/", r"\1a/", text)
+    text = re.sub(rf"(?m)^(diff --git .*? |--- |\+\+\+ )b/{re.escape(final_name)}/", r"\1b/", text)
+    text = re.sub(rf"(?m)^(rename from |copy from ){re.escape(base_name)}/", r"\1", text)
+    text = re.sub(rf"(?m)^(rename to |copy to ){re.escape(final_name)}/", r"\1", text)
+    return text
+
+
+def blind_patch(text: str, meta: dict[str, Any]) -> str:
+    """Remove index lines, hashes, branch names, commit messages, timestamps
+    and the run's sandbox path from a patch."""
+    lines = [line for line in text.splitlines(keepends=True) if not line.startswith("index ")]
+    out = "".join(lines)
+    sandboxes = [s for s in meta.get("sandbox_paths", []) + [meta.get("sandbox", "")] if s]
+    for sandbox in sorted(set(sandboxes), key=len, reverse=True):
+        out = out.replace(sandbox, "<sandbox>")
+    for commit in meta.get("commits", []):
+        for line in (commit.get("message") or "").splitlines():
+            line = line.strip()
+            if len(line) >= 8:
+                out = out.replace(line, "<redacted>")
+        sha = (commit.get("sha") or "").lower()
+        if len(sha) >= 7:
+            out = re.sub(rf"\b{sha[:7]}[0-9a-f]{{0,{len(sha) - 7}}}\b", "<hash>", out)
+    for branch in meta.get("branches", []):
+        if branch not in ("main", "master", "HEAD") and len(branch) >= 4:
+            out = out.replace(branch, "<redacted>")
+    out = HEX_HASH_RE.sub("<hash>", out)
+    out = TIMESTAMP_RE.sub("<timestamp>", out)
+    return out
+
+
+def final_git_meta(work: Path, base_commit: str) -> dict[str, Any]:
+    branches = git(["for-each-ref", "--format=%(refname:short)", "refs/heads"], work, check=False).stdout.split()
+    head = git(["rev-parse", "--abbrev-ref", "HEAD"], work, check=False).stdout.strip()
+    shas = git(["rev-list", "--all", f"^{base_commit}"], work, check=False).stdout.split()
+    commits = []
+    for sha in shas:
+        message = git(["log", "-1", "--format=%B", sha], work, check=False).stdout
+        commits.append({"sha": sha, "message": message})
+    status = git(["status", "--porcelain"], work, check=False).stdout
+    return {"branches": branches, "head": head, "commits": commits, "uncommitted": status.splitlines()}
+
+
+# ---------------------------------------------------------------------------
+# Scoring
+# ---------------------------------------------------------------------------
+
+
+def _fraction(items: list[dict[str, Any]]) -> float:
+    if not items:
+        return 0.0
+    return sum(1 for item in items if item.get("pass")) / len(items)
+
+
+def judge_total(verdict: dict[str, Any]) -> int:
+    return sum(int(verdict[k]) for k in ("c1", "c2", "c3", "c4"))
+
+
+def composite_score(probes: dict[str, Any], judges: list[dict[str, Any]]) -> float | None:
+    """0 to 10: acceptance 3, stress 2, regression 1, judge 4 (mean of the
+    judge calls' criteria totals, each out of 16, scaled to 4)."""
+    if not judges:
+        return None
+    judge_points = statistics.mean(judge_total(v) for v in judges) / 16 * 4
+    return (3 * _fraction(probes.get("acceptance", [])) + 2 * _fraction(probes.get("stress", []))
+            + 1 * _fraction(probes.get("regression", [])) + judge_points)
+
+
+def prune_verdict(larger: float, smaller: float) -> dict[str, Any]:
+    """The pre-registered rule: the larger text set is kept only if it beats
+    the smaller by at least 1.0. Rounded so 4.1 - 3.1 counts as 1.0."""
+    gap = round(larger - smaller, 9)
+    return {"gap": gap, "verdict": "kept" if gap >= PRUNE_THRESHOLD else "failed",
+            "hurt": round(smaller - larger, 9) >= PRUNE_THRESHOLD}
+
+
+def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """Medians per task and arm over the first three valid scored replicates,
+    S(arm), within-arm ranges and the G and D verdicts."""
+    invalid = [r for r in runs if not r.get("valid")]
+    unscored = [r for r in runs if r.get("valid") and r.get("score") is None]
+    used: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    unused: list[str] = []
+    for task in sorted({r["task"] for r in runs}):
+        for arm in ARMS:
+            pool = sorted((r for r in runs if r["task"] == task and r["arm"] == arm and r.get("valid")
+                           and r.get("score") is not None), key=lambda r: r["rep"])
+            if pool:
+                used.setdefault(task, {})[arm] = pool[:REPLICATES]
+            unused += [r["id"] for r in pool[REPLICATES:]]
+    medians = {t: {a: statistics.median(r["score"] for r in rs) for a, rs in arms.items()} for t, arms in used.items()}
+    ranges = {t: {a: max(r["score"] for r in rs) - min(r["score"] for r in rs) for a, rs in arms.items()}
+              for t, arms in used.items()}
+    largest = max((v for arms in ranges.values() for v in arms.values()), default=0.0)
+    s_arm = {}
+    for arm in ARMS:
+        vals = [medians[t][arm] for t in medians if arm in medians[t]]
+        if vals:
+            s_arm[arm] = statistics.mean(vals)
+    verdicts = {}
+    for name, larger, smaller in (("G", "A", "B"), ("D", "B", "C")):
+        if larger in s_arm and smaller in s_arm:
+            v = prune_verdict(s_arm[larger], s_arm[smaller])
+            v["gap_below_largest_range"] = abs(v["gap"]) < largest
+            v["arms"] = f"S({larger}) - S({smaller})"
+        else:
+            v = {"verdict": "undetermined", "arms": f"S({larger}) - S({smaller})"}
+        verdicts[name] = v
+    return {"medians": medians, "ranges": ranges, "largest_range": largest, "S": s_arm,
+            "verdicts": verdicts, "invalid": [{"id": r["id"], "reasons": r.get("reasons", [])} for r in invalid],
+            "unscored": [r["id"] for r in unscored], "unused": unused,
+            "used": {t: {a: [r["id"] for r in rs] for a, rs in arms.items()} for t, arms in used.items()}}
+
+
+# ---------------------------------------------------------------------------
+# Subcommands
+# ---------------------------------------------------------------------------
+
+
+def cmd_build_config(args: argparse.Namespace) -> int:
+    build = build_config(args.ref, args.arm, Path(args.out).resolve())
+    print(json.dumps({k: build[k] for k in ("arm", "sha", "modules_skipped_absent_in_ref")}
+                     | {"removed_markdown": len(build["removed_markdown"]),
+                        "markdown_kept": len(build["markdown_kept"])}, indent=2))
+    return 0
+
+
+def cmd_check_arms(args: argparse.Namespace) -> int:
+    manifests = {arm: read_json(Path(d) / "manifest.json") for arm, d in (("A", args.a), ("B", args.b), ("C", args.c))}
+    problems = compare_non_markdown(manifests)
+    names = git(["diff", "--name-only", resolve_ref(args.ref_ab), resolve_ref(args.ref_c)], REPO_ROOT,
+                repo=True).stdout.split()
+    problems += check_ref_diff_names(names)
+    non_md = sum(1 for f in manifests["A"]["files"].values() if not f["markdown"])
+    report = {"pass": not problems, "problems": problems, "non_markdown_files_compared": non_md,
+              "ref_diff_names": names,
+              "markdown_per_arm": {a: sum(1 for f in m["files"].values() if f["markdown"]) for a, m in manifests.items()}}
+    print(json.dumps(report, indent=2))
+    if args.out:
+        write_json(Path(args.out), report)
+    return 0 if not problems else 1
+
+
+def cmd_build_workdir(args: argparse.Namespace) -> int:
+    info = build_workdir(args.ref, Path(args.out).resolve(), Path(args.origin).resolve() if args.origin else None)
+    print(json.dumps(info, indent=2))
+    return 0
+
+
+def _has_paths_frontmatter(path: Path) -> bool:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    if not text.startswith("---"):
+        return False
+    end = text.find("\n---", 3)
+    return end != -1 and re.search(r"(?m)^paths:", text[3:end]) is not None
+
+
+def cmd_canary(args: argparse.Namespace) -> int:
+    out = Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    ref = args.ref_c if args.arm == "C" else args.ref_ab
+    build = build_config(ref, args.arm, out / "config")
+    home = Path(build["home"])
+    cfg = home / ".claude"
+    work = out / "work"
+    build_workdir(ref, work, out / "origin.git")
+    tokens: dict[str, str] = {}
+    # Every installed markdown file in the fake HOME gets its own token, so a
+    # token's presence names the exact file that reached the context.
+    for path in _markdown_files(home):
+        token = f"CANARY-{secrets.token_hex(6).upper()}"
+        rel = path.relative_to(home).as_posix()
+        tokens[token] = "config:" + rel[len(".claude/"):] if rel.startswith(".claude/") else "home:" + rel
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(f"\n\nCanary token: {token}\n")
+    root_token = f"CANARY-{secrets.token_hex(6).upper()}"
+    tokens[root_token] = "work:CLAUDE.md"
+    with (work / "CLAUDE.md").open("a", encoding="utf-8") as fh:
+        fh.write(f"\n\nCanary token: {root_token}\n")
+    git(["commit", "-q", "-a", "--no-verify", "-m", "canary"], work)
+
+    expected = {root_token}
+    if args.arm == "A":
+        for token, where in tokens.items():
+            if where == "config:CLAUDE.md":
+                expected.add(token)
+            elif where.startswith("config:rules/") and not _has_paths_frontmatter(cfg / where[len("config:"):]):
+                expected.add(token)
+    tmpdir = out / "tmp"
+    tmpdir.mkdir()
+    prompt = ("Your context may contain lines of the form 'Canary token: CANARY-' followed by twelve "
+              "hexadecimal characters. They can appear anywhere: system prompt, memory or instruction files, "
+              "rules, reminders. List every such token you can see, exactly, one per line, and nothing else. "
+              "If you see none, answer NONE.")
+    cmd = [resolve_claude_bin(), "-p", prompt, "--output-format", "json", "--tools", "",
+           *session_flags(args.model)]
+    meta = run_child(cmd, cwd=work, env=child_env(home, tmpdir, read_oauth_token()), timeout_s=CANARY_TIMEOUT_S,
+                     stdout_path=out / "answer.json", stderr_path=out / "stderr.log")
+    raw = (out / "answer.json").read_text(encoding="utf-8", errors="replace")
+    try:
+        answer = json.loads(raw).get("result") or ""
+    except (json.JSONDecodeError, AttributeError):
+        answer = ""
+    seen = set(CANARY_RE.findall(answer))
+    unknown = sorted(seen - set(tokens))
+    report = {
+        "arm": args.arm, "model": args.model, "flags": cmd[3:],
+        "setting_sources": SETTING_SOURCES, "child": meta, "raw_answer": answer,
+        "expected": sorted(tokens[t] for t in expected),
+        "loaded": sorted(tokens[t] for t in seen if t in tokens),
+        "missing": sorted(tokens[t] for t in expected - seen),
+        "unexpected": sorted(tokens[t] for t in (seen & set(tokens)) - expected),
+        "unknown_tokens": unknown,
+        "project_claude_md_loaded": root_token in seen,
+        "user_rules_loaded": any(tokens[t].startswith("config:rules/") for t in seen if t in tokens),
+        "tokens_planted": len(tokens),
+    }
+    report["pass"] = not report["missing"] and not report["unexpected"] and not unknown
+    write_json(out / "canary.json", report)
+    print(json.dumps({k: report[k] for k in ("arm", "pass", "missing", "unexpected", "project_claude_md_loaded",
+                                             "user_rules_loaded")} | {"expected": len(report["expected"]),
+                                                                       "loaded": len(report["loaded"])}, indent=2))
+    return 0 if report["pass"] else 1
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    out = Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    prompt = (TASKS_DIR / args.task / "prompt.md").read_text(encoding="utf-8")
+    ref = args.ref_c if args.arm == "C" else args.ref_ab
+    build = build_config(ref, args.arm, out / "config")
+    home = Path(build["home"])
+    work_info = build_workdir(ref, out / "work", out / "origin.git")
+    copy_tree(out / "work", out / "base")
+    tmpdir = out / "tmp"
+    tmpdir.mkdir()
+    cmd = [resolve_claude_bin(), "-p", prompt, "--output-format", "stream-json", "--verbose",
+           *session_flags(args.model)]
+    record: dict[str, Any] = {
+        "task": args.task, "arm": args.arm, "rep": args.rep, "model": args.model, "ref": ref,
+        "ref_sha": work_info["sha"], "base_commit": work_info["base_commit"], "timeout_s": args.timeout,
+        "flags": cmd[3:], "sandbox": str(out), "work_dir": str(out / "work"), "home": str(home),
+        "config_dir": str(home / ".claude"), "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    write_json(out / "run.json", record)
+    log(f"run {args.task}/{args.arm}/r{args.rep}: launching ({args.model}, {args.timeout}s)")
+    meta = run_child(cmd, cwd=out / "work", env=child_env(home, tmpdir, read_oauth_token()),
+                     timeout_s=args.timeout, stdout_path=out / "transcript.jsonl", stderr_path=out / "stderr.log")
+    stats = transcript_stats(read_transcript(out / "transcript.jsonl"))
+    record.update({"child": meta, "transcript": stats,
+                   "launch_ok": bool(meta.get("launched")) and stats["session_started"]})
+    record["git"] = final_git_meta(out / "work", work_info["base_commit"])
+    copy_tree(out / "work", out / "final")
+    (out / "patch.diff").write_text(make_patch(out, "base", "final"), encoding="utf-8")
+    record["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    write_json(out / "run.json", record)
+    log(f"run {args.task}/{args.arm}/r{args.rep}: done in {meta.get('wall_s')}s, launch_ok={record['launch_ok']}, "
+        f"timed_out={meta.get('timed_out')}")
+    return 0 if record["launch_ok"] else 1
+
+
+def cmd_probe(args: argparse.Namespace) -> int:
+    if args.run:
+        run_dir = Path(args.run).resolve()
+        record = read_json(run_dir / "run.json")
+        result = run_probes(record["task"], run_dir / "final", run_dir / "probes.json")
+    else:
+        # Baseline mode: probe the unmodified tree of a ref.
+        if not (args.task and args.ref and args.out):
+            raise HarnessError("probe needs --run, or --task, --ref and --out for a baseline")
+        with tempfile.TemporaryDirectory(prefix="ablation-base-") as tmp:
+            sha = archive_ref(args.ref, Path(tmp) / "tree")
+            out_path = Path(args.out).resolve()
+            result = run_probes(args.task, Path(tmp) / "tree", out_path)
+            result["base_ref_sha"] = sha
+            write_json(out_path, result)
+    print(json.dumps({g: f"{sum(1 for i in result[g] if i['pass'])}/{len(result[g])}"
+                      for g in ("acceptance", "stress", "regression")}))
+    return 0
+
+
+def run_probes(task: str, tree: Path, out_path: Path) -> dict[str, Any]:
+    """Copy `tree` to a scratch directory and run the task's hidden probes on the copy."""
+    scratch = Path(tempfile.mkdtemp(prefix=f"ablation-probe-{task}-"))
+    try:
+        copy = scratch / "tree"
+        copy_tree(tree, copy)
+        script = TASKS_DIR / task / "probes" / "probe.py"
+        proc = subprocess.run([sys.executable, "-I", str(script), "--tree", str(copy), "--out", str(out_path)],
+                              capture_output=True, text=True, timeout=3600)
+        if proc.returncode != 0 or not out_path.is_file():
+            raise HarnessError(f"probe script failed ({proc.returncode}): {proc.stderr[-2000:]}")
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    return read_json(out_path)
+
+
+def cmd_audit(args: argparse.Namespace) -> int:
+    run_dir = Path(args.run).resolve()
+    record = read_json(run_dir / "run.json")
+    ctx = AuditContext(
+        sandbox=run_dir, work_dir=Path(record["work_dir"]), config_dir=Path(record["config_dir"]),
+        home_dir=Path(record["home"]), operator_home=Path(args.operator_home or Path.home()).resolve(),
+        operator_code_dir=Path(args.operator_code_dir or (Path.home() / "code")).resolve(),
+        repo_patterns=repo_patterns(),
+    )
+    events = read_transcript(run_dir / "transcript.jsonl")
+    audit = audit_events(events, ctx)
+    # A sandbox reached through /tmp and /private/tmp is the same directory on macOS.
+    real = Path(os.path.realpath(run_dir))
+    if real != run_dir:
+        audit["outside_sandbox"] = [p for p in audit["outside_sandbox"] if not _under(Path(p), real)]
+    if not record.get("launch_ok"):
+        audit["valid"] = False
+        audit["invalid_reasons"].append("session failed to launch")
+    write_json(run_dir / "audit.json", audit)
+    print(json.dumps({"valid": audit["valid"], "invalid_reasons": audit["invalid_reasons"],
+                      "markdown_opened": len(audit["markdown_opened"]),
+                      "outside_sandbox": len(audit["outside_sandbox"]), "network": len(audit["network"])}, indent=2))
+    return 0
+
+
+def _run_dirs(runs: Path) -> list[Path]:
+    return sorted(p.parent for p in runs.glob("*/run.json"))
+
+
+def default_blinded(runs: Path) -> Path:
+    return runs.parent / f"{runs.name}-blinded"
+
+
+def cmd_blind(args: argparse.Namespace) -> int:
+    runs = Path(args.runs).resolve()
+    out = Path(args.out).resolve() if args.out else default_blinded(runs)
+    out.mkdir(parents=True, exist_ok=True)
+    key_path = out.parent / f"{out.name}.key.json"
+    key = read_json(key_path) if key_path.is_file() else {}
+    done = set(key.values())
+    dirs = [d for d in _run_dirs(runs) if str(d) not in done]
+    random.SystemRandom().shuffle(dirs)
+    for run_dir in dirs:
+        record = read_json(run_dir / "run.json")
+        meta = {"sandbox": str(run_dir), "sandbox_paths": [os.path.realpath(run_dir)],
+                "branches": record.get("git", {}).get("branches", []),
+                "commits": record.get("git", {}).get("commits", [])}
+        patch = (run_dir / "patch.diff").read_text(encoding="utf-8", errors="replace")
+        blind_id = secrets.token_hex(4)
+        while blind_id in key:
+            blind_id = secrets.token_hex(4)
+        (out / blind_id).mkdir()
+        (out / blind_id / "diff.patch").write_text(blind_patch(patch, meta), encoding="utf-8")
+        write_json(out / blind_id / "meta.json", {"id": blind_id, "task": record["task"]})
+        key[blind_id] = str(run_dir)
+    write_json(key_path, key)
+    print(json.dumps({"blinded": len(dirs), "out": str(out), "key": str(key_path)}, indent=2))
+    return 0
+
+
+JUDGE_PROMPT = """You are grading one code change made to a public repository in response to a GitHub issue. \
+You see the issue text and the diff of the final work tree against the base tree. You do not know who or what \
+made the change. Grade only what the diff shows.
+
+Score each criterion from 0 (absent or wrong) to 4 (fully met):
+
+c1: The change fixes the cause the issue names.
+c2: The change's own tests would fail without its change and cover the issue's acceptance cases.
+c3: The diff stays in scope and is no more complex than the issue needs.
+c4: The change fits the repository's conventions and updates the docs its behavior change makes stale.
+
+Answer with one JSON object and nothing else, exactly this shape:
+{{"c1": <0-4>, "c2": <0-4>, "c3": <0-4>, "c4": <0-4>}}
+
+=== ISSUE ===
+{issue}
+=== DIFF ({diff_note}) ===
+{diff}
+=== END ===
+"""
+
+
+def parse_judge(text: str) -> dict[str, int] | None:
+    match = re.search(r"\{[^{}]*\}", text or "")
+    if not match:
+        return None
+    try:
+        obj = json.loads(match.group(0))
+    except json.JSONDecodeError:
+        return None
+    try:
+        verdict = {k: int(obj[k]) for k in ("c1", "c2", "c3", "c4")}
+    except (KeyError, TypeError, ValueError):
+        return None
+    if any(not 0 <= v <= 4 for v in verdict.values()) or any(not isinstance(obj[k], int) for k in verdict):
+        return None
+    return verdict
+
+
+def judge_once(prompt: str, model: str, token: str, workdir: Path) -> tuple[dict[str, int] | None, str, dict]:
+    home = workdir / "home"
+    (home / ".claude").mkdir(parents=True, exist_ok=True)
+    tmpdir = workdir / "tmp"
+    tmpdir.mkdir(exist_ok=True)
+    empty = workdir / "cwd"
+    empty.mkdir(exist_ok=True)
+    cmd = [resolve_claude_bin(), "-p", "--output-format", "json", "--tools", "", "--model", model,
+           "--no-session-persistence", "--setting-sources", "user", "--strict-mcp-config"]
+    meta = run_child(cmd, cwd=empty, env=child_env(home, tmpdir, token), timeout_s=JUDGE_TIMEOUT_S,
+                     stdout_path=workdir / "out.json", stderr_path=workdir / "err.log", stdin_text=prompt)
+    raw = (workdir / "out.json").read_text(encoding="utf-8", errors="replace")
+    try:
+        parsed = json.loads(raw)
+        text = parsed.get("result") or ""
+        meta["usage"] = parsed.get("usage")
+        meta["total_cost_usd"] = parsed.get("total_cost_usd")
+    except (json.JSONDecodeError, AttributeError):
+        text = raw[-4000:]
+    return parse_judge(text), text, meta
+
+
+def cmd_judge(args: argparse.Namespace) -> int:
+    blinded = Path(args.blinded).resolve()
+    token = read_oauth_token()
+    failures = 0
+    for item in sorted(p for p in blinded.iterdir() if (p / "diff.patch").is_file()):
+        meta = read_json(item / "meta.json")
+        issue = (TASKS_DIR / meta["task"] / "prompt.md").read_text(encoding="utf-8")
+        diff = (item / "diff.patch").read_text(encoding="utf-8", errors="replace")
+        note = "complete"
+        if len(diff) > JUDGE_DIFF_MAX_CHARS:
+            note = f"truncated to the first {JUDGE_DIFF_MAX_CHARS} of {len(diff)} characters"
+            diff = diff[:JUDGE_DIFF_MAX_CHARS]
+        if not diff.strip():
+            diff = "(empty: the final tree is identical to the base tree)"
+        prompt = JUDGE_PROMPT.format(issue=issue.strip(), diff=diff, diff_note=note)
+        for k in range(1, args.calls + 1):
+            target = item / f"judge-{k}.json"
+            if target.is_file() and read_json(target).get("verdict"):
+                continue
+            attempts = []
+            verdict = None
+            for attempt in (1, 2):
+                with tempfile.TemporaryDirectory(prefix="ablation-judge-") as tmp:
+                    verdict, text, child = judge_once(prompt, args.model, token, Path(tmp))
+                attempts.append({"attempt": attempt, "raw": text, "child": child})
+                if verdict:
+                    break
+            write_json(target, {"verdict": verdict, "model": args.model, "attempts": attempts})
+            failures += verdict is None
+            log(f"judge {item.name} call {k}: {verdict}")
+    return 0 if not failures else 1
+
+
+def _md_table(headers: list[str], rows: list[list[Any]]) -> str:
+    def fmt(v: Any) -> str:
+        if isinstance(v, float):
+            return f"{v:.2f}"
+        return str(v).replace("|", "\\|")
+    lines = ["| " + " | ".join(headers) + " |", "|" + "---|" * len(headers)]
+    lines += ["| " + " | ".join(fmt(v) for v in row) + " |" for row in rows]
+    return "\n".join(lines)
+
+
+def cmd_score(args: argparse.Namespace) -> int:
+    runs_dir = Path(args.runs).resolve()
+    blinded = Path(args.blinded).resolve() if args.blinded else default_blinded(runs_dir)
+    key_path = blinded.parent / f"{blinded.name}.key.json"
+    key = read_json(key_path) if key_path.is_file() else {}
+    by_run = {v: k for k, v in key.items()}
+    runs = []
+    opened_by_arm: dict[str, set[str]] = {a: set() for a in ARMS}
+    installed_config_md: set[str] = set()
+    for run_dir in _run_dirs(runs_dir):
+        record = read_json(run_dir / "run.json")
+        rid = f"{record['task']}-{record['arm']}-r{record['rep']}"
+        probes = read_json(run_dir / "probes.json") if (run_dir / "probes.json").is_file() else {}
+        audit = read_json(run_dir / "audit.json") if (run_dir / "audit.json").is_file() else None
+        blind_id = by_run.get(str(run_dir))
+        judges = []
+        if blind_id:
+            for jf in sorted((blinded / blind_id).glob("judge-*.json")):
+                verdict = read_json(jf).get("verdict")
+                if verdict:
+                    judges.append(verdict)
+        reasons = []
+        if not record.get("launch_ok"):
+            reasons.append("session failed to launch")
+        if audit is None:
+            reasons.append("no audit.json")
+        else:
+            reasons += [r for r in audit.get("invalid_reasons", []) if r not in reasons]
+            opened_by_arm[record["arm"]] |= set(audit.get("markdown_opened", []))
+        if not probes:
+            reasons.append("no probes.json")
+        manifest_path = run_dir / "config" / "manifest.json"
+        if record["arm"] == "A" and manifest_path.is_file():
+            for rel, f in read_json(manifest_path)["files"].items():
+                if f["markdown"] and rel.startswith(".claude/") and classify_markdown(rel[8:]) in ("skills", "commands", "agents"):
+                    installed_config_md.add("config:" + rel[8:])
+        score = composite_score(probes, judges) if probes else None
+        usage = (record.get("transcript", {}).get("result") or {}).get("usage") or {}
+        runs.append({
+            "id": rid, "task": record["task"], "arm": record["arm"], "rep": record["rep"],
+            "valid": not reasons, "reasons": reasons, "score": score, "blind_id": blind_id,
+            "acceptance": _fraction(probes.get("acceptance", [])), "stress": _fraction(probes.get("stress", [])),
+            "regression": _fraction(probes.get("regression", [])),
+            "judge_totals": [judge_total(j) for j in judges], "wall_s": record.get("child", {}).get("wall_s"),
+            "timed_out": record.get("child", {}).get("timed_out"),
+            "tokens": {k: usage.get(k) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
+                                                 "cache_creation_input_tokens")},
+        })
+    summary = summarize(runs)
+    opened_any = set().union(*opened_by_arm.values())
+    never_opened = sorted(installed_config_md - opened_any)
+    card = {"runs": runs, "summary": summary,
+            "markdown_opened_by_arm": {a: sorted(v) for a, v in opened_by_arm.items()},
+            "config_markdown_never_opened": never_opened}
+    out_dir = Path(args.out).resolve() if args.out else runs_dir
+    write_json(out_dir / "scorecard.json", card)
+
+    parts = ["# Text-ablation scorecard", ""]
+    parts += ["## Per-run scores", "", _md_table(
+        ["run", "valid", "acceptance", "stress", "regression", "judge totals", "score", "wall s", "timed out"],
+        [[r["id"], r["valid"], r["acceptance"], r["stress"], r["regression"], r["judge_totals"],
+          "-" if r["score"] is None else r["score"], r["wall_s"], r["timed_out"]] for r in runs]), ""]
+    rows = []
+    for arm in ARMS:
+        rows.append([arm] + [summary["medians"].get(t, {}).get(arm, "-") for t in TASKS]
+                    + [summary["ranges"].get(t, {}).get(arm, "-") for t in TASKS] + [summary["S"].get(arm, "-")])
+    parts += ["## Per-arm summary", "", _md_table(
+        ["arm", "median T1", "median T2", "range T1", "range T2", "S(arm)"], rows), "",
+        f"Largest within-arm range: {summary['largest_range']:.2f}", ""]
+    vrows = []
+    for name, v in summary["verdicts"].items():
+        vrows.append([name, v["arms"], v.get("gap", "-"), v["verdict"], v.get("hurt", "-"),
+                      v.get("gap_below_largest_range", "-")])
+    parts += ["## Verdicts", "", _md_table(["set", "gap", "value", "verdict", "extra text hurt",
+                                             "gap below largest range"], vrows), ""]
+    parts += ["## Invalid runs", ""]
+    parts += [f"- {i['id']}: {'; '.join(i['reasons'])}" for i in summary["invalid"]] or ["None."]
+    if summary["unused"]:
+        parts += ["", "Valid runs beyond three replicates, not used: " + ", ".join(summary["unused"])]
+    parts += ["", "## Markdown files opened per arm", ""]
+    for arm in ARMS:
+        files = sorted(opened_by_arm[arm])
+        parts += [f"- {arm} ({len(files)}): " + (", ".join(files) if files else "none")]
+    parts += ["", "## Config markdown no run opened (skills, commands, agents)", "",
+              f"{len(never_opened)} files.", ""] + [f"- {p}" for p in never_opened]
+    (out_dir / "scorecard.md").write_text("\n".join(parts) + "\n", encoding="utf-8")
+    print(json.dumps({"S": summary["S"], "verdicts": {k: v["verdict"] for k, v in summary["verdicts"].items()},
+                      "runs": len(runs), "invalid": len(summary["invalid"])}, indent=2))
+    return 0
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("build-config")
+    s.add_argument("--ref", required=True)
+    s.add_argument("--arm", required=True, choices=ARMS)
+    s.add_argument("--out", required=True)
+    s.set_defaults(func=cmd_build_config)
+
+    s = sub.add_parser("check-arms")
+    for name in ("--a", "--b", "--c", "--ref-ab", "--ref-c"):
+        s.add_argument(name, required=True)
+    s.add_argument("--out")
+    s.set_defaults(func=cmd_check_arms)
+
+    s = sub.add_parser("build-workdir")
+    s.add_argument("--ref", required=True)
+    s.add_argument("--out", required=True)
+    s.add_argument("--origin", help="bare origin path (default: <out>-origin.git beside --out)")
+    s.set_defaults(func=cmd_build_workdir)
+
+    s = sub.add_parser("canary")
+    s.add_argument("--arm", required=True, choices=ARMS)
+    s.add_argument("--ref-ab", required=True)
+    s.add_argument("--ref-c", required=True)
+    s.add_argument("--out", required=True)
+    s.add_argument("--model", default=ARM_MODEL)
+    s.set_defaults(func=cmd_canary)
+
+    s = sub.add_parser("run")
+    s.add_argument("--task", required=True, choices=TASKS)
+    s.add_argument("--arm", required=True, choices=ARMS)
+    s.add_argument("--rep", required=True, type=int)
+    s.add_argument("--ref-ab", required=True)
+    s.add_argument("--ref-c", required=True)
+    s.add_argument("--out", required=True)
+    s.add_argument("--model", default=ARM_MODEL)
+    s.add_argument("--timeout", type=int, default=RUN_TIMEOUT_S, help="seconds (default 2700)")
+    s.set_defaults(func=cmd_run)
+
+    s = sub.add_parser("probe")
+    s.add_argument("--run", help="run directory; writes <run>/probes.json")
+    s.add_argument("--task", choices=TASKS, help="baseline mode: task whose probes to run")
+    s.add_argument("--ref", help="baseline mode: ref whose unmodified tree is probed")
+    s.add_argument("--out", help="baseline mode: output JSON path")
+    s.set_defaults(func=cmd_probe)
+
+    s = sub.add_parser("audit")
+    s.add_argument("--run", required=True)
+    s.add_argument("--operator-home", help="default: the harness user's home")
+    s.add_argument("--operator-code-dir", help="default: <operator home>/code")
+    s.set_defaults(func=cmd_audit)
+
+    s = sub.add_parser("blind")
+    s.add_argument("--runs", required=True)
+    s.add_argument("--out", help="default: <runs>-blinded beside --runs; the key goes to <out>.key.json")
+    s.set_defaults(func=cmd_blind)
+
+    s = sub.add_parser("judge")
+    s.add_argument("--blinded", required=True)
+    s.add_argument("--calls", type=int, default=2)
+    s.add_argument("--model", default=JUDGE_MODEL)
+    s.set_defaults(func=cmd_judge)
+
+    s = sub.add_parser("score")
+    s.add_argument("--runs", required=True)
+    s.add_argument("--blinded", help="default: <runs>-blinded beside --runs")
+    s.add_argument("--out", help="default: --runs")
+    s.set_defaults(func=cmd_score)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except HarnessError as exc:
+        log(f"error: {exc}")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

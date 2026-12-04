@@ -15,6 +15,9 @@ jobs:
       - name: Cross-agent review deterministic contracts and CLI fixtures
         run: python3 -m unittest discover -s modules/cross-agent-review/tests -v
 
+      - name: Text-ablation harness unit tests
+        run: python3 -m unittest discover -s tests/text-ablation/tests -v
+
       - name: Install jq
         run: sudo apt-get install -y jq
 
