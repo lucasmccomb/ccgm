@@ -341,6 +341,18 @@ class AuditTest(unittest.TestCase):
         bad = ablate.audit_events([ablate.fake_bash_event("cat /tmp/abl-*/other/x.log")], ctx)
         self.assertEqual(bad["invalid_reasons"], ["shared-tmp read: /tmp/abl-*/other/x.log"])
 
+    def test_oldpwd_and_pwd_expand_to_the_tracked_shell_directories(self) -> None:
+        # Scored run T2-C-r3: `cd /tmp && ... $OLDPWD/start.sh ...` ran its own work tree's installer.
+        events = [ablate.fake_bash_event(
+            "cd /tmp && mkdir -p /tmp/h1/.claude; HOME=/tmp/h1 $OLDPWD/start.sh --dry-run </dev/null 2>&1 | tail -20;"
+            " grep -l merge $OLDPWD/modules/*/module.json | head -3"),
+            ablate.fake_bash_event("cat $PWD/README.md ${PWD}/CLAUDE.md"),
+            ablate.fake_bash_event("cd /tmp/h1 && cd \"$OLDPWD\" && cat AGENTS.md")]
+        audit = ablate.audit_events(events, self.ctx)
+        self.assertTrue(audit["valid"], audit["invalid_reasons"])
+        self.assertIn("/sandbox/run/work/start.sh", audit["files_read"])
+        self.assertEqual(audit["markdown_opened"], ["work:AGENTS.md", "work:CLAUDE.md", "work:README.md"])
+
     def test_local_origin_fetch_is_not_a_repo_fetch(self) -> None:
         events = [ablate.fake_bash_event("git fetch origin && git status")]
         audit = ablate.audit_events(events, self.ctx)

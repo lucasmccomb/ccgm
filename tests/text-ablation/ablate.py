@@ -844,6 +844,9 @@ def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, A
                     words = words[1:]
                 if not words or words[0] in _NO_ACCESS:
                     continue
+                # The shell's own directory variables follow the tracked cwd.
+                words = [w.replace("${OLDPWD}", str(prev_cwd)).replace("$OLDPWD", str(prev_cwd))
+                         .replace("${PWD}", str(shell_cwd)).replace("$PWD", str(shell_cwd)) for w in words]
                 segment = " ".join(words)
                 if words[0] == "cd":
                     target = words[1] if len(words) > 1 and words[1] not in _REDIRECT_TARGET_OPS else None
