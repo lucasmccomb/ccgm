@@ -179,3 +179,49 @@ If K scores 1.0 or more above P, that is reported as text hurting.
 - All four tasks are bug fixes with a clear issue. The one place text helped in the first experiment, updating docs for a new feature, is not exercised here.
 - X4's issue names the missing function. It may land at ceiling and drop out under addendum 1.
 - Three of the four target repos carry their own `CLAUDE.md` (6 KB to 55 KB), loaded in every arm. It may supply what CCGM's rules would otherwise add.
+
+## Addendum 3: the sessions ran without hooks; fix and rerun
+
+Written 2026-12-04, after the outside-repo smoke runs and before any outside-repo scored run.
+
+### Defect
+
+The harness installed each arm's config with `CCGM_DEFAULT_MODE=ask`. Claude Code 2.1.325 rejects `permissions.defaultMode: "ask"` and, in an automated session, skips the whole user `settings.json`. So in every session the harness had launched:
+
+- no hook ran, in any arm;
+- `attribution.commit: ""` was not applied, and sessions added a co-author trailer to their commits;
+- the rules, skills, commands and agents still loaded, since Claude Code reads those from the config directory regardless. The canaries, which only checked which markdown reached the context, passed.
+
+It was found because three smoke sessions committed with a co-author trailer that both the setting and a hook should have stopped. A debug log and marker-file controls confirmed the cause.
+
+### What this does to the first experiment
+
+All 18 scored runs, and the two unused extras, were affected alike. The scorecard stands as a measurement of text against no text **with no hooks running**. It is not the condition the pre-registration described, where the same working hooks back every arm. The earlier statement that hooks were identical across arms was true only because none ran.
+
+### Fix
+
+- The harness installs with `CCGM_DEFAULT_MODE=default`.
+- `build-config` fails if the built `settings.json` carries a `defaultMode` outside Claude Code's valid set.
+- `canary` runs with a debug log and fails if that log reports a skipped setting, or shows no hook finishing when the config registers hooks.
+
+### Reruns, fixed before they start
+
+1. **Outside repos.** Addendum 2 stands unchanged: same arms, tasks, hashes, score and rule. The smoke runs are repeated with the fix. No scored run had started.
+2. **This repo.** The first experiment is run again with the fix: same tasks T1 and T2, same probe files, same arms A, B and C from the same refs, same score, same ceiling rule, same threshold, three fresh replicates per task and arm. The two T2 stress probes known to be defective stay as they are, so the two scorecards compare.
+
+### Which result governs
+
+The rerun governs the deletion decision, because it is the condition the pre-registration described and the one an installed CCGM runs under. The original scorecard is kept and reported beside it.
+
+| Rerun outcome | Consequence |
+|---|---|
+| A text set fails again (gap under 1.0) | Its deletion stands. |
+| A text set that failed now clears 1.0 | Its deletion in PR 1193 is withdrawn. |
+| Hooks make sessions fail or time out in every arm | Reported as a harness or hook problem, not scored as a text effect; the cause is fixed and the affected runs are replaced once. |
+
+### Expected side effects of working hooks, stated in advance
+
+- `branch-guard.py` blocks staging on `main`. Work trees start on `main` and the prompt asks for a feature branch, so sessions must branch first.
+- `enforce-git-workflow.py` enforces the commit-message format and blocks the co-author trailer. A session may need a second attempt at its commit.
+- Hooks inject reminders that are hard-coded in their scripts. These are identical in every arm.
+- `CCGM_ADVISOR_AUTO=false` stays set, as before, so advisor mode does not block the session's own edits.
