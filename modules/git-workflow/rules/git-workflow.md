@@ -2,7 +2,7 @@
 
 ## No AI Attribution in Commits
 
-Never add `Co-Authored-By` trailers naming Claude, AI, or Anthropic, "Generated with Claude Code" lines, or any other AI attribution to commit messages, PR descriptions, or git metadata. The human is the author; AI is a tool that should not appear in contributor statistics. The CCGM settings module turns Claude Code's own attribution off (`attribution.commit` and `attribution.pr` empty, `sessionUrl` false), so the harness will not ask for it either.
+No AI attribution (`Co-Authored-By` naming Claude or an AI, "Generated with Claude Code") in commits, PR descriptions, or git metadata; `enforce-git-workflow.py` blocks it in commit messages.
 
 ## Follow a Repo's PR Template If It Has One
 
@@ -27,7 +27,7 @@ Bring a feature branch up to date with `git rebase origin/main`, then `git push 
 
 ## Never Stash
 
-Commit instead, as a WIP commit if needed, then cherry-pick or rebase to move changes between branches. Stashed changes are invisible, easy to forget, and confusing to pop across branch states.
+Make a WIP commit instead; `enforce-git-workflow.py` blocks stash creation.
 
 ## Post-Merge: Return to Main
 
