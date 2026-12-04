@@ -267,6 +267,61 @@ class AuditTest(unittest.TestCase):
         self.assertIn("/tmp/x", audit["outside_sandbox"])
         self.assertNotIn("/tmp/x`", audit["outside_sandbox"])
 
+    def test_shared_tmp_paths_the_run_created_stay_valid_and_are_listed(self) -> None:
+        events = ablate.read_transcript(FIXTURES / "shared_tmp_created.jsonl")
+        audit = ablate.audit_events(events, self.ctx)
+        self.assertTrue(audit["valid"], audit["invalid_reasons"])
+        # /private/tmp/x and /tmp/x are one path; the CLI's own task output
+        # directory for this work tree and the bare /tmp root are not shared state.
+        self.assertEqual(audit["shared_tmp_created"],
+                         ["/tmp/notes.txt", "/tmp/out.log", "/tmp/zz-base", "/tmp/zz-base/a.py",
+                          "/tmp/zz-tee.txt", "/tmp/zz-wt"])
+
+    def test_reading_or_entering_a_shared_tmp_path_not_created_first_invalidates(self) -> None:
+        events = ablate.read_transcript(FIXTURES / "shared_tmp_read.jsonl")
+        audit = ablate.audit_events(events, self.ctx)
+        self.assertFalse(audit["valid"])
+        shared = sorted(r for r in audit["invalid_reasons"] if r.startswith("shared-tmp read"))
+        self.assertEqual(shared, [
+            "shared-tmp read: /tmp/late.txt",
+            "shared-tmp read: /tmp/other-run.log",
+            "shared-tmp read: /tmp/someone-else",
+            "shared-tmp read: /tmp/zz-base/CLAUDE.md",
+        ])
+        # The write after the read still counts as created, for the record;
+        # an Edit counts as a write.
+        self.assertEqual(audit["shared_tmp_created"], ["/tmp/late.txt", "/tmp/shared.py"])
+
+    def test_shared_tmp_text_that_is_data_not_access_is_ignored(self) -> None:
+        # Shapes taken from the smoke-run transcripts: /tmp paths inside quoted
+        # test inputs, assignment values, heredoc bodies, `cd -`, cleanup with
+        # rm before re-creating, and mkdir -p parents.
+        commands = [
+            "cd /tmp && G=hooks/g.py; printf '%s' '{\"command\":\"HOME=/tmp/x; echo hi > \\\"$HOME/.claude/x\\\"\"}'"
+            " | HOME=/tmp/repro-h python3 -I $G; echo \"exit=$?\"; cd - >/dev/null; cat README.md",
+            "export ROOT=/tmp/zz && python3 -c 'import os; print(\"/tmp/zz\"); os.listdir(\"/tmp/yy\")'",
+            "env TMPDIR=/tmp/elsewhere python3 a.py",
+            "git commit -q -F - <<'EOF'\nfix: deny HOME=/tmp/x; echo hi > \"$HOME/x\"\ncd /tmp/elsewhere\nEOF",
+            "rm -rf /tmp/zz-base && git worktree add /tmp/zz-base HEAD && cat /tmp/zz-base/README.md",
+            "mkdir -p /tmp/repro-h/.claude/advisor-mode && touch /tmp/repro-h/.claude/advisor-mode/s1; ls /tmp/repro-h",
+            "bash t.sh > /tmp/g.out 2>&1; tail -1 /tmp/g.out; cp a b 2>/dev/null",
+            "(bash run-all.sh > /tmp/zz-runall.log 2>&1; echo \"exit=$?\" >> /tmp/zz-runall.log); tail /tmp/zz-runall.log",
+        ]
+        audit = ablate.audit_events([ablate.fake_bash_event(c) for c in commands], self.ctx)
+        self.assertTrue(audit["valid"], audit["invalid_reasons"])
+        self.assertIn("work:README.md", audit["markdown_opened"])
+        for path in ("/tmp/zz-base", "/tmp/repro-h", "/tmp/repro-h/.claude/advisor-mode/s1", "/tmp/g.out",
+                     "/tmp/zz-runall.log"):
+            self.assertIn(path, audit["shared_tmp_created"])
+
+    def test_real_shared_tmp_reads_inside_compound_commands_still_count(self) -> None:
+        commands = ["echo ok; cat /tmp/foreign.txt", "ls $(echo x) && (cd /tmp/foreign-dir && ls)",
+                    "diff -u a.py /tmp/other/a.py\ncat /tmp/other2.log"]
+        audit = ablate.audit_events([ablate.fake_bash_event(c) for c in commands], self.ctx)
+        self.assertEqual(sorted(r for r in audit["invalid_reasons"] if r.startswith("shared-tmp")), [
+            "shared-tmp read: /tmp/foreign-dir", "shared-tmp read: /tmp/foreign.txt",
+            "shared-tmp read: /tmp/other/a.py", "shared-tmp read: /tmp/other2.log"])
+
     def test_local_origin_fetch_is_not_a_repo_fetch(self) -> None:
         events = [ablate.fake_bash_event("git fetch origin && git status")]
         audit = ablate.audit_events(events, self.ctx)
@@ -358,6 +413,51 @@ class ScoreTest(unittest.TestCase):
         self.assertEqual(summary["verdicts"]["G"]["verdict"], "kept")     # 8 - 6 = 2
         self.assertEqual(summary["verdicts"]["D"]["verdict"], "kept")     # 6 - 5 = 1
         self.assertTrue(summary["verdicts"]["D"]["gap_below_largest_range"])
+
+    def _grid(self, medians: dict[str, dict[str, float]]) -> list[dict]:
+        """Three identical replicates per task and arm, so each median is the given value."""
+        return [self._run(task, arm, rep, score) for task, arms in medians.items()
+                for arm, score in arms.items() for rep in (1, 2, 3)]
+
+    def test_task_at_ceiling_is_left_out_of_s(self) -> None:
+        summary = ablate.summarize(self._grid({
+            "T1": {"A": 9.5, "B": 9.75, "C": 9.0},
+            "T2": {"A": 7.0, "B": 5.0, "C": 4.0},
+        }))
+        self.assertEqual(summary["ceiling"], {"T1": True, "T2": False})
+        self.assertEqual(summary["s_tasks"], ["T2"])
+        self.assertEqual(summary["S"], {"A": 7.0, "B": 5.0, "C": 4.0})
+        self.assertEqual(summary["verdicts"]["G"]["verdict"], "kept")
+
+    def test_every_task_at_ceiling_uses_all_tasks(self) -> None:
+        summary = ablate.summarize(self._grid({
+            "T1": {"A": 9.5, "B": 9.0, "C": 10.0},
+            "T2": {"A": 9.0, "B": 10.0, "C": 9.5},
+        }))
+        self.assertEqual(summary["ceiling"], {"T1": True, "T2": True})
+        self.assertEqual(summary["s_tasks"], ["T1", "T2"])
+        self.assertEqual(summary["S"], {"A": 9.25, "B": 9.5, "C": 9.75})
+        self.assertEqual(summary["verdicts"]["G"]["verdict"], "failed")
+
+    def test_ceiling_edge_is_inclusive_at_nine(self) -> None:
+        # 3.0 + 2.0 + 1.0 + 12/16*4 is 9.0; a float sum just under it still counts.
+        at = ablate.summarize(self._grid({"T1": {"A": 9.0, "B": 9.0, "C": 8.999999999999998},
+                                          "T2": {"A": 5.0, "B": 5.0, "C": 5.0}}))
+        self.assertTrue(at["ceiling"]["T1"])
+        below = ablate.summarize(self._grid({"T1": {"A": 9.0, "B": 9.0, "C": 8.99},
+                                             "T2": {"A": 5.0, "B": 5.0, "C": 5.0}}))
+        self.assertFalse(below["ceiling"]["T1"])
+        self.assertEqual(below["s_tasks"], ["T1", "T2"])
+
+    def test_two_arms_at_ceiling_and_one_below_is_not_at_ceiling(self) -> None:
+        summary = ablate.summarize(self._grid({
+            "T1": {"A": 9.5, "B": 9.25, "C": 6.0},
+            "T2": {"A": 8.0, "B": 7.0, "C": 6.0},
+        }))
+        self.assertFalse(summary["ceiling"]["T1"])
+        self.assertEqual(summary["s_tasks"], ["T1", "T2"])
+        self.assertAlmostEqual(summary["S"]["C"], 6.0)
+        self.assertAlmostEqual(summary["S"]["A"], 8.75)
 
     def test_more_than_one_replacement_is_not_used(self) -> None:
         runs = [self._run("T1", "A", r, s) for r, s in ((1, 1.0), (2, 2.0), (3, 3.0), (4, 9.0))]

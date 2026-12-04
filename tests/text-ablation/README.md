@@ -32,6 +32,11 @@ Keep at most three `run` or `canary` sessions alive at once. An invalid run is r
 
 Baseline probes on an unmodified tree: `python3 $H probe --task T1 --ref <ref> --out <file>`.
 
+## Addendum 1 in the harness
+
+- `score` marks a task at ceiling when every arm's median on it is 9.0 or more, and computes S(arm) over the other tasks. If every task is at ceiling, S uses all of them. The scorecard's Ceiling table and the line under it name the excluded tasks.
+- `audit` lists every path under `/tmp` (or `/private/tmp`) outside the run's sandbox that the run created or wrote. Writes come from Write and Edit calls, redirect targets, `mkdir` (with `-p` parents), `touch`, `tee`, `cp`/`mv`/`ln` destinations, and `git worktree add` or `git clone` directories. A read of, or `cd` into, such a path the run had not created first makes the run invalid (`shared-tmp read: <path>`). The bare `/tmp` directory, `rm` targets and Claude Code's own task-output directory for the run's work tree do not count. Quoted text, heredoc bodies and `NAME=value` words are data, not file access.
+
 ## Choices the pre-registration leaves open
 
 - Arm session flags: `--setting-sources user,project,local --strict-mcp-config --no-session-persistence --dangerously-skip-permissions`. The canary shows this set loads the project `CLAUDE.md` and the user-level rules.

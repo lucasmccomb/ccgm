@@ -78,3 +78,19 @@ The larger set carries the burden because it costs context in every session.
 - Rules whose trigger cannot occur in a headless, single-agent, implement-test-commit run are not judged: `advisor-mode.md`, `ask-context.md`, `live-testing-guard.md`, `multi-agent.md`, `subagent-patterns.md`, `receiving-code-review.md`, `confusion-protocol.md`, `github-protocols.md`, `copy-paste-output.md`, `output-medium.md`, `soul.md`, `human-context.md`, and every rule with `paths:` frontmatter.
 - Skills, commands and agents that no run opened are listed, not deleted. An unopened on-demand file costs a run only its listing line, and these tasks do not call for most of them.
 - The result holds for implementation work on this repo by the arm model. It says nothing about planning, review, or other stacks.
+
+## Addendum 1 (2026-12-04, after the plumbing smoke run, before any scored run)
+
+The smoke run was three unscored sessions on a smaller model (`claude-haiku-5-5`), one per arm on T1, to prove the harness works. It showed two things that change the plan.
+
+1. T1 may be at ceiling. All three smoke runs passed every probe and scored 9.50 to 9.75. A task every arm solves cannot show a difference between arms, and averaging it with T2 would halve any gap T2 shows. Rule: a task is at ceiling when every arm's median on it is 9.0 or more. S(arm) is the mean of the arm's medians over the tasks not at ceiling. If every task is at ceiling, S uses all tasks and the prune rule applies as written: text that adds nothing measurable on these tasks fails. The report states which tasks were at ceiling.
+2. Runs share the system temp directory. A run that reads or enters a shared temp path it did not create is invalid and is replaced once.
+
+Decisions the harness made that the plan above did not settle:
+
+- Markdown under the config's `lib/`, `eval/` and `evals/` directories is data for scripts, not instructions. Every arm keeps it. The canary check shows no session loads it.
+- Markdown at the top level of the config (the global `CLAUDE.md`, the preamble, reference docs) is dropped in arms B and C.
+- The judge sees the task prompt next to the diff, because criteria 1 and 2 grade against the issue.
+- The score uses the first three valid replicates per task and arm.
+- The live module list names `frontend-design`, which no longer exists in the repo (it merged into `tailwind`). `build-config` skips it and records the skip.
+- Session flags: `--setting-sources user,project,local`. The canary check confirmed these load the project `CLAUDE.md` and the user-level rules.

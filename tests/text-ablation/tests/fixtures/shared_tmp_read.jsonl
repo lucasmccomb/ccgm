@@ -1,0 +1,7 @@
+{"type":"system","subtype":"init","cwd":"/sandbox/run/work","session_id":"s3"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"r1","name":"Bash","input":{"command":"cat /tmp/other-run.log"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"r2","name":"Bash","input":{"command":"cd /private/tmp/someone-else && git status"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"r3","name":"Bash","input":{"command":"cat /tmp/late.txt; echo x > /tmp/late.txt"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"r4","name":"Read","input":{"file_path":"/tmp/zz-base/CLAUDE.md"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"r5","name":"Edit","input":{"file_path":"/tmp/shared.py","old_string":"a","new_string":"b"}}]}}
+{"type":"result","subtype":"success","is_error":false,"num_turns":5,"usage":{"input_tokens":1,"output_tokens":1}}

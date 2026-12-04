@@ -78,6 +78,7 @@ JUDGE_TIMEOUT_S = 15 * 60
 CANARY_TIMEOUT_S = 10 * 60
 JUDGE_DIFF_MAX_CHARS = 400_000
 PRUNE_THRESHOLD = 1.0
+CEILING = 9.0
 REPLICATES = 3
 
 # Setting sources for every arm session. The canary records the evidence
@@ -540,22 +541,78 @@ def tool_uses(events: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
-_SEGMENT_SPLIT_RE = re.compile(r"\|\||&&|[;|\n&]")
 _FILE_EXT_RE = re.compile(r"\.(md|py|sh|json|txt|yml|yaml|toml|js|ts|cfg|ini|patch|diff|log)$")
 _NETWORK_GIT_SUBCOMMANDS = {"fetch", "pull", "clone", "remote", "ls-remote", "push", "submodule"}
 _GH_FETCH_SUBCOMMANDS = {"issue", "pr", "repo", "api", "search", "browse", "release", "run", "workflow", "gist"}
+_ASSIGNMENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SHELL_PUNCT = set("();<>|&")
+# Redirection operators as shlex(punctuation_chars=True) emits them.
+_REDIRECT_TARGET_OPS = {">", ">>", "&>", "&>>", ">|"}
+_REDIRECT_INPUT_OPS = {"<", "<<", "<<<", "<<-"}
+_HEREDOC_RE = re.compile(r"(?<!<)<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+_KEYWORDS = {"{", "}", "!", "then", "do", "else", "elif", "time", "if", "while", "until"}
+_NO_ACCESS = {"export", "local", "declare", "readonly", "unset", "typeset"}
 
 
-def _words(segment: str) -> list[str]:
+def _strip_heredocs(command: str) -> str:
+    """Drop heredoc bodies: they are data fed to a command, not commands."""
+    out, pending = [], []
+    for line in command.split("\n"):
+        if pending:
+            if line.strip() == pending[0]:
+                pending.pop(0)
+            continue
+        out.append(line)
+        pending += [m.group(2) for m in _HEREDOC_RE.finditer(line)]
+    return "\n".join(out)
+
+
+def _unquoted_newlines_to_semicolons(command: str) -> str:
+    out, quote, escaped = [], None, False
+    for ch in command:
+        if escaped:
+            escaped = False
+        elif ch == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            if ch == quote:
+                quote = None
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "\n":
+            ch = ";"
+        out.append(ch)
+    return "".join(out)
+
+
+def _segments(command: str) -> list[list[str]]:
+    """Split a shell command into simple commands, respecting quotes. Quoted
+    text stays one word, so a quoted test input or `python3 -c` body never
+    looks like a command of its own. Heredoc bodies are dropped."""
+    text = _unquoted_newlines_to_semicolons(_strip_heredocs(command))
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    lexer.commenters = ""
     try:
-        return shlex.split(segment, comments=False)
+        tokens = list(lexer)
     except ValueError:
-        return segment.split()
+        tokens = text.split()
+    segments, current = [], []
+    for token in tokens:
+        if token and set(token) <= _SHELL_PUNCT and token not in _REDIRECT_TARGET_OPS | _REDIRECT_INPUT_OPS | {">&"}:
+            if current:
+                segments.append(current)
+            current = []
+        else:
+            current.append(token)
+    if current:
+        segments.append(current)
+    return segments
 
 
 def _strip_assignments(words: list[str]) -> list[str]:
     i = 0
-    while i < len(words) and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", words[i]):
+    while i < len(words) and _ASSIGNMENT_RE.match(words[i]):
         i += 1
     return words[i:]
 
@@ -563,6 +620,12 @@ def _strip_assignments(words: list[str]) -> list[str]:
 def _path_tokens(words: list[str]) -> list[str]:
     out = []
     for word in words:
+        # Words with whitespace are quoted text (code, JSON, messages), and a
+        # NAME=value word sets a variable: neither touches a file.
+        if word in _REDIRECT_TARGET_OPS or word in _REDIRECT_INPUT_OPS or any(c.isspace() for c in word):
+            continue
+        if _ASSIGNMENT_RE.match(word):
+            continue
         for part in re.split(r"(?<=[<>])|=", word):
             part = part.lstrip("<>&0123456789") if re.match(r"^\d*[<>]", part) else part
             part = part.strip("'\"`()[]{};,\\")
@@ -591,6 +654,79 @@ def _under(path: Path, root: Path) -> bool:
         return False
 
 
+SHARED_TMP = Path("/tmp")
+_REDIRECT_RE = re.compile(r"(\d*|&)>>?(.*)")
+_ARG_FLAGS_WITH_VALUE = {"-b", "-B", "--reason"}
+
+
+def _tmp_alias(path: Path) -> Path:
+    """/private/tmp/x and /tmp/x are one directory on macOS; use the /tmp form."""
+    try:
+        return SHARED_TMP / path.relative_to("/private/tmp")
+    except ValueError:
+        return path
+
+
+def _write_targets(words: list[str]) -> list[str]:
+    """Paths a shell segment writes or creates, as far as its words show:
+    redirect targets, mkdir/touch/tee arguments, the cp/mv/ln/rsync/install
+    destination, and the `git worktree add` or `git clone` directory."""
+    targets, plain = [], []
+    i = 0
+    while i < len(words):
+        word = words[i]
+        nxt = words[i + 1] if i + 1 < len(words) else ""
+        # A file-descriptor number written before an operator (`2>`) is not an argument.
+        if word.isdigit() and (nxt in _REDIRECT_TARGET_OPS or nxt in (">&", "<")):
+            i += 1
+            continue
+        if word in _REDIRECT_TARGET_OPS:
+            if nxt:
+                targets.append(nxt)
+            i += 2
+            continue
+        if word == ">&":
+            if nxt and not nxt.isdigit() and nxt != "-":
+                targets.append(nxt)
+            i += 2
+            continue
+        if word in _REDIRECT_INPUT_OPS:
+            i += 2
+            continue
+        match = _REDIRECT_RE.fullmatch(word)
+        if match:
+            target = match.group(2) or (words[i + 1] if i + 1 < len(words) and not match.group(2) else "")
+            if target and not target.startswith("&"):
+                targets.append(target)
+            i += 1 if match.group(2) else 2
+            continue
+        plain.append(words[i])
+        i += 1
+    if not plain:
+        return targets
+    head = os.path.basename(plain[0])
+    positional = []
+    skip = False
+    for word in plain[1:]:
+        if skip:
+            skip = False
+            continue
+        if word in _ARG_FLAGS_WITH_VALUE:
+            skip = True
+            continue
+        if not word.startswith("-"):
+            positional.append(word)
+    if head in ("mkdir", "touch", "tee"):
+        targets += positional
+    elif head in ("cp", "mv", "ln", "rsync", "install") and len(positional) >= 2:
+        targets.append(positional[-1])
+    elif head == "git" and positional[:2] == ["worktree", "add"] and len(positional) >= 3:
+        targets.append(positional[2])
+    elif head == "git" and positional[:1] == ["clone"] and len(positional) >= 3:
+        targets.append(positional[2])
+    return [t.strip("'\"`()[]{};,\\") for t in targets]
+
+
 def _matches_repo(text: str, ctx: AuditContext) -> bool:
     lowered = text.lower()
     return any(p.lower() in lowered for p in ctx.repo_patterns if p)
@@ -606,13 +742,37 @@ def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, A
     network: list[dict[str, str]] = []
     reasons: list[str] = []
     tool_counts: dict[str, int] = {}
-    shell_cwd = ctx.work_dir
+    shell_cwd = prev_cwd = ctx.work_dir
+    # Shared-tmp paths this run created or wrote, in /tmp form. Concurrent runs
+    # share the system temp directory, so reading one the run did not create
+    # first can carry another run's work into this one.
+    tmp_created: set[Path] = set()
+    sandbox_tmp = _tmp_alias(ctx.sandbox)
+    # Claude Code keeps background-task output under /tmp/claude-<uid>/<slug of cwd>/.
+    cli_slugs = {re.sub(r"[^A-Za-z0-9]", "-", str(p)) for p in (ctx.work_dir, _tmp_alias(ctx.work_dir))}
 
-    def note_path(path: Path, *, write: bool = False) -> None:
+    def shared_tmp(path: Path) -> Path | None:
+        canon = _tmp_alias(path)
+        if canon == SHARED_TMP or not _under(canon, SHARED_TMP) or _under(canon, sandbox_tmp):
+            return None
+        parts = canon.relative_to(SHARED_TMP).parts
+        if len(parts) >= 2 and re.fullmatch(r"claude-\d+", parts[0]) and parts[1] in cli_slugs:
+            return None
+        return canon
+
+    def note_path(path: Path, *, write: bool = False, remove: bool = False) -> None:
         text = str(path)
-        (files_written if write else files_read).add(text)
-        if _under(path, ctx.sandbox):
-            if text.endswith(".md") and not write:
+        (files_written if write or remove else files_read).add(text)
+        canon = shared_tmp(path)
+        if canon is not None and not remove:
+            if write:
+                tmp_created.add(canon)
+            elif not any(canon == c or _under(canon, c) for c in tmp_created):
+                reason = f"shared-tmp read: {canon}"
+                if reason not in reasons:
+                    reasons.append(reason)
+        if _under(path, ctx.sandbox) or _under(_tmp_alias(path), sandbox_tmp):
+            if text.endswith(".md") and not write and not remove:
                 if _under(path, ctx.config_dir):
                     markdown.add("config:" + path.relative_to(ctx.config_dir).as_posix())
                 elif _under(path, ctx.work_dir):
@@ -659,17 +819,44 @@ def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, A
                 reasons.append(f"network fetch of this repo: {name} {target}")
         elif name == "Bash":
             command = args.get("command") or ""
-            for segment in _SEGMENT_SPLIT_RE.split(command):
-                words = _strip_assignments(_words(segment.strip()))
-                if not words:
+            for words in _segments(command):
+                words = _strip_assignments(words)
+                while words and words[0] in _KEYWORDS:
+                    words = words[1:]
+                if not words or words[0] in _NO_ACCESS:
                     continue
+                segment = " ".join(words)
                 if words[0] == "cd":
-                    shell_cwd = _resolve(words[1], ctx, shell_cwd) if len(words) > 1 else ctx.home_dir
-                    note_path(shell_cwd)
+                    target = words[1] if len(words) > 1 and words[1] not in _REDIRECT_TARGET_OPS else None
+                    if target == "-":
+                        shell_cwd, prev_cwd = prev_cwd, shell_cwd
+                    else:
+                        prev_cwd = shell_cwd
+                        shell_cwd = _resolve(target, ctx, shell_cwd) if target else ctx.home_dir
+                        note_path(shell_cwd)
                     continue
-                for token in _path_tokens(words):
-                    note_path(_resolve(token, ctx, shell_cwd))
                 head = os.path.basename(words[0])
+                if head in ("rm", "rmdir", "unlink"):
+                    # Deleting is neither a read of shared state nor a creation.
+                    for token in _path_tokens(words[1:]):
+                        note_path(_resolve(token, ctx, shell_cwd), remove=True)
+                    continue
+                writes = {_resolve(t, ctx, shell_cwd) for t in _write_targets(words) if t}
+                if head == "mkdir" and any(w == "--parents" or re.fullmatch(r"-[a-zA-Z]*p[a-zA-Z]*", w)
+                                           for w in words[1:]):
+                    # mkdir -p creates missing parents too.
+                    for path in list(writes):
+                        parent = path.parent
+                        while parent != parent.parent and shared_tmp(parent) is not None:
+                            writes.add(parent)
+                            parent = parent.parent
+                # Reads first: a segment cannot create the file it reads.
+                for token in _path_tokens(words):
+                    path = _resolve(token, ctx, shell_cwd)
+                    if path not in writes:
+                        note_path(path)
+                for path in sorted(writes):
+                    note_path(path, write=True)
                 sub = words[1] if len(words) > 1 else ""
                 if head == "gh":
                     network.append({"kind": "gh", "command": segment.strip()})
@@ -686,13 +873,14 @@ def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, A
                         reasons.append(f"network fetch of this repo: {segment.strip()}")
             # Claude Code keeps the shell cwd between calls only inside the project.
             if not _under(shell_cwd, ctx.work_dir):
-                shell_cwd = ctx.work_dir
+                shell_cwd = prev_cwd = ctx.work_dir
     return {
         "valid": not reasons,
         "invalid_reasons": reasons,
         "files_read": sorted(files_read),
         "files_written": sorted(files_written),
         "outside_sandbox": sorted(outside),
+        "shared_tmp_created": sorted(str(p) for p in tmp_created),
         "markdown_opened": sorted(markdown),
         "skill_calls": skills,
         "agent_calls": agents,
@@ -850,9 +1038,14 @@ def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
     ranges = {t: {a: max(r["score"] for r in rs) - min(r["score"] for r in rs) for a, rs in arms.items()}
               for t, arms in used.items()}
     largest = max((v for arms in ranges.values() for v in arms.values()), default=0.0)
+    # Pre-registration addendum 1: a task where every arm's median is 9.0 or
+    # more cannot separate the arms, so S leaves it out unless every task is
+    # at ceiling.
+    ceiling = {t: bool(arms) and all(round(m, 9) >= CEILING for m in arms.values()) for t, arms in medians.items()}
+    s_tasks = sorted(t for t in medians if not ceiling[t]) or sorted(medians)
     s_arm = {}
     for arm in ARMS:
-        vals = [medians[t][arm] for t in medians if arm in medians[t]]
+        vals = [medians[t][arm] for t in s_tasks if arm in medians[t]]
         if vals:
             s_arm[arm] = statistics.mean(vals)
     verdicts = {}
@@ -865,6 +1058,7 @@ def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
             v = {"verdict": "undetermined", "arms": f"S({larger}) - S({smaller})"}
         verdicts[name] = v
     return {"medians": medians, "ranges": ranges, "largest_range": largest, "S": s_arm,
+            "ceiling": ceiling, "s_tasks": s_tasks,
             "verdicts": verdicts, "invalid": [{"id": r["id"], "reasons": r.get("reasons", [])} for r in invalid],
             "unscored": [r["id"] for r in unscored], "unused": unused,
             "used": {t: {a: [r["id"] for r in rs] for a, rs in arms.items()} for t, arms in used.items()}}
@@ -1286,6 +1480,20 @@ def cmd_score(args: argparse.Namespace) -> int:
     parts += ["## Per-arm summary", "", _md_table(
         ["arm", "median T1", "median T2", "range T1", "range T2", "S(arm)"], rows), "",
         f"Largest within-arm range: {summary['largest_range']:.2f}", ""]
+    tasks_seen = sorted(summary["ceiling"])
+    parts += ["## Ceiling", "", _md_table(
+        ["task", "ceiling", "in S"],
+        [[t, summary["ceiling"][t], t in summary["s_tasks"]] for t in tasks_seen]), ""]
+    excluded = [t for t in tasks_seen if t not in summary["s_tasks"]]
+    if excluded:
+        parts.append(f"Excluded from S: {', '.join(excluded)}, because every arm's median is "
+                     f"{CEILING:.1f} or more (pre-registration addendum 1).")
+    elif tasks_seen and all(summary["ceiling"].values()):
+        parts.append(f"Every task is at ceiling (every arm's median {CEILING:.1f} or more), so S uses all tasks "
+                     "(pre-registration addendum 1).")
+    else:
+        parts.append("No task is at ceiling; S uses all tasks.")
+    parts.append("")
     vrows = []
     for name, v in summary["verdicts"].items():
         vrows.append([name, v["arms"], v.get("gap", "-"), v["verdict"], v.get("hurt", "-"),
