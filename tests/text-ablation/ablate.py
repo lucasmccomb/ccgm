@@ -21,6 +21,11 @@ Subcommands (each prints what it did and exits non-zero on failure):
   judge          two blinded rubric calls per diff
   score          composite scores, medians, S(arm), prune verdicts, scorecard
 
+Experiment mode (`--experiment <path>/experiment.json`) runs tasks in a repo
+outside CCGM. Arms differ only in the CCGM markdown installed in the config
+directory. build-config, check-arms, canary, run, probe and score take
+`--experiment`; `prepare` builds the task's work tree once. See README.md.
+
 Every `claude -p` child gets an allowlisted environment, a fake HOME, its own
 CLAUDE_CONFIG_DIR, and subscription auth through CLAUDE_CODE_OAUTH_TOKEN only.
 The token is read from the file named by `optimistic_integration.
@@ -419,6 +424,33 @@ def install_env(home: Path) -> dict[str, str]:
     return env
 
 
+def install_from_ref(ref: str, home: Path, live_modules: list[str], log_path: Path
+                     ) -> tuple[str, list[str], list[str], Path]:
+    """Install the live modules present in `ref` into the fake `home` (copy
+    mode). Returns (sha, modules skipped because the ref lacks them, modules
+    installed, the removed scratch source directory)."""
+    src = Path(tempfile.mkdtemp(prefix="ablation-src-"))
+    try:
+        sha = archive_ref(ref, src)
+        present = [m for m in live_modules if (src / "modules" / m / "module.json").is_file()]
+        skipped = [m for m in live_modules if m not in present]
+        preset = "text-ablation"
+        write_json(src / "presets" / f"{preset}.json", present)
+        proc = subprocess.run(["bash", str(src / "start.sh"), "--preset", preset, "--scope", "global"],
+                              cwd=str(src), env=install_env(home), stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=900)
+        log_path.write_text(proc.stdout + proc.stderr, encoding="utf-8")
+        if proc.returncode != 0:
+            raise HarnessError(f"start.sh exited {proc.returncode}; see {log_path}")
+        ccgm_manifest = read_json(home / ".claude" / ".ccgm-manifest.json")
+        installed = sorted(ccgm_manifest.get("modules") or [])
+        if not set(present) <= set(installed):
+            raise HarnessError(f"start.sh did not install: {sorted(set(present) - set(installed))}")
+    finally:
+        shutil.rmtree(src, ignore_errors=True)
+    return sha, skipped, installed, src
+
+
 def build_config(ref: str, arm: str, out: Path, *, live_modules: list[str] | None = None,
                  live_rules: list[str] | None = None) -> dict[str, Any]:
     """Install the arm-A module list from `ref` into `out/home` (a fake HOME,
@@ -432,25 +464,7 @@ def build_config(ref: str, arm: str, out: Path, *, live_modules: list[str] | Non
     live_rules = live_rules if live_rules is not None else read_list(ARMS_DIR / "live-rules.txt")
     home = out / "home"
     home.mkdir(parents=True)
-    src = Path(tempfile.mkdtemp(prefix="ablation-src-"))
-    try:
-        sha = archive_ref(ref, src)
-        present = [m for m in live_modules if (src / "modules" / m / "module.json").is_file()]
-        skipped = [m for m in live_modules if m not in present]
-        preset = "text-ablation"
-        write_json(src / "presets" / f"{preset}.json", present)
-        proc = subprocess.run(["bash", str(src / "start.sh"), "--preset", preset, "--scope", "global"],
-                              cwd=str(src), env=install_env(home), stdin=subprocess.DEVNULL,
-                              capture_output=True, text=True, timeout=900)
-        (out / "install.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
-        if proc.returncode != 0:
-            raise HarnessError(f"start.sh exited {proc.returncode}; see {out / 'install.log'}")
-        ccgm_manifest = read_json(home / ".claude" / ".ccgm-manifest.json")
-        installed = sorted(ccgm_manifest.get("modules") or [])
-        if not set(present) <= set(installed):
-            raise HarnessError(f"start.sh did not install: {sorted(set(present) - set(installed))}")
-    finally:
-        shutil.rmtree(src, ignore_errors=True)
+    sha, skipped, installed, src = install_from_ref(ref, home, live_modules, out / "install.log")
     # The agent commits; give it an identity that is the same in every arm.
     (home / ".gitconfig").write_text(AGENT_GITCONFIG, encoding="utf-8")
     removed = filter_markdown(home / ".claude", arm, live_rules)
@@ -468,6 +482,21 @@ def build_config(ref: str, arm: str, out: Path, *, live_modules: list[str] | Non
 # ---------------------------------------------------------------------------
 
 
+def _commit_base(out: Path, origin: Path, *, force: bool) -> str:
+    """One commit on main from the files in `out`, a local bare origin with
+    main and origin/HEAD. `force` adds ignored files too. Returns the sha."""
+    git(["init", "-q", "-b", "main"], out)
+    git(["add", "-A", *(["-f"] if force else []), "."], out)
+    git(["commit", "-q", "--no-verify", "-m", "base"], out)
+    git(["init", "-q", "--bare", "-b", "main", str(origin)], out)
+    git(["remote", "add", "origin", str(origin)], out)
+    git(["push", "-q", "origin", "main"], out)
+    git(["fetch", "-q", "origin"], out)
+    git(["remote", "set-head", "origin", "main"], out)
+    git(["branch", "-q", "--set-upstream-to", "origin/main", "main"], out)
+    return git(["rev-parse", "HEAD"], out).stdout.strip()
+
+
 def build_workdir(ref: str, out: Path, origin: Path | None = None) -> dict[str, Any]:
     """Archive `ref` into `out`, one commit on main, a local bare origin with
     main and origin/HEAD, no GitHub remote."""
@@ -480,18 +509,281 @@ def build_workdir(ref: str, out: Path, origin: Path | None = None) -> dict[str, 
     leaked = [p for p in HARNESS_PATHS if (out / p).exists()]
     if leaked:
         raise HarnessError(f"ref {ref} contains harness paths the arms must not see: {', '.join(leaked)}")
-    git(["init", "-q", "-b", "main"], out)
-    git(["add", "-A", "-f", "."], out)
-    git(["commit", "-q", "--no-verify", "-m", "base"], out)
-    git(["init", "-q", "--bare", "-b", "main", str(origin)], out)
-    git(["remote", "add", "origin", str(origin)], out)
-    git(["push", "-q", "origin", "main"], out)
-    git(["fetch", "-q", "origin"], out)
-    git(["remote", "set-head", "origin", "main"], out)
-    git(["branch", "-q", "--set-upstream-to", "origin/main", "main"], out)
-    base = git(["rev-parse", "HEAD"], out).stdout.strip()
+    base = _commit_base(out, origin, force=True)
     info = {"ref": ref, "sha": sha, "base_commit": base, "work_dir": str(out), "origin": str(origin)}
     return info
+
+
+# ---------------------------------------------------------------------------
+# Experiment mode: tasks in an outside repo, arms that differ in CCGM markdown
+# ---------------------------------------------------------------------------
+#
+# An experiment file lives outside this repository (the repos it names are
+# private). It names one `base_ref`, from which every arm takes all of its
+# non-markdown config, and per arm an `md_ref`, from which the arm takes its
+# instruction markdown (null: none). Tasks live beside the file.
+
+ARM_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
+SHA40_RE = re.compile(r"[0-9a-f]{40}")
+# Directories and files never in a patch even when git does not ignore them.
+PATCH_EXCLUDES = (":(exclude,glob)**/__pycache__/**", ":(exclude,glob)**/.pytest_cache/**")
+MIN_LEAK_LEN = 4
+
+
+def load_experiment(path: Path) -> dict[str, Any]:
+    path = Path(path).resolve()
+    try:
+        raw = read_json(path)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HarnessError(f"cannot read experiment file {path}: {exc.__class__.__name__}") from None
+    if not isinstance(raw.get("base_ref"), str) or not raw["base_ref"]:
+        raise HarnessError("experiment: base_ref must be a non-empty string")
+    arms = raw.get("arms")
+    if not isinstance(arms, list) or not arms:
+        raise HarnessError("experiment: arms must be a non-empty list")
+    names, md_refs = [], {}
+    for arm in arms:
+        name = arm.get("name") if isinstance(arm, dict) else None
+        if not isinstance(name, str) or not ARM_NAME_RE.fullmatch(name):
+            raise HarnessError(f"experiment: bad arm name {name!r}")
+        if name in md_refs:
+            raise HarnessError(f"experiment: duplicate arm name {name!r}")
+        md_ref = arm.get("md_ref")
+        if md_ref is not None and (not isinstance(md_ref, str) or not md_ref):
+            raise HarnessError(f"experiment: arm {name} md_ref must be a ref or null")
+        names.append(name)
+        md_refs[name] = md_ref
+    comparisons = []
+    for pair in raw.get("comparisons") or []:
+        if not (isinstance(pair, list) and len(pair) == 2 and all(a in md_refs for a in pair)):
+            raise HarnessError(f"experiment: comparison {pair!r} must name two declared arms")
+        comparisons.append((pair[0], pair[1]))
+    tasks = raw.get("tasks")
+    if not isinstance(tasks, list) or not tasks or not all(isinstance(t, str) and t for t in tasks):
+        raise HarnessError("experiment: tasks must be a non-empty list of names")
+    return {"file": path, "dir": path.parent, "base_ref": raw["base_ref"], "arm_names": names,
+            "md_refs": md_refs, "comparisons": comparisons, "tasks": tasks}
+
+
+def load_task(exp: dict[str, Any], name: str) -> dict[str, Any]:
+    if name not in exp["tasks"]:
+        raise HarnessError(f"task {name!r} is not in the experiment's task list")
+    task_dir = exp["dir"] / "tasks" / name
+    try:
+        raw = read_json(task_dir / "task.json")
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HarnessError(f"cannot read {task_dir / 'task.json'}: {exc.__class__.__name__}") from None
+    if not isinstance(raw.get("repo"), str) or not raw["repo"]:
+        raise HarnessError(f"task {name}: repo must be a path")
+    if not isinstance(raw.get("base_sha"), str) or not SHA40_RE.fullmatch(raw["base_sha"]):
+        raise HarnessError(f"task {name}: base_sha must be 40 lowercase hex characters")
+    setup = raw.get("setup") or []
+    if not all(isinstance(c, list) and c and all(isinstance(w, str) for w in c) for c in setup):
+        raise HarnessError(f"task {name}: setup must be a list of argv lists")
+    return {"name": name, "dir": task_dir, "repo": raw["repo"], "base_sha": raw["base_sha"],
+            "leak_patterns": list(raw.get("leak_patterns") or []), "setup": setup,
+            "setup_timeout_s": int(raw.get("setup_timeout_s") or 1800),
+            "prompt_file": task_dir / "prompt.md"}
+
+
+def task_leak_strings(task: dict[str, Any]) -> list[str]:
+    """What a session must never name: the task's leak patterns, the repo's
+    local path (as given and resolved) and that path's parent directory."""
+    repo = Path(task["repo"])
+    real = Path(os.path.realpath(repo))
+    found = list(task["leak_patterns"]) + [str(repo), str(real), str(repo.parent), str(real.parent)]
+    out: list[str] = []
+    for item in found:
+        if len(item) >= MIN_LEAK_LEN and item not in out:
+            out.append(item)
+    return out
+
+
+def strip_instruction_markdown(config_dir: Path) -> list[str]:
+    """Delete every instruction markdown file (rules, commands, agents, skills
+    and top-level config markdown). Data markdown and non-markdown stay."""
+    removed = []
+    for path in _markdown_files(config_dir):
+        rel = path.relative_to(config_dir).as_posix()
+        if classify_markdown(rel) != "data":
+            path.unlink()
+            removed.append(rel)
+    return sorted(removed)
+
+
+def swap_markdown(config_dir: Path, md_config_dir: Path, live_rules: list[str]) -> dict[str, Any]:
+    """Copy the instruction markdown of `md_config_dir` into `config_dir` at
+    the same relative paths. A rule not on the live list is dropped; a live
+    rule `md_config_dir` does not ship is recorded, not an error."""
+    rels = {p.relative_to(md_config_dir).as_posix(): p for p in _markdown_files(md_config_dir)}
+    shipped = {r[len("rules/"):] for r in rels if classify_markdown(r) == "rules"}
+    copied = []
+    for rel, path in sorted(rels.items()):
+        kind = classify_markdown(rel)
+        if kind == "data" or (kind == "rules" and rel[len("rules/"):] not in live_rules):
+            continue
+        dest = config_dir / rel
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, dest)
+        copied.append(rel)
+    return {"copied": copied, "live_rules_absent_in_md_ref": sorted(set(live_rules) - shipped)}
+
+
+def instruction_markdown_summary(config_dir: Path) -> dict[str, Any]:
+    files = {}
+    for path in _markdown_files(config_dir):
+        rel = path.relative_to(config_dir).as_posix()
+        if classify_markdown(rel) == "data":
+            continue
+        data = path.read_bytes()
+        files[rel] = {"sha256": sha256_bytes(data), "bytes": len(data)}
+    return {"files": files, "total_bytes": sum(f["bytes"] for f in files.values())}
+
+
+def build_experiment_config(exp: dict[str, Any], arm: str, out: Path, *, live_modules: list[str] | None = None,
+                            live_rules: list[str] | None = None) -> dict[str, Any]:
+    """Install the live modules from `base_ref` into `out/home`, drop all
+    instruction markdown, then lay the arm's `md_ref` markdown over it. Writes
+    out/manifest.json and out/build.json."""
+    if arm not in exp["md_refs"]:
+        raise HarnessError(f"unknown arm {arm!r}")
+    if out.exists() and any(out.iterdir()):
+        raise HarnessError(f"{out} is not empty")
+    live_modules = live_modules if live_modules is not None else read_list(ARMS_DIR / "live-modules.txt")
+    live_rules = live_rules if live_rules is not None else read_list(ARMS_DIR / "live-rules.txt")
+    md_ref = exp["md_refs"][arm]
+    home = out / "home"
+    home.mkdir(parents=True)
+    base_sha, base_skipped, installed, src = install_from_ref(exp["base_ref"], home, live_modules,
+                                                              out / "install.log")
+    (home / ".gitconfig").write_text(AGENT_GITCONFIG, encoding="utf-8")
+    cfg = home / ".claude"
+    removed = strip_instruction_markdown(cfg)
+    md_sha = None
+    md_skipped: list[str] = []
+    swap: dict[str, Any] = {"copied": [], "live_rules_absent_in_md_ref": []}
+    if md_ref:
+        scratch = Path(tempfile.mkdtemp(prefix="ablation-md-"))
+        try:
+            md_home = scratch / "home"
+            md_home.mkdir()
+            md_sha, md_skipped, _, _ = install_from_ref(md_ref, md_home, live_modules, out / "install-md.log")
+            swap = swap_markdown(cfg, md_home / ".claude", live_rules)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+    manifest = build_manifest(home, normalize={str(home): "<HOME>", str(src): "<SRC>"})
+    write_json(out / "manifest.json", manifest)
+    summary = instruction_markdown_summary(cfg)
+    build = {"arm": arm, "base_ref": exp["base_ref"], "base_ref_sha": base_sha, "md_ref": md_ref,
+             "md_ref_sha": md_sha, "home": str(home), "modules_installed": installed,
+             "modules_skipped_absent_in_base_ref": base_skipped, "modules_skipped_absent_in_md_ref": md_skipped,
+             "removed_markdown": removed, "instruction_markdown": summary["files"],
+             "total_instruction_markdown_bytes": summary["total_bytes"],
+             "live_rules_absent_in_md_ref": swap["live_rules_absent_in_md_ref"],
+             "markdown_kept": sorted(r for r, f in manifest["files"].items() if f["markdown"])}
+    write_json(out / "build.json", build)
+    return build
+
+
+def experiment_check_report(manifests: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Non-markdown files must be identical across every arm, whatever the
+    arms are called."""
+    problems = compare_non_markdown(manifests)
+    first = manifests[sorted(manifests)[0]]
+    return {"pass": not problems, "problems": problems,
+            "non_markdown_files_compared": sum(1 for f in first["files"].values() if not f["markdown"]),
+            "instruction_markdown_files": {
+                a: sum(1 for r, f in m["files"].items() if f["markdown"] and r.startswith(".claude/")
+                       and classify_markdown(r[len(".claude/"):]) != "data") for a, m in manifests.items()}}
+
+
+def copy_clone_tree(src: Path, dest: Path) -> None:
+    """Copy a tree, symlinks kept as symlinks: `cp -c -R` (APFS copy-on-write)
+    on macOS, a plain copy where that is unavailable."""
+    if dest.exists() and not any(dest.iterdir()):
+        dest.rmdir()
+    if dest.exists():
+        raise HarnessError(f"{dest} is not empty")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    if sys.platform == "darwin":
+        proc = subprocess.run(["cp", "-c", "-R", str(src), str(dest)], capture_output=True)
+        if proc.returncode == 0:
+            return
+        shutil.rmtree(dest, ignore_errors=True)
+    shutil.copytree(src, dest, symlinks=True)
+
+
+def prepare_task(task: dict[str, Any], out: Path) -> dict[str, Any]:
+    """`git archive base_sha` from the task's repo into `out`, then run the
+    task's setup commands there with the operator's normal environment."""
+    if out.exists() and any(out.iterdir()):
+        raise HarnessError(f"{out} is not empty")
+    repo = Path(task["repo"])
+    sha = task["base_sha"]
+    if git(["cat-file", "-e", f"{sha}^{{commit}}"], repo, check=False, repo=True).returncode != 0:
+        raise HarnessError(f"base_sha {sha} is not a commit in the task's repo")
+    out.mkdir(parents=True, exist_ok=True)
+    archive = subprocess.Popen(["git", "archive", "--format=tar", sha], cwd=str(repo), stdout=subprocess.PIPE)
+    untar = subprocess.run(["tar", "-x", "-C", str(out)], stdin=archive.stdout, capture_output=True)
+    archive.stdout.close()
+    if archive.wait() != 0 or untar.returncode != 0:
+        raise HarnessError(f"git archive {sha} failed: {untar.stderr.decode(errors='replace')}")
+    for cmd in task["setup"]:
+        log(f"prepare: {' '.join(cmd)}")
+        try:
+            proc = subprocess.run(cmd, cwd=str(out), timeout=task["setup_timeout_s"], capture_output=True, text=True)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise HarnessError(f"setup {cmd!r} failed: {exc.__class__.__name__}") from None
+        if proc.returncode != 0:
+            raise HarnessError(f"setup {cmd!r} exited {proc.returncode}: {proc.stderr[-2000:]}")
+    versions = {}
+    for tool in sorted({c[0] for c in task["setup"]} | {"git", "node"}):
+        try:
+            res = subprocess.run([tool, "--version"], capture_output=True, text=True, timeout=30)
+            line = (res.stdout or res.stderr).strip().splitlines()
+            versions[os.path.basename(tool)] = line[0] if res.returncode == 0 and line else "unavailable"
+        except (OSError, subprocess.TimeoutExpired):
+            versions[os.path.basename(tool)] = "unavailable"
+    return {"base_sha": sha, "setup": task["setup"], "tool_versions": versions,
+            "prepared_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+
+
+def build_workdir_from_prepared(prepared: Path, out: Path, origin: Path | None = None) -> dict[str, Any]:
+    """Clone the prepared directory into `out`: one commit on main, a local
+    bare origin. `git add -A .` honours .gitignore, so ignored dependency
+    directories stay in the tree but out of git."""
+    origin = origin or out.parent / f"{out.name}-origin.git"
+    if origin.exists():
+        raise HarnessError(f"{origin} already exists")
+    copy_clone_tree(prepared, out)
+    base = _commit_base(out, origin, force=False)
+    return {"prepared": str(prepared), "base_commit": base, "work_dir": str(out), "origin": str(origin)}
+
+
+def make_git_patch(work: Path, base_commit: str) -> str:
+    """What git would track: changes to tracked files since `base_commit`
+    plus new files git does not ignore. Built in a throwaway index so the work
+    tree's own index stays as the agent left it."""
+    with tempfile.TemporaryDirectory(prefix="ablation-index-") as tmp:
+        env = isolated_git_env({"GIT_INDEX_FILE": str(Path(tmp) / "index")})
+        git(["read-tree", base_commit], work, env=env)
+        git(["add", "-A", "--", ".", *PATCH_EXCLUDES], work, env=env)
+        proc = git(["diff", "--cached", "--binary", "--no-color", "--no-ext-diff", base_commit], work, env=env)
+    return proc.stdout
+
+
+def canary_expected(tokens: dict[str, str], config_dir: Path, *, has_md_ref: bool) -> set[str]:
+    """Tokens an experiment-mode session should see: the work tree's
+    CLAUDE.md always; for an arm with markdown, also the global CLAUDE.md and
+    every rule without `paths:` frontmatter."""
+    expected = set()
+    for token, where in tokens.items():
+        if where == "work:CLAUDE.md":
+            expected.add(token)
+        elif has_md_ref and (where == "config:CLAUDE.md" or (
+                where.startswith("config:rules/") and not _has_paths_frontmatter(config_dir / where[len("config:"):]))):
+            expected.add(token)
+    return expected
 
 
 # ---------------------------------------------------------------------------
@@ -508,6 +800,8 @@ class AuditContext:
     operator_home: Path
     operator_code_dir: Path
     repo_patterns: list[str]
+    # Outside-repo experiments: strings no tool call may name.
+    leak_strings: list[str] = dataclasses.field(default_factory=list)
 
 
 def read_transcript(path: Path) -> list[dict[str, Any]]:
@@ -809,6 +1103,12 @@ def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, A
         name = use.get("name") or ""
         args = use.get("input") or {}
         tool_counts[name] = tool_counts.get(name, 0) + 1
+        if ctx.leak_strings:
+            blob = json.dumps(args).lower()
+            for leak in ctx.leak_strings:
+                reason = f"names outside repo: {name} {leak}"
+                if leak.lower() in blob and reason not in reasons:
+                    reasons.append(reason)
         if name in ("Read", "NotebookRead"):
             if args.get("file_path") or args.get("notebook_path"):
                 note_path(_resolve(args.get("file_path") or args.get("notebook_path"), ctx))
@@ -981,6 +1281,9 @@ def blind_patch(text: str, meta: dict[str, Any]) -> str:
     sandboxes = [s for s in meta.get("sandbox_paths", []) + [meta.get("sandbox", "")] if s]
     for sandbox in sorted(set(sandboxes), key=len, reverse=True):
         out = out.replace(sandbox, "<sandbox>")
+    for text in sorted(meta.get("redact", []), key=len, reverse=True):
+        if text:
+            out = out.replace(text, "<redacted>")
     for commit in meta.get("commits", []):
         for line in (commit.get("message") or "").splitlines():
             line = line.strip()
@@ -1042,7 +1345,29 @@ def prune_verdict(larger: float, smaller: float) -> dict[str, Any]:
             "hurt": round(smaller - larger, 9) >= PRUNE_THRESHOLD}
 
 
-def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
+DEFAULT_COMPARISONS = (("G", "A", "B"), ("D", "B", "C"))
+
+
+def arm_usage(runs: list[dict[str, Any]], summary: dict[str, Any], arms: Iterable[str]) -> dict[str, Any]:
+    """Input tokens (fresh, cache read and cache write together), output
+    tokens and cost per arm, summed over the runs the summary used."""
+    by_id = {r["id"]: r for r in runs}
+    usage = {}
+    for arm in arms:
+        ids = [i for arms_ in summary["used"].values() for i in arms_.get(arm, [])]
+        rows = [by_id[i] for i in ids]
+        tok = lambda r, k: int((r.get("tokens") or {}).get(k) or 0)  # noqa: E731
+        usage[arm] = {
+            "runs": len(rows),
+            "input_tokens_all": sum(tok(r, "input_tokens") + tok(r, "cache_read_input_tokens")
+                                    + tok(r, "cache_creation_input_tokens") for r in rows),
+            "output_tokens": sum(tok(r, "output_tokens") for r in rows),
+            "cost_usd": sum(float(r.get("cost_usd") or 0) for r in rows)}
+    return usage
+
+
+def summarize(runs: list[dict[str, Any]], arms: Iterable[str] = ARMS,
+              comparisons: Iterable[tuple[str, str, str]] = DEFAULT_COMPARISONS) -> dict[str, Any]:
     """Medians per task and arm over the first three valid scored replicates,
     S(arm), within-arm ranges and the G and D verdicts."""
     invalid = [r for r in runs if not r.get("valid")]
@@ -1050,7 +1375,7 @@ def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
     used: dict[str, dict[str, list[dict[str, Any]]]] = {}
     unused: list[str] = []
     for task in sorted({r["task"] for r in runs}):
-        for arm in ARMS:
+        for arm in arms:
             pool = sorted((r for r in runs if r["task"] == task and r["arm"] == arm and r.get("valid")
                            and r.get("score") is not None), key=lambda r: r["rep"])
             if pool:
@@ -1066,12 +1391,12 @@ def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
     ceiling = {t: bool(arms) and all(round(m, 9) >= CEILING for m in arms.values()) for t, arms in medians.items()}
     s_tasks = sorted(t for t in medians if not ceiling[t]) or sorted(medians)
     s_arm = {}
-    for arm in ARMS:
+    for arm in arms:
         vals = [medians[t][arm] for t in s_tasks if arm in medians[t]]
         if vals:
             s_arm[arm] = statistics.mean(vals)
     verdicts = {}
-    for name, larger, smaller in (("G", "A", "B"), ("D", "B", "C")):
+    for name, larger, smaller in comparisons:
         if larger in s_arm and smaller in s_arm:
             v = prune_verdict(s_arm[larger], s_arm[smaller])
             v["gap_below_largest_range"] = abs(v["gap"]) < largest
@@ -1091,7 +1416,41 @@ def summarize(runs: list[dict[str, Any]]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _legacy_args(args: argparse.Namespace, *names: str) -> None:
+    """The three-arm commands need their original options; experiment mode does not."""
+    missing = [n for n in names if getattr(args, n.replace("-", "_"), None) is None]
+    if missing:
+        raise HarnessError(f"needs {', '.join('--' + n for n in missing)} (or --experiment)")
+    if getattr(args, "arm", None) is not None and args.arm not in ARMS:
+        raise HarnessError(f"arm {args.arm!r} is not one of {', '.join(ARMS)} (or use --experiment)")
+    if getattr(args, "task", None) is not None and args.task not in TASKS:
+        raise HarnessError(f"task {args.task!r} is not one of {', '.join(TASKS)} (or use --experiment)")
+
+
+def _experiment_task(args: argparse.Namespace) -> tuple[dict[str, Any], dict[str, Any]]:
+    exp = load_experiment(Path(args.experiment))
+    if not args.task:
+        raise HarnessError("experiment mode needs --task")
+    return exp, load_task(exp, args.task)
+
+
+def _experiment_arm(exp: dict[str, Any], arm: str) -> None:
+    if arm not in exp["md_refs"]:
+        raise HarnessError(f"arm {arm!r} is not in the experiment ({', '.join(exp['arm_names'])})")
+
+
 def cmd_build_config(args: argparse.Namespace) -> int:
+    if args.experiment:
+        exp = load_experiment(Path(args.experiment))
+        build = build_experiment_config(exp, args.arm, Path(args.out).resolve())
+        print(json.dumps({k: build[k] for k in ("arm", "base_ref_sha", "md_ref_sha",
+                                                "modules_skipped_absent_in_base_ref",
+                                                "modules_skipped_absent_in_md_ref",
+                                                "live_rules_absent_in_md_ref",
+                                                "total_instruction_markdown_bytes")}
+                         | {"instruction_markdown_files": len(build["instruction_markdown"])}, indent=2))
+        return 0
+    _legacy_args(args, "ref", "arm")
     build = build_config(args.ref, args.arm, Path(args.out).resolve())
     print(json.dumps({k: build[k] for k in ("arm", "sha", "modules_skipped_absent_in_ref")}
                      | {"removed_markdown": len(build["removed_markdown"]),
@@ -1100,6 +1459,21 @@ def cmd_build_config(args: argparse.Namespace) -> int:
 
 
 def cmd_check_arms(args: argparse.Namespace) -> int:
+    if args.experiment:
+        exp = load_experiment(Path(args.experiment))
+        if not args.configs:
+            raise HarnessError("experiment mode needs --configs (the directory holding cfg-<arm>/ builds)")
+        configs = Path(args.configs).resolve()
+        manifests = {a: read_json(configs / f"cfg-{a}" / "manifest.json") for a in exp["arm_names"]}
+        report = experiment_check_report(manifests)
+        builds = {a: read_json(configs / f"cfg-{a}" / "build.json") for a in exp["arm_names"]}
+        report["instruction_markdown_bytes"] = {a: b["total_instruction_markdown_bytes"] for a, b in builds.items()}
+        report["live_rules_absent_in_md_ref"] = {a: b["live_rules_absent_in_md_ref"] for a, b in builds.items()}
+        print(json.dumps(report, indent=2))
+        if args.out:
+            write_json(Path(args.out), report)
+        return 0 if report["pass"] else 1
+    _legacy_args(args, "a", "b", "c", "ref-ab", "ref-c")
     manifests = {arm: read_json(Path(d) / "manifest.json") for arm, d in (("A", args.a), ("B", args.b), ("C", args.c))}
     problems = compare_non_markdown(manifests)
     names = git(["diff", "--name-only", resolve_ref(args.ref_ab), resolve_ref(args.ref_c)], REPO_ROOT,
@@ -1113,6 +1487,15 @@ def cmd_check_arms(args: argparse.Namespace) -> int:
     if args.out:
         write_json(Path(args.out), report)
     return 0 if not problems else 1
+
+
+def cmd_prepare(args: argparse.Namespace) -> int:
+    exp, task = _experiment_task(args)
+    out = Path(args.out).resolve()
+    info = prepare_task(task, out)
+    write_json(out.parent / f"{out.name}.prepare.json", info)
+    print(json.dumps({"base_sha": info["base_sha"], "tool_versions": info["tool_versions"]}, indent=2))
+    return 0
 
 
 def cmd_build_workdir(args: argparse.Namespace) -> int:
@@ -1129,28 +1512,55 @@ def _has_paths_frontmatter(path: Path) -> bool:
     return end != -1 and re.search(r"(?m)^paths:", text[3:end]) is not None
 
 
-def cmd_canary(args: argparse.Namespace) -> int:
-    out = Path(args.out).resolve()
-    out.mkdir(parents=True, exist_ok=False)
-    ref = args.ref_c if args.arm == "C" else args.ref_ab
-    build = build_config(ref, args.arm, out / "config")
-    home = Path(build["home"])
-    cfg = home / ".claude"
-    work = out / "work"
-    build_workdir(ref, work, out / "origin.git")
+def _plant_config_tokens(home: Path) -> dict[str, str]:
+    """Every installed markdown file in the fake HOME gets its own token, so a
+    token's presence names the exact file that reached the context."""
     tokens: dict[str, str] = {}
-    # Every installed markdown file in the fake HOME gets its own token, so a
-    # token's presence names the exact file that reached the context.
     for path in _markdown_files(home):
         token = f"CANARY-{secrets.token_hex(6).upper()}"
         rel = path.relative_to(home).as_posix()
         tokens[token] = "config:" + rel[len(".claude/"):] if rel.startswith(".claude/") else "home:" + rel
         with path.open("a", encoding="utf-8") as fh:
             fh.write(f"\n\nCanary token: {token}\n")
-    root_token = f"CANARY-{secrets.token_hex(6).upper()}"
-    tokens[root_token] = "work:CLAUDE.md"
+    return tokens
+
+
+def _plant_work_token(work: Path, tokens: dict[str, str]) -> str:
+    token = f"CANARY-{secrets.token_hex(6).upper()}"
+    tokens[token] = "work:CLAUDE.md"
     with (work / "CLAUDE.md").open("a", encoding="utf-8") as fh:
-        fh.write(f"\n\nCanary token: {root_token}\n")
+        fh.write(f"\n\nCanary token: {token}\n")
+    return token
+
+
+def cmd_canary(args: argparse.Namespace) -> int:
+    out = Path(args.out).resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    if args.experiment:
+        exp, task = _experiment_task(args)
+        _experiment_arm(exp, args.arm)
+        if not args.prepared:
+            raise HarnessError("experiment mode needs --prepared")
+        build = build_experiment_config(exp, args.arm, out / "config")
+        home = Path(build["home"])
+        cfg = home / ".claude"
+        work = out / "work"
+        build_workdir_from_prepared(Path(args.prepared).resolve(), work, out / "origin.git")
+        tokens = _plant_config_tokens(home)
+        root_token = _plant_work_token(work, tokens) if (work / "CLAUDE.md").is_file() else None
+        if root_token:
+            git(["commit", "-q", "-a", "--no-verify", "-m", "canary"], work)
+        expected = canary_expected(tokens, cfg, has_md_ref=exp["md_refs"][args.arm] is not None)
+        return _ask_canary(args, out, home, work, tokens, expected, root_token)
+    _legacy_args(args, "arm", "ref-ab", "ref-c")
+    ref = args.ref_c if args.arm == "C" else args.ref_ab
+    build = build_config(ref, args.arm, out / "config")
+    home = Path(build["home"])
+    cfg = home / ".claude"
+    work = out / "work"
+    build_workdir(ref, work, out / "origin.git")
+    tokens = _plant_config_tokens(home)
+    root_token = _plant_work_token(work, tokens)
     git(["commit", "-q", "-a", "--no-verify", "-m", "canary"], work)
 
     expected = {root_token}
@@ -1160,6 +1570,11 @@ def cmd_canary(args: argparse.Namespace) -> int:
                 expected.add(token)
             elif where.startswith("config:rules/") and not _has_paths_frontmatter(cfg / where[len("config:"):]):
                 expected.add(token)
+    return _ask_canary(args, out, home, work, tokens, expected, root_token)
+
+
+def _ask_canary(args: argparse.Namespace, out: Path, home: Path, work: Path, tokens: dict[str, str],
+                expected: set[str], root_token: str | None) -> int:
     tmpdir = out / "tmp"
     tmpdir.mkdir()
     prompt = ("Your context may contain lines of the form 'Canary token: CANARY-' followed by twelve "
@@ -1185,7 +1600,7 @@ def cmd_canary(args: argparse.Namespace) -> int:
         "missing": sorted(tokens[t] for t in expected - seen),
         "unexpected": sorted(tokens[t] for t in (seen & set(tokens)) - expected),
         "unknown_tokens": unknown,
-        "project_claude_md_loaded": root_token in seen,
+        "project_claude_md_loaded": root_token in seen if root_token else None,
         "user_rules_loaded": any(tokens[t].startswith("config:rules/") for t in seen if t in tokens),
         "tokens_planted": len(tokens),
     }
@@ -1200,12 +1615,29 @@ def cmd_canary(args: argparse.Namespace) -> int:
 def cmd_run(args: argparse.Namespace) -> int:
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=False)
-    prompt = (TASKS_DIR / args.task / "prompt.md").read_text(encoding="utf-8")
-    ref = args.ref_c if args.arm == "C" else args.ref_ab
-    build = build_config(ref, args.arm, out / "config")
-    home = Path(build["home"])
-    work_info = build_workdir(ref, out / "work", out / "origin.git")
-    copy_tree(out / "work", out / "base")
+    extra: dict[str, Any] = {}
+    if args.experiment:
+        exp, task = _experiment_task(args)
+        _experiment_arm(exp, args.arm)
+        if not args.prepared:
+            raise HarnessError("experiment mode needs --prepared")
+        prompt = task["prompt_file"].read_text(encoding="utf-8")
+        ref = exp["base_ref"]
+        build = build_experiment_config(exp, args.arm, out / "config")
+        home = Path(build["home"])
+        work_info = build_workdir_from_prepared(Path(args.prepared).resolve(), out / "work", out / "origin.git")
+        work_info["sha"] = build["base_ref_sha"]
+        extra = {"experiment": str(exp["file"]), "task_dir": str(task["dir"]), "prompt_file": str(task["prompt_file"]),
+                 "md_ref": exp["md_refs"][args.arm], "md_ref_sha": build["md_ref_sha"],
+                 "leak_strings": task_leak_strings(task)}
+    else:
+        _legacy_args(args, "task", "arm", "ref-ab", "ref-c")
+        prompt = (TASKS_DIR / args.task / "prompt.md").read_text(encoding="utf-8")
+        ref = args.ref_c if args.arm == "C" else args.ref_ab
+        build = build_config(ref, args.arm, out / "config")
+        home = Path(build["home"])
+        work_info = build_workdir(ref, out / "work", out / "origin.git")
+        copy_tree(out / "work", out / "base")
     tmpdir = out / "tmp"
     tmpdir.mkdir()
     cmd = [resolve_claude_bin(), "-p", prompt, "--output-format", "stream-json", "--verbose",
@@ -1215,7 +1647,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "ref_sha": work_info["sha"], "base_commit": work_info["base_commit"], "timeout_s": args.timeout,
         "flags": cmd[3:], "sandbox": str(out), "work_dir": str(out / "work"), "home": str(home),
         "config_dir": str(home / ".claude"), "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-    }
+    } | extra
     write_json(out / "run.json", record)
     log(f"run {args.task}/{args.arm}/r{args.rep}: launching ({args.model}, {args.timeout}s)")
     meta = run_child(cmd, cwd=out / "work", env=child_env(home, tmpdir, read_oauth_token()),
@@ -1224,8 +1656,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     record.update({"child": meta, "transcript": stats,
                    "launch_ok": bool(meta.get("launched")) and stats["session_started"]})
     record["git"] = final_git_meta(out / "work", work_info["base_commit"])
-    copy_tree(out / "work", out / "final")
-    (out / "patch.diff").write_text(make_patch(out, "base", "final"), encoding="utf-8")
+    if args.experiment:
+        # The probe gets the full final tree, dependencies included; the
+        # judge gets only what git would track.
+        copy_clone_tree(out / "work", out / "final")
+        shutil.rmtree(out / "final" / ".git", ignore_errors=True)
+        (out / "patch.diff").write_text(make_git_patch(out / "work", work_info["base_commit"]), encoding="utf-8")
+    else:
+        copy_tree(out / "work", out / "final")
+        (out / "patch.diff").write_text(make_patch(out, "base", "final"), encoding="utf-8")
     record["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     write_json(out / "run.json", record)
     log(f"run {args.task}/{args.arm}/r{args.rep}: done in {meta.get('wall_s')}s, launch_ok={record['launch_ok']}, "
@@ -1237,9 +1676,21 @@ def cmd_probe(args: argparse.Namespace) -> int:
     if args.run:
         run_dir = Path(args.run).resolve()
         record = read_json(run_dir / "run.json")
-        result = run_probes(record["task"], run_dir / "final", run_dir / "probes.json")
+        outside = "task_dir" in record
+        result = run_probes(record["task"], run_dir / "final", run_dir / "probes.json",
+                            Path(record["task_dir"]) if outside else None, clone=outside)
+    elif args.experiment:
+        # Baseline mode, outside repo: probe the prepared directory.
+        exp, task = _experiment_task(args)
+        if not (args.prepared and args.out):
+            raise HarnessError("experiment baseline needs --task, --prepared and --out")
+        result = run_probes(task["name"], Path(args.prepared).resolve(), Path(args.out).resolve(), task["dir"],
+                            clone=True)
+        result["base_sha"] = task["base_sha"]
+        write_json(Path(args.out).resolve(), result)
     else:
         # Baseline mode: probe the unmodified tree of a ref.
+        _legacy_args(args, "task")
         if not (args.task and args.ref and args.out):
             raise HarnessError("probe needs --run, or --task, --ref and --out for a baseline")
         with tempfile.TemporaryDirectory(prefix="ablation-base-") as tmp:
@@ -1253,13 +1704,15 @@ def cmd_probe(args: argparse.Namespace) -> int:
     return 0
 
 
-def run_probes(task: str, tree: Path, out_path: Path) -> dict[str, Any]:
-    """Copy `tree` to a scratch directory and run the task's hidden probes on the copy."""
+def run_probes(task: str, tree: Path, out_path: Path, task_dir: Path | None = None,
+               clone: bool = False) -> dict[str, Any]:
+    """Copy `tree` to a scratch directory and run the task's hidden probes on
+    the copy. `clone` keeps dependency directories (outside-repo tasks)."""
     scratch = Path(tempfile.mkdtemp(prefix=f"ablation-probe-{task}-"))
     try:
         copy = scratch / "tree"
-        copy_tree(tree, copy)
-        script = TASKS_DIR / task / "probes" / "probe.py"
+        (copy_clone_tree if clone else copy_tree)(tree, copy)
+        script = (task_dir or TASKS_DIR / task) / "probes" / "probe.py"
         proc = subprocess.run([sys.executable, "-I", str(script), "--tree", str(copy), "--out", str(out_path)],
                               capture_output=True, text=True, timeout=3600)
         if proc.returncode != 0 or not out_path.is_file():
@@ -1276,7 +1729,7 @@ def cmd_audit(args: argparse.Namespace) -> int:
         sandbox=run_dir, work_dir=Path(record["work_dir"]), config_dir=Path(record["config_dir"]),
         home_dir=Path(record["home"]), operator_home=Path(args.operator_home or Path.home()).resolve(),
         operator_code_dir=Path(args.operator_code_dir or (Path.home() / "code")).resolve(),
-        repo_patterns=repo_patterns(),
+        repo_patterns=repo_patterns(), leak_strings=record.get("leak_strings", []),
     )
     events = read_transcript(run_dir / "transcript.jsonl")
     audit = audit_events(events, ctx)
@@ -1302,6 +1755,15 @@ def default_blinded(runs: Path) -> Path:
     return runs.parent / f"{runs.name}-blinded"
 
 
+def _redact_strings(record: dict[str, Any]) -> list[str]:
+    """Outside-repo runs: the repo's local path and patterns, and the run's
+    config and work paths, must not survive into the blinded patch."""
+    if "task_dir" not in record:
+        return []
+    paths = [record.get("home"), record.get("config_dir"), record.get("work_dir")]
+    return [t for t in record.get("leak_strings", []) + paths if t]
+
+
 def cmd_blind(args: argparse.Namespace) -> int:
     runs = Path(args.runs).resolve()
     out = Path(args.out).resolve() if args.out else default_blinded(runs)
@@ -1315,7 +1777,8 @@ def cmd_blind(args: argparse.Namespace) -> int:
         record = read_json(run_dir / "run.json")
         meta = {"sandbox": str(run_dir), "sandbox_paths": [os.path.realpath(run_dir)],
                 "branches": record.get("git", {}).get("branches", []),
-                "commits": record.get("git", {}).get("commits", [])}
+                "commits": record.get("git", {}).get("commits", []),
+                "redact": _redact_strings(record)}
         patch = (run_dir / "patch.diff").read_text(encoding="utf-8", errors="replace")
         blind_id = secrets.token_hex(4)
         while blind_id in key:
@@ -1323,6 +1786,9 @@ def cmd_blind(args: argparse.Namespace) -> int:
         (out / blind_id).mkdir()
         (out / blind_id / "diff.patch").write_text(blind_patch(patch, meta), encoding="utf-8")
         write_json(out / blind_id / "meta.json", {"id": blind_id, "task": record["task"]})
+        if record.get("prompt_file"):
+            # The judge grades against the task prompt, which lives outside this repo.
+            shutil.copyfile(record["prompt_file"], out / blind_id / "prompt.md")
         key[blind_id] = str(run_dir)
     write_json(key_path, key)
     print(json.dumps({"blinded": len(dirs), "out": str(out), "key": str(key_path)}, indent=2))
@@ -1396,7 +1862,10 @@ def cmd_judge(args: argparse.Namespace) -> int:
     failures = 0
     for item in sorted(p for p in blinded.iterdir() if (p / "diff.patch").is_file()):
         meta = read_json(item / "meta.json")
-        issue = (TASKS_DIR / meta["task"] / "prompt.md").read_text(encoding="utf-8")
+        issue_file = item / "prompt.md"
+        if not issue_file.is_file():
+            issue_file = TASKS_DIR / meta["task"] / "prompt.md"
+        issue = issue_file.read_text(encoding="utf-8")
         diff = (item / "diff.patch").read_text(encoding="utf-8", errors="replace")
         note = "complete"
         if len(diff) > JUDGE_DIFF_MAX_CHARS:
@@ -1434,13 +1903,19 @@ def _md_table(headers: list[str], rows: list[list[Any]]) -> str:
 
 
 def cmd_score(args: argparse.Namespace) -> int:
+    if args.experiment:
+        exp = load_experiment(Path(args.experiment))
+        arms, tasks = tuple(exp["arm_names"]), tuple(exp["tasks"])
+        comparisons = tuple((f"{lg}-{sm}", lg, sm) for lg, sm in exp["comparisons"])
+    else:
+        arms, tasks, comparisons = ARMS, TASKS, DEFAULT_COMPARISONS
     runs_dir = Path(args.runs).resolve()
     blinded = Path(args.blinded).resolve() if args.blinded else default_blinded(runs_dir)
     key_path = blinded.parent / f"{blinded.name}.key.json"
     key = read_json(key_path) if key_path.is_file() else {}
     by_run = {v: k for k, v in key.items()}
     runs = []
-    opened_by_arm: dict[str, set[str]] = {a: set() for a in ARMS}
+    opened_by_arm: dict[str, set[str]] = {a: set() for a in arms}
     installed_config_md: set[str] = set()
     for run_dir in _run_dirs(runs_dir):
         record = read_json(run_dir / "run.json")
@@ -1461,11 +1936,11 @@ def cmd_score(args: argparse.Namespace) -> int:
             reasons.append("no audit.json")
         else:
             reasons += [r for r in audit.get("invalid_reasons", []) if r not in reasons]
-            opened_by_arm[record["arm"]] |= set(audit.get("markdown_opened", []))
+            opened_by_arm.setdefault(record["arm"], set()).update(audit.get("markdown_opened", []))
         if not probes:
             reasons.append("no probes.json")
         manifest_path = run_dir / "config" / "manifest.json"
-        if record["arm"] == "A" and manifest_path.is_file():
+        if (args.experiment or record["arm"] == "A") and manifest_path.is_file():
             for rel, f in read_json(manifest_path)["files"].items():
                 if f["markdown"] and rel.startswith(".claude/") and classify_markdown(rel[8:]) in ("skills", "commands", "agents"):
                     installed_config_md.add("config:" + rel[8:])
@@ -1478,13 +1953,15 @@ def cmd_score(args: argparse.Namespace) -> int:
             "regression": _fraction(probes.get("regression", [])),
             "judge_totals": [judge_total(j) for j in judges], "wall_s": record.get("child", {}).get("wall_s"),
             "timed_out": record.get("child", {}).get("timed_out"),
+            "cost_usd": (record.get("transcript", {}).get("result") or {}).get("total_cost_usd"),
             "tokens": {k: usage.get(k) for k in ("input_tokens", "output_tokens", "cache_read_input_tokens",
                                                  "cache_creation_input_tokens")},
         })
-    summary = summarize(runs)
+    summary = summarize(runs, arms, comparisons)
+    usage = arm_usage(runs, summary, arms)
     opened_any = set().union(*opened_by_arm.values())
     never_opened = sorted(installed_config_md - opened_any)
-    card = {"runs": runs, "summary": summary,
+    card = {"runs": runs, "summary": summary, "usage_per_arm": usage,
             "markdown_opened_by_arm": {a: sorted(v) for a, v in opened_by_arm.items()},
             "config_markdown_never_opened": never_opened}
     out_dir = Path(args.out).resolve() if args.out else runs_dir
@@ -1496,12 +1973,15 @@ def cmd_score(args: argparse.Namespace) -> int:
         [[r["id"], r["valid"], r["acceptance"], r["stress"], r["regression"], r["judge_totals"],
           "-" if r["score"] is None else r["score"], r["wall_s"], r["timed_out"]] for r in runs]), ""]
     rows = []
-    for arm in ARMS:
-        rows.append([arm] + [summary["medians"].get(t, {}).get(arm, "-") for t in TASKS]
-                    + [summary["ranges"].get(t, {}).get(arm, "-") for t in TASKS] + [summary["S"].get(arm, "-")])
+    for arm in arms:
+        rows.append([arm] + [summary["medians"].get(t, {}).get(arm, "-") for t in tasks]
+                    + [summary["ranges"].get(t, {}).get(arm, "-") for t in tasks] + [summary["S"].get(arm, "-")])
     parts += ["## Per-arm summary", "", _md_table(
-        ["arm", "median T1", "median T2", "range T1", "range T2", "S(arm)"], rows), "",
+        ["arm"] + [f"median {t}" for t in tasks] + [f"range {t}" for t in tasks] + ["S(arm)"], rows), "",
         f"Largest within-arm range: {summary['largest_range']:.2f}", ""]
+    parts += ["## Tokens and cost per arm (runs used in the medians)", "", _md_table(
+        ["arm", "runs", "input tokens (fresh + cache)", "output tokens", "cost USD"],
+        [[a, u["runs"], u["input_tokens_all"], u["output_tokens"], u["cost_usd"]] for a, u in usage.items()]), ""]
     tasks_seen = sorted(summary["ceiling"])
     parts += ["## Ceiling", "", _md_table(
         ["task", "ceiling", "in S"],
@@ -1527,7 +2007,7 @@ def cmd_score(args: argparse.Namespace) -> int:
     if summary["unused"]:
         parts += ["", "Valid runs beyond three replicates, not used: " + ", ".join(summary["unused"])]
     parts += ["", "## Markdown files opened per arm", ""]
-    for arm in ARMS:
+    for arm in arms:
         files = sorted(opened_by_arm[arm])
         parts += [f"- {arm} ({len(files)}): " + (", ".join(files) if files else "none")]
     parts += ["", "## Config markdown no run opened (skills, commands, agents)", "",
@@ -1538,21 +2018,38 @@ def cmd_score(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_experiment_options(s: argparse.ArgumentParser, *, task: bool = False, prepared: bool = False) -> None:
+    s.add_argument("--experiment", help="outside-repo experiment file (experiment.json)")
+    if task:
+        s.add_argument("--task", help="task name (experiment mode) or T1/T2")
+    if prepared:
+        s.add_argument("--prepared", help="experiment mode: directory made by `prepare`")
+
+
 def build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = p.add_subparsers(dest="command", required=True)
 
-    s = sub.add_parser("build-config")
-    s.add_argument("--ref", required=True)
-    s.add_argument("--arm", required=True, choices=ARMS)
+    s = sub.add_parser("build-config", help="one arm's config; with --experiment the arm is named there")
+    s.add_argument("--ref", help="three-arm mode: ref to install")
+    s.add_argument("--arm", required=True, help="A, B or C; or an arm of the experiment")
     s.add_argument("--out", required=True)
+    _add_experiment_options(s)
     s.set_defaults(func=cmd_build_config)
 
-    s = sub.add_parser("check-arms")
+    s = sub.add_parser("check-arms", help="non-markdown config identical across arms")
     for name in ("--a", "--b", "--c", "--ref-ab", "--ref-c"):
-        s.add_argument(name, required=True)
+        s.add_argument(name, help="three-arm mode")
+    s.add_argument("--configs", help="experiment mode: directory holding cfg-<arm>/ builds")
     s.add_argument("--out")
+    _add_experiment_options(s)
     s.set_defaults(func=cmd_check_arms)
+
+    s = sub.add_parser("prepare", help="experiment mode: archive the task's base commit and run its setup")
+    s.add_argument("--out", required=True)
+    s.add_argument("--experiment", required=True)
+    s.add_argument("--task", required=True)
+    s.set_defaults(func=cmd_prepare)
 
     s = sub.add_parser("build-workdir")
     s.add_argument("--ref", required=True)
@@ -1561,29 +2058,30 @@ def build_arg_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_build_workdir)
 
     s = sub.add_parser("canary")
-    s.add_argument("--arm", required=True, choices=ARMS)
-    s.add_argument("--ref-ab", required=True)
-    s.add_argument("--ref-c", required=True)
+    s.add_argument("--arm", required=True)
+    s.add_argument("--ref-ab")
+    s.add_argument("--ref-c")
     s.add_argument("--out", required=True)
     s.add_argument("--model", default=ARM_MODEL)
+    _add_experiment_options(s, task=True, prepared=True)
     s.set_defaults(func=cmd_canary)
 
     s = sub.add_parser("run")
-    s.add_argument("--task", required=True, choices=TASKS)
-    s.add_argument("--arm", required=True, choices=ARMS)
+    s.add_argument("--arm", required=True)
     s.add_argument("--rep", required=True, type=int)
-    s.add_argument("--ref-ab", required=True)
-    s.add_argument("--ref-c", required=True)
+    s.add_argument("--ref-ab")
+    s.add_argument("--ref-c")
     s.add_argument("--out", required=True)
     s.add_argument("--model", default=ARM_MODEL)
     s.add_argument("--timeout", type=int, default=RUN_TIMEOUT_S, help="seconds (default 2700)")
+    _add_experiment_options(s, task=True, prepared=True)
     s.set_defaults(func=cmd_run)
 
     s = sub.add_parser("probe")
     s.add_argument("--run", help="run directory; writes <run>/probes.json")
-    s.add_argument("--task", choices=TASKS, help="baseline mode: task whose probes to run")
     s.add_argument("--ref", help="baseline mode: ref whose unmodified tree is probed")
     s.add_argument("--out", help="baseline mode: output JSON path")
+    _add_experiment_options(s, task=True, prepared=True)
     s.set_defaults(func=cmd_probe)
 
     s = sub.add_parser("audit")
@@ -1604,6 +2102,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     s.set_defaults(func=cmd_judge)
 
     s = sub.add_parser("score")
+    s.add_argument("--experiment", help="outside-repo experiment file: arms, tasks and comparisons come from it")
     s.add_argument("--runs", required=True)
     s.add_argument("--blinded", help="default: <runs>-blinded beside --runs")
     s.add_argument("--out", help="default: --runs")

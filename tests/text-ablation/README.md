@@ -13,6 +13,8 @@ Python 3 standard library only. Every `claude -p` child runs with a fake `HOME`,
 | `tasks/T1/`, `tasks/T2/` | Task prompt, hidden probes, baseline probe results on the base tree |
 | `tests/` | Unit tests (no network, no `claude`) |
 
+Experiment-mode files (experiment, tasks) live outside this repo; see "Experiment mode" below.
+
 ## Order of a scored run
 
 ```bash
@@ -31,6 +33,69 @@ python3 $H score --runs $W/runs            # scorecard.json and scorecard.md in 
 Keep at most three `run` or `canary` sessions alive at once. An invalid run is replaced once with the next free `--rep` number; `score` uses the first three valid replicates per task and arm and lists the rest.
 
 Baseline probes on an unmodified tree: `python3 $H probe --task T1 --ref <ref> --out <file>`.
+
+## Experiment mode: tasks in an outside repo
+
+The same blinded ablation can run implementation tasks in a repo other than CCGM. The CCGM root `CLAUDE.md` does not load there. The text under test is the CCGM markdown installed in the session's config directory (rules, commands, agents, skills, global `CLAUDE.md`). The task repo's own files, its `CLAUDE.md` included, are the same in every arm. The experiment file and the tasks live outside this repo, because the repos they name are private.
+
+`experiment.json`:
+
+```json
+{
+  "base_ref": "<CCGM ref: source of every non-markdown config file, all arms>",
+  "arms": [
+    {"name": "P", "md_ref": "<CCGM ref>"},
+    {"name": "K", "md_ref": "<CCGM ref>"},
+    {"name": "C", "md_ref": null}
+  ],
+  "comparisons": [["P", "K"], ["K", "C"]],
+  "tasks": ["X1", "X2"]
+}
+```
+
+Each task sits beside it as `tasks/<task>/` with `task.json`, `prompt.md`, `probes/probe.py` (same `--tree`/`--out` contract as the T1 and T2 probes) and `baseline.json`.
+
+`task.json`:
+
+```json
+{
+  "repo": "/work/sample-repo",
+  "base_sha": "<40 hex>",
+  "leak_patterns": ["acme/sample"],
+  "setup": [["pnpm", "install", "--frozen-lockfile"]],
+  "setup_timeout_s": 1800
+}
+```
+
+How an arm's config is built:
+
+1. The live module list installs from `base_ref` into the fake HOME. A module absent in the ref is skipped and named in `build.json`.
+2. Every instruction markdown file is deleted: `rules/`, `commands/`, `agents/`, `skills/` and top-level config markdown. Data markdown (`lib/`, `eval/`, `evals/`) stays.
+3. An arm with an `md_ref` installs the same module list from that ref into a scratch HOME, and its instruction markdown is copied over at the same paths. A rule not in `arms/live-rules.txt` is dropped. A live rule the `md_ref` lacks goes into `live_rules_absent_in_md_ref` in `build.json`.
+4. `build.json` records both ref shas, each kept instruction file with sha256 and byte size, and the total instruction bytes.
+
+The work tree comes from `git archive <base_sha>` of the task repo, prepared once per task with the `setup` commands (network allowed, tool versions recorded in `<dir>.prepare.json`). Each run copies the prepared directory (`cp -c -R` on macOS, so symlinks survive), makes it a one-commit repo on `main` with a local bare origin, and uses `git add -A .` without `-f`, so ignored dependency directories stay untracked. The judge's patch holds only what git would track: edits to tracked files plus new unignored files. The probe gets the full final tree.
+
+`audit` adds one rule here: any tool call that names a `leak_patterns` entry, the task repo's local path or that path's parent directory makes the run invalid. `blind` strips those strings, the config paths and the work path from the patch, and copies `prompt.md` into each blinded bundle for the judge. `canary` expects, for an arm with an `md_ref`, the global `CLAUDE.md`, every kept rule without `paths:` frontmatter and the work tree's `CLAUDE.md`; for the `null` arm, only the work tree's `CLAUDE.md`. `score` takes arms, tasks and comparisons from the file and reports `S(larger) - S(smaller)` per comparison, the per-task medians, and input tokens and cost per arm.
+
+Order of an outside-repo run:
+
+```bash
+H=tests/text-ablation/ablate.py; E=$X/experiment.json
+python3 $H prepare --experiment $E --task X1 --out $W/prepared/X1
+python3 $H probe --experiment $E --task X1 --prepared $W/prepared/X1 --out $X/tasks/X1/baseline.json
+python3 $H build-config --experiment $E --arm P --out $W/cfg-P        # and each arm
+python3 $H check-arms --experiment $E --configs $W                   # reads $W/cfg-<arm>/
+python3 $H canary --experiment $E --task X1 --prepared $W/prepared/X1 --arm P --out $W/canary-P
+python3 $H run --experiment $E --task X1 --prepared $W/prepared/X1 --arm P --rep 1 --out $W/runs/X1-P-r1
+python3 $H probe --run $W/runs/X1-P-r1
+python3 $H audit --run $W/runs/X1-P-r1
+python3 $H blind --runs $W/runs
+python3 $H judge --blinded $W/runs-blinded
+python3 $H score --experiment $E --runs $W/runs
+```
+
+The replicate, concurrency and ceiling rules above apply unchanged.
 
 ## Addendum 1 in the harness
 
