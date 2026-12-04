@@ -30,41 +30,6 @@ of this table.
 The machine-readable form of this ordering lives in
 `lib/relevance_select.py` (`SAFETY_CORE_TIERS`). Keep the two in sync.
 
-## How selection works
-
-Each module's `module.json` may carry an optional `applicability` field
-(schema: `lib/applicability-schema.json`):
-
-- **Absent** or `{"always": true}` — the module's rules are always surfaced.
-  This is the backward-compatible default: a module that does not declare
-  applicability behaves exactly as it did before this feature existed.
-- `{"langs": [...]}` and/or `{"taskTypes": [...]}` — the module is surfaced
-  only when the session's profile intersects a declared dimension. Matching is
-  OR across dimensions and deliberately permissive: over-inclusion is safe,
-  under-inclusion would risk dropping a relevant discipline.
-
-The safety core (above) is always selected even if a core module declared an
-`applicability` constraint — core membership wins.
-
 ## Enabling the feature
 
-Strictly opt-in via `~/.claude/.ccgm.env`:
-
-```
-CCGM_RELEVANCE_INJECTION=true
-CCGM_RELEVANCE_LANGS=python,typescript      # optional task profile
-CCGM_RELEVANCE_TASKTYPES=backend,testing    # optional task profile
-```
-
-With the flag set, the `SessionStart` hook emits a short pointer
-(`additionalContext`) listing the safety core plus the profile-relevant
-modules. The rule files themselves remain on disk and loadable — the pointer
-biases routing, it does not gate access. With the flag unset, the hook is a
-no-op.
-
-## Why a pointer, not file removal
-
-This module never deletes or relocates rule files and never disables the
-auto-load path. It is additive: the most it can do is inject one extra block
-of context. That property is what makes the feature safe to ship without
-changing default behavior or risking an existing install.
+`hooks/relevance-inject.py` surfaces the safety core plus profile-relevant modules when `CCGM_RELEVANCE_INJECTION=true`; the module README covers the `applicability` field and the profile variables.
