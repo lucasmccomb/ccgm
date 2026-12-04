@@ -1,16 +1,11 @@
 {
   "name": "autonomy",
   "displayName": "Full Autonomy",
-  "description": "Configure Claude as a fully autonomous Staff-level engineer who executes tasks end-to-end without asking unnecessary questions.",
+  "description": "Confusion protocol: at a high-stakes architectural fork, stop and ask instead of guessing.",
   "category": "core",
   "scope": ["global", "project"],
   "dependencies": [],
   "files": {
-    "rules/autonomy.md": {
-      "target": "rules/autonomy.md",
-      "type": "rule",
-      "template": false
-    },
     "rules/confusion-protocol.md": {
       "target": "rules/confusion-protocol.md",
       "type": "rule",

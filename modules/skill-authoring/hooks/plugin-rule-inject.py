@@ -6,7 +6,7 @@ WHY THIS EXISTS
 When CCGM is installed via the native Claude Code plugin marketplace, a plugin's
 root CLAUDE.md is NOT loaded as context, and a plugin can only contribute the
 `agent`/`subagentStatusLine` settings keys. CCGM modules that are rules-only
-(autonomy, code-quality, git-workflow, systematic-debugging, ...) would
+(autonomy, code-quality, systematic-debugging, ...) would
 therefore contribute nothing under the plugin path.
 
 This hook is the documented workaround: at fresh session start it reads the

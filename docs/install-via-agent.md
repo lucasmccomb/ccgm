@@ -25,7 +25,7 @@ Steps:
      cd ~/code/ccgm && git fetch origin && git checkout main && git pull --ff-only origin main
 3. Read the available presets: ls ~/code/ccgm/presets/
    Available presets and what they include:
-     - minimal  : global-claude-md, autonomy, git-workflow
+     - minimal  : global-claude-md, autonomy
      - standard : the above + identity, hooks, branch-guard, ask-context, model-vetting, live-testing-guard, settings, commands-core, commands-utility, self-improving, output-formatting, writing-system, statusline
      - team     : standard core (minus identity, commands-utility, model-vetting, live-testing-guard, self-improving, statusline) + github-protocols, code-quality, systematic-debugging, verification, autoheal, and review/compound-knowledge tooling (ce-review, pr-feedback, document-review, compound-knowledge, skill-authoring, subagent-patterns, pr-review-toolkit)
      - cloud-agent : large set for power users running autonomous agents
@@ -75,7 +75,7 @@ Steps:
 6. Verify: confirm ~/.claude/rules/ exists and list its contents.
 7. Report: the actual preset or additions installed, existing modules preserved, requested modules added or replaced, and any errors.
 
-Modules in this preset: global-claude-md, autonomy, git-workflow.
+Modules in this preset: global-claude-md, autonomy.
 ```
 
 ### standard
@@ -101,7 +101,7 @@ Steps:
 6. Verify: confirm ~/.claude/rules/ and ~/.claude/commands/ exist and list their contents.
 7. Report: the actual preset or additions installed, existing modules preserved, requested modules added or replaced, and any errors.
 
-Modules in this preset: global-claude-md, autonomy, identity, git-workflow, hooks, branch-guard, ask-context, model-vetting, live-testing-guard, settings, commands-core, commands-utility, self-improving, output-formatting, writing-system, statusline.
+Modules in this preset: global-claude-md, autonomy, identity, hooks, branch-guard, ask-context, model-vetting, live-testing-guard, settings, commands-core, commands-utility, self-improving, output-formatting, writing-system, statusline.
 ```
 
 ### team
@@ -127,7 +127,7 @@ Steps:
 6. Verify: confirm ~/.claude/rules/, ~/.claude/commands/, and ~/.claude/hooks/ exist and list their contents.
 7. Report: the actual preset or additions installed, existing modules preserved, requested modules added or replaced, and any errors.
 
-Modules in this preset: global-claude-md, autonomy, git-workflow, hooks, branch-guard, ask-context, settings, commands-core, github-protocols, code-quality, systematic-debugging, verification, autoheal, output-formatting, writing-system, ce-review, pr-feedback, document-review, compound-knowledge, pr-review-toolkit, skill-authoring, subagent-patterns.
+Modules in this preset: global-claude-md, autonomy, hooks, branch-guard, ask-context, settings, commands-core, github-protocols, code-quality, systematic-debugging, verification, autoheal, output-formatting, writing-system, ce-review, pr-feedback, document-review, compound-knowledge, pr-review-toolkit, skill-authoring, subagent-patterns.
 ```
 
 ### cloud-agent

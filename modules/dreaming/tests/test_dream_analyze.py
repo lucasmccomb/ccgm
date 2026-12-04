@@ -2018,7 +2018,7 @@ class LoadedContextChainTests(unittest.TestCase):
         _rewrite_fixture(self.fixtures / "map-widget-app.json", "candidates", list(candidates))
 
     def test_candidate_paraphrasing_a_rule_is_dropped_already_encoded_with_the_rule_path(self):
-        rule = self.claude_home / "rules" / "branch-guard.md"
+        rule = self.claude_home / "rules" / "guard-notes.md"
         rule.parent.mkdir()
         rule.write_text(RULE_TEXT, encoding="utf-8")
         self._set_candidates(_candidate(RULE_PARAPHRASE))
@@ -2031,7 +2031,7 @@ class LoadedContextChainTests(unittest.TestCase):
         self.assertEqual(self._rows(), [])
 
     def test_novel_candidate_passes_the_prefilter_and_reaches_the_reduce(self):
-        rule = self.claude_home / "rules" / "branch-guard.md"
+        rule = self.claude_home / "rules" / "guard-notes.md"
         rule.parent.mkdir()
         rule.write_text(RULE_TEXT, encoding="utf-8")
         self._set_candidates(_candidate(NOVEL_CANDIDATE))
@@ -2100,7 +2100,7 @@ class LoadedContextChainTests(unittest.TestCase):
 
         with gzip.open(pdir / "2025-12-31.jsonl.gz", "wt", encoding="utf-8") as fh:
             fh.write(json.dumps(pending) + "\n")
-        rule = self.claude_home / "rules" / "branch-guard.md"
+        rule = self.claude_home / "rules" / "guard-notes.md"
         rule.parent.mkdir()
         rule.write_text(RULE_TEXT, encoding="utf-8")
         self._set_candidates(_candidate(NOVEL_CANDIDATE))

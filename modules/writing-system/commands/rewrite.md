@@ -6,7 +6,7 @@ argument-hint: "[file-path or pasted text] [mode:landing] [--ste] [--apply]"
 
 # /rewrite - Apply the Six Writing Rules
 
-Single-pass rewrite of existing prose under the six writing rules in `~/.claude/rules/writing-system.md`. Violations first, then the rewrite. Facts, numbers, and names survive untouched.
+Single-pass rewrite of existing prose under Orwell's six writing rules (1946). Violations first, then the rewrite. Facts, numbers, and names survive untouched.
 
 For a deep multi-lens review (argument, structure, data, impact), use `/editorial-critique` instead. This command is the cheap pass: one read, one list, one rewrite.
 

@@ -28,7 +28,7 @@ Autoheal is a CCGM module that observes how you and your agents interact with Cl
 | `paused` | bool | `false` | Off switch. Only `true` pauses: the daily wrapper logs "paused", runs no step, makes no API call and writes `health.json` with status `paused`. A per-repo `.autoheal/config.json` that sets it wins. `/autoheal-toggle pause` and `resume` flip it |
 | `realtime_alerts_enabled` | `off\|shadow\|active` | `off` | Mid-session `<autoheal-security-alert>` blocks; shadow logs would-alert only (a persisted boolean reads as active/off) |
 | `auto_apply_mode` | `off\|shadow\|active` | `off` | Earned auto-apply of `rule_insert` fixes; shadow logs would-apply only; `active` only through `/autoheal-toggle` past the promotion bar. Replaces `auto_apply_enabled`, which is migrated on read (off stays off; any other value reads as shadow) and deleted on the next toggle |
-| `auto_apply_targets` | glob list | `["modules/*/rules/*.md"]` | Rule files auto-apply may change. Key absent: every `modules/*/rules/*.md`, the set `validate()` accepts. Narrow it with globs such as `modules/git-workflow/rules/*.md`; an explicit `[]` lets nothing qualify |
+| `auto_apply_targets` | glob list | `["modules/*/rules/*.md"]` | Rule files auto-apply may change. Key absent: every `modules/*/rules/*.md`, the set `validate()` accepts. Narrow it with globs such as `modules/autonomy/rules/*.md`; an explicit `[]` lets nothing qualify |
 | `auto_apply_promoted_at`, `auto_apply_demoted_at`, `auto_apply_demoted_reason` | written by autoheal | absent | Promotion and demotion record; do not hand-edit |
 | `aggregation.window_days` | int | `14` | Days of events the aggregator counts |
 | `aggregation.min_occurrences` | int | `5` | Failures a signature needs to qualify |

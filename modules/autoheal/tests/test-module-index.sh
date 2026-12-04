@@ -44,7 +44,7 @@ assert_eq "$(printf '%s' "${OUT}" | python3 -c "import json,sys; d=json.load(sys
 # A symlink into a nested clone path still walks up to the repo root.
 HOME1B="${ROOT}/h1b"
 mkdir -p "${HOME1B}/.claude/rules"
-ln -s "${REPO}/modules/git-workflow/rules/git-workflow.md" "${HOME1B}/.claude/rules/git-workflow.md"
+ln -s "${REPO}/modules/shell-tips/rules/shell-tips.md" "${HOME1B}/.claude/rules/shell-tips.md"
 index_run "${HOME1B}"
 assert_eq "${RC}" "0" "symlinks: one link is enough"
 
@@ -64,7 +64,7 @@ assert_contains "${OUT}" "not a CCGM repo" "override: says why"
 # 4. copy install
 HOME2="${ROOT}/h2"
 mkdir -p "${HOME2}/.claude/rules"
-cp "${REPO}/modules/git-workflow/rules/git-workflow.md" "${HOME2}/.claude/rules/git-workflow.md"
+cp "${REPO}/modules/shell-tips/rules/shell-tips.md" "${HOME2}/.claude/rules/shell-tips.md"
 index_run "${HOME2}"
 assert_eq "${RC}" "3" "copy install: exit 3"
 assert_contains "${OUT}" "copy install" "copy install: reason names it"
@@ -77,8 +77,8 @@ assert_eq "${RC}" "3" "no rules dir: exit 3"
 index_run "${HOME1}"
 assert_eq "$(printf '%s' "${OUT}" | python3 -c "import json,sys; print(len(json.load(sys.stdin)['files']))")" "5" "index: every rules file is listed"
 TEXT="$(printf '%s' "${OUT}" | python3 -c "import json,sys; print(json.load(sys.stdin)['text'])")"
-assert_contains "${TEXT}" "modules/git-workflow/rules/git-workflow.md" "index: path"
-assert_contains "${TEXT}" "# Git Workflow" "index: H1"
+assert_contains "${TEXT}" "modules/shell-tips/rules/shell-tips.md" "index: path"
+assert_contains "${TEXT}" "# Shell Tips" "index: H1"
 assert_contains "${TEXT}" "Never Stash | Pathspecs Resolve From cwd" "index: H2 list"
 
 # 6. fenced headings are not headings; H3 and below are not listed

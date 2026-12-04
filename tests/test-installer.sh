@@ -99,7 +99,7 @@ if [ -f "$TEST1_HOME/.claude/.ccgm-manifest.json" ]; then
     fail "Manifest scope is '$manifest_scope', expected 'global'"
   fi
 
-  # Minimal preset = autonomy + git-workflow
+  # Minimal preset = global-claude-md + autonomy
   mod_count=$(jq -r '.modules | length' "$TEST1_HOME/.claude/.ccgm-manifest.json" 2>/dev/null)
   if [ "$mod_count" -ge 2 ]; then
     pass "Manifest has $mod_count modules (>= 2 expected)"
@@ -111,17 +111,10 @@ else
 fi
 
 # Check that autonomy rule file was created
-if [ -f "$TEST1_HOME/.claude/rules/autonomy.md" ]; then
-  pass "rules/autonomy.md created"
+if [ -f "$TEST1_HOME/.claude/rules/confusion-protocol.md" ]; then
+  pass "rules/confusion-protocol.md created"
 else
-  fail "rules/autonomy.md missing"
-fi
-
-# Check that git-workflow rule file was created
-if [ -f "$TEST1_HOME/.claude/rules/git-workflow.md" ]; then
-  pass "rules/git-workflow.md created"
-else
-  fail "rules/git-workflow.md missing"
+  fail "rules/confusion-protocol.md missing"
 fi
 echo ""
 
@@ -146,7 +139,7 @@ else
   fail "Installer exited with code $installer_exit (standard preset)"
 fi
 
-# Standard = autonomy, git-workflow, hooks, settings, commands-core
+# Standard = autonomy, hooks, settings, commands-core
 if [ -f "$TEST2_HOME/.claude/.ccgm-manifest.json" ]; then
   pass ".ccgm-manifest.json exists (standard)"
 
@@ -224,10 +217,8 @@ fi
 
 # Check that many different file types were created
 expected_files=(
-  "rules/autonomy.md"
-  "rules/git-workflow.md"
-  "rules/code-quality.md"
-  "rules/common-mistakes.md"
+  "rules/confusion-protocol.md"
+  "rules/receiving-code-review.md"
   "skills/browser-automation/SKILL.md"
   "rules/supabase.md"
   "rules/cloudflare.md"
@@ -329,8 +320,8 @@ else
 fi
 
 # Original modules preserved
-if jq -e '.modules | index("git-workflow")' "$manifest" >/dev/null 2>&1; then
-  pass "Manifest retains original modules (git-workflow)"
+if jq -e '.modules | index("autonomy")' "$manifest" >/dev/null 2>&1; then
+  pass "Manifest retains original modules (autonomy)"
 else
   fail "Manifest lost original modules after --add"
 fi
@@ -972,7 +963,7 @@ if [ -x /bin/bash ]; then
   "preset": "minimal",
   "scope": "global",
   "linkMode": false,
-  "modules": ["global-claude-md", "autonomy"],
+  "modules": ["global-claude-md"],
   "files": []
 }
 MANIFEST_EOF
@@ -992,22 +983,20 @@ MANIFEST_EOF
   fi
 
   # "minimal" preset (presets/minimal.json) is ["global-claude-md",
-  # "autonomy", "git-workflow"]; the manifest above installs the first
-  # two, so git-workflow is the missing module _install_missing must
-  # pull in - exercising the "install files from missing modules" loop.
-  if [ -f "$UPDATE_TEST_HOME/.claude/rules/git-workflow.md" ]; then
-    pass "missing module (git-workflow) installed by _install_missing"
+  # "autonomy"]; the manifest above installs the first, so autonomy is the
+  # missing module _install_missing must pull in - exercising the "install
+  # files from missing modules" loop.
+  if [ -f "$UPDATE_TEST_HOME/.claude/rules/confusion-protocol.md" ]; then
+    pass "missing module (autonomy) installed by _install_missing"
   else
-    fail "missing module (git-workflow) was not installed"
+    fail "missing module (autonomy) was not installed"
   fi
 
-  # global-claude-md and autonomy are already "installed" per the
-  # manifest but have no files on disk in this fresh fake HOME, so their
-  # files are detected as missing too - exercising the "fix missing
-  # files in already-installed modules" loop.
-  if [ -f "$UPDATE_TEST_HOME/.claude/CLAUDE.md" ] && \
-     [ -f "$UPDATE_TEST_HOME/.claude/rules/autonomy.md" ] && \
-     [ -f "$UPDATE_TEST_HOME/.claude/rules/confusion-protocol.md" ]; then
+  # global-claude-md is already "installed" per the manifest but has no
+  # files on disk in this fresh fake HOME, so its files are detected as
+  # missing too - exercising the "fix missing files in already-installed
+  # modules" loop.
+  if [ -f "$UPDATE_TEST_HOME/.claude/CLAUDE.md" ]; then
     pass "missing files in already-installed modules installed by _install_missing"
   else
     fail "missing files in already-installed modules were not all installed"
@@ -1015,10 +1004,10 @@ MANIFEST_EOF
 
   if command -v jq &>/dev/null; then
     manifest_modules=$(jq -c '.modules | sort' "$UPDATE_TEST_HOME/.claude/.ccgm-manifest.json" 2>/dev/null)
-    if [ "$manifest_modules" = '["autonomy","git-workflow","global-claude-md"]' ]; then
-      pass "manifest updated with the newly installed module (git-workflow)"
+    if [ "$manifest_modules" = '["autonomy","global-claude-md"]' ]; then
+      pass "manifest updated with the newly installed module (autonomy)"
     else
-      fail "manifest modules after install were '$manifest_modules', expected git-workflow added"
+      fail "manifest modules after install were '$manifest_modules', expected autonomy added"
     fi
   fi
 else

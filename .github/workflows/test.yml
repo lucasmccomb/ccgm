@@ -84,6 +84,9 @@ jobs:
       - name: Test uninstall settings preservation
         run: bash tests/test-uninstall-settings.sh
 
+      - name: Test start.sh options are documented
+        run: bash tests/test-cli-flags-documented.sh
+
       - name: Audit skill test suite
         run: bash tests/run-audit-suite.sh
 
@@ -312,6 +315,9 @@ jobs:
 
       - name: Test uninstall settings preservation
         run: bash tests/test-uninstall-settings.sh
+
+      - name: Test start.sh options are documented
+        run: bash tests/test-cli-flags-documented.sh
 
       - name: Audit skill test suite
         run: bash tests/run-audit-suite.sh

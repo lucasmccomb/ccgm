@@ -23,7 +23,7 @@ Modular configuration system for [Claude Code](https://docs.anthropic.com/en/doc
 
 ## What is CCGM?
 
-CCGM is a curated collection of <!-- ccgm:generated module-count -->82<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
+CCGM is a curated collection of <!-- ccgm:generated module-count -->80<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
 
 Each module is self-contained with its own README, so you can also [copy individual files manually](#manual-installation) without the installer.
 
@@ -130,11 +130,11 @@ For a quick install with a preset:
 <!-- ccgm:generated readme-presets -->
 | Preset | Modules | Best For |
 |--------|---------|----------|
-| **minimal** | 3 modules | Trying CCGM for the first time, or environments where you want light-touch guidance with no hooks or settings changes. |
-| **standard** | 16 modules | Most individual developers. The recommended starting point. |
-| **team** | 22 modules | Teams with shared repositories who want consistent practices across contributors. |
-| **cloud-agent** | 55 modules | Running CCGM on headless cloud VMs that dispatch parallel agents to work on GitHub issues. |
-| **full** | 78 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |
+| **minimal** | 2 modules | Trying CCGM for the first time, or environments where you want light-touch guidance with no hooks or settings changes. |
+| **standard** | 15 modules | Most individual developers. The recommended starting point. |
+| **team** | 21 modules | Teams with shared repositories who want consistent practices across contributors. |
+| **cloud-agent** | 53 modules | Running CCGM on headless cloud VMs that dispatch parallel agents to work on GitHub issues. |
+| **full** | 76 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |
 <!-- /ccgm:generated readme-presets -->
 
 ### Other install options
@@ -143,6 +143,7 @@ For a quick install with a preset:
 /path/to/ccgm/start.sh --scope project  # Run from the project root; target is the current working directory
 ./start.sh --link             # Symlink instead of copy (for CCGM developers)
 ./start.sh --add <module>     # Add one module to an existing install (inherits scope + link mode)
+./start.sh --help             # Print the options and examples
 ```
 
 ### Update / Uninstall
@@ -184,7 +185,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **ask-context** | core | - | Hard PreToolUse gate on AskUserQuestion that blocks questions whose decision context is invisible to the user. | settings |
 | **atdd** | workflow | `/atdd` | Spec-driven development where E2E vision specs define target behavior. | - |
 | **autoheal** | workflow | `/autoheal`, `/autoheal-apply`, `/autoheal-digest`, `/autoheal-reference`, `/autoheal-review`, `/autoheal-snooze`, `/autoheal-toggle`, `/permission-audit`, `/permission-fix` | Captures permission requests, tool failures (with error text and class), interrupts, and user-correction signals, plus a daily per-tool call counter; aggregates recurring failure signatures with… | hooks |
-| **autonomy** | core | - | Configure Claude as a fully autonomous Staff-level engineer who executes tasks end-to-end without asking unnecessary questions. | - |
+| **autonomy** | core | - | Confusion protocol: at a high-stakes architectural fork, stop and ask instead of guessing. | - |
 | **brainstorm** | commands | `/brainstorm` | /brainstorm - hard gate that forbids code, scaffolding, or implementation until a design spec is written and user-approved. | - |
 | **branch-guard** | core | - | Hard PreToolUse gate that blocks Edit/Write/NotebookEdit and mutating git commands (commit, add, stage, apply) while HEAD is on the repo's default branch. | settings |
 | **brand-naming** | commands | `/brand`, `/brand-check` | Slash commands for brand naming research: /brand (full naming pipeline with word exploration, domain/trademark/app store checks) and /brand-check (single-name deep verification). | - |
@@ -194,12 +195,11 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **ce-review** | commands | `/ce-review` | Unified code-review orchestrator. | compound-knowledge, pr-review-toolkit, subagent-patterns |
 | **cloud-dispatch** | workflow | `/dispatch`, `/dispatch-status`, `/dispatch-stop`, `/vm-manage` | Delegate Claude Code agent work to Hetzner Cloud VMs. | - |
 | **cloudflare** | tech-specific | - | Cloudflare-specific rules: Pages vs Workers selection, API-first Git integration, Email Service, and token scopes. | - |
-| **code-quality** | patterns | - | Code standards, testing requirements, error handling patterns, security practices, build verification, and living documents maintenance. | - |
+| **code-quality** | patterns | - | Rules on receiving code review, classifying tasks as in-circuit or out-of-circuit, treating the spec as the artifact, and the menu-gen test. | - |
 | **commands-core** | commands | `/commit`, `/cpm`, `/cpm`, `/ghi`, `/gs`, `/pr`, `/pr-description` | Essential slash commands: /commit, /pr, /cpm (commit-PR-merge), /gs (git status), /ghi (create issue). | - |
 | **commands-extra** | commands | `/audit`, `/audit`, `/checkpoint`, `/freeze`, `/guard`, `/promote-rule`, `/pwv`, `/unfreeze`, `/walkthrough` | Additional slash commands: /audit (codebase audit), /pwv (Playwright visual verify), /walkthrough (step-by-step guide), /promote-rule (promote repo rules to global), /freeze + /unfreeze + /guard… | - |
 | **commands-preamble** | workflow | - | Experimental UserPromptSubmit hook that injects a compact preamble of iron-law principles (Confusion Protocol, Completeness, Evidence Before Claims, Root Cause Before Fix) at the start of… | settings, autonomy, code-quality |
 | **commands-utility** | commands | `/ccgm-sync`, `/cws-submit`, `/user-test` | Utility commands and scripts: /cws-submit, /ccgm-sync (reverse-sync local config to CCGM), /user-test, statusline, agent-team launcher. | - |
-| **common-mistakes** | patterns | - | 8 battle-tested anti-patterns to avoid: shallow directory exploration, dependency blindness, ESLint Fast Refresh, and more. | - |
 | **compound-knowledge** | workflow | `/compound`, `/compound-refresh`, `/compound-reproject` | Team-shared learnings in docs/solutions/. | skill-authoring |
 | **copycat** | commands | `/copycat` | /copycat - analyze external Claude Code config repos to find useful patterns, rules, and techniques worth adopting into CCGM | - |
 | **cross-agent-review** | workflow | `/cross-agent-review` | Opt-in restricted Claude/Codex review with frozen evidence, bounded exchanges, reusable evidence-bound acknowledgments and reversible Codex skill setup. | - |
@@ -212,14 +212,13 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **dreaming** [BETA] | workflow | `/dream`, `/dream-apply`, `/dream-digest`, `/dream-review`, `/dream-scorecard`, `/dreaming` | Nightly, cost-capped dreaming service that mines Claude Code session transcripts for cross-session failure patterns and optimistically auto-integrates evidence-tagged memory-store changes… | hooks, self-improving, session-history |
 | **editorial-critique** | commands | `/editorial-critique` | /editorial-critique - deep editorial review of long-form writing. 8 parallel analysis passes: prose craft, AI-tell detection, argument architecture, conciseness, data verification, structure… | - |
 | **explainer-video** [BETA] | commands | `/explainer-video` | Turns a topic into a narrated, Manim-rendered .mp4, rendered headless with deterministic checks (one video and one audio stream, duration within 10 percent of the narration, one frame per scene). | - |
-| **git-workflow** | core | - | Git workflow rules: sync before history changes, rebase by default, post-merge cleanup, PR template detection, no AI attribution in commits. | - |
 | **git-worktrees** | workflow | `/git-worktrees`, `/worktree-finish`, `/worktree-start`, `/worktree-sweep` | Git worktrees as the default isolation for parallel sub-agent delegation on one machine, with a safe janitor that enforces teardown so worktrees never silently fill the disk. | - |
 | **github-protocols** | workflow | - | GitHub repository management protocols: issue-first workflow, PR conventions, label taxonomy, code review standards. | - |
 | **global-claude-md** | core | - | Slim global CLAUDE.md that serves as the root configuration reference. | - |
 | **hooks** | core | - | Python hooks that enforce git workflow rules: issue-first workflow, commit message format, branch protection, and auto-approval for file operations. | settings |
 | **ideate** | commands | `/ideate` | /ideate - structured ideation framework. | - |
 | **identity** | core | - | Two foundational context files that give Claude Code a persistent identity: soul.md (AI personality and philosophy) and human-context.md (who you are, your goals, and how you work). | - |
-| **launch** | workflow | `/launch` | A /launch skill that takes a one-page spec and reaches a deployed Cloudflare Pages site without further human input — except a one-time Cloudflare GitHub App install, which the skill stops to ask… | cloudflare, git-workflow, docs-for-agents |
+| **launch** | workflow | `/launch` | A /launch skill that takes a one-page spec and reaches a deployed Cloudflare Pages site without further human input — except a one-time Cloudflare GitHub App install, which the skill stops to ask… | cloudflare, docs-for-agents |
 | **live-testing-guard** | core | - | Keeps agent-driven live testing off the machine the operator works on. | - |
 | **make-interfaces-feel-better** | patterns | `/make-interfaces-feel-better` | Design-engineering details that compound into polished interfaces. | - |
 | **mcp-development** | tech-specific | - | Guide for building Model Context Protocol servers: project structure, tool design, error handling, testing with MCP Inspector, and evaluation patterns. | - |
@@ -239,7 +238,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **rule-authoring** | patterns | `/pressure-test` | Discipline for writing rules that hold up under pressure. | - |
 | **self-improving** | workflow | `/consolidate`, `/learnings-store`, `/reflect`, `/retro` | Meta-learning system with a structured JSONL learnings store (confidence decay, staleness, prompt-injection-filtered), automated reflection triggers, and hooks that fire at key moments (PR merge… | - |
 | **session-history** | workflow | `/recall` | Cross-platform session historian agent. | - |
-| **session-lifecycle** | workflow | `/sds` | Structured session shutdown via /sds. | multi-agent, self-improving, git-workflow |
+| **session-lifecycle** | workflow | `/sds` | Structured session shutdown via /sds. | multi-agent, self-improving |
 | **settings** | core | - | Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. | - |
 | **shadcn** | tech-specific | - | shadcn/ui component patterns: composition over custom builds, semantic theming tokens, proper form architecture, accessibility, and CLI workflow. | - |
 | **ship-readiness** | commands | `/ship-ready` | /ship-ready command: at-a-glance dashboard of what gates a merge on the current branch (failing tests, open PR count, stale branches, outdated deps, merge velocity, review freshness, unresolved… | - |
@@ -249,13 +248,13 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **statusline** | workflow | - | Compact single-line Claude Code statusline: model + effort, multi-clone identity (.env.clone), dir + git branch, context-used % with a compaction warning, session cost, and 5h/7d rate-limit bars. | - |
 | **subagent-patterns** | workflow | - | Subagent dispatch methodology: task decomposition, spec-driven delegation, pass-paths-not-contents, two-stage review (spec compliance then code quality), parallel coordination… | - |
 | **supabase** | tech-specific | - | Supabase-specific rules: API key terminology (publishable/secret), environment variable naming, migration validation, and database change workflow. | - |
-| **systematic-debugging** | patterns | `/debugging-techniques` | 4-phase root cause investigation methodology: investigate, analyze patterns, test hypotheses, implement fix. | - |
+| **systematic-debugging** | patterns | `/debugging-techniques` | A debugging-techniques skill (root-cause tracing, defense-in-depth validation, the animals-vs-ghosts model) and a path-scoped rule that replaces sleeps in tests with condition-based waiting. | - |
 | **tailwind** | tech-specific | - | Tailwind CSS v4 design system patterns: CSS-first configuration, design token hierarchy, CVA component variants, dark mode, and responsive grid systems. | - |
-| **test-driven-development** | patterns | - | Strict red-green-refactor TDD discipline. | - |
+| **test-driven-development** | patterns | - | A path-scoped rule on the five testing anti-patterns agents default to under pressure, each with a gate question. | - |
 | **test-vision** | workflow | `/e2e`, `/test-vision` | Vision-driven e2e test suite generation. | browser-automation, multi-agent |
 | **todos** | workflow | `/todo-create`, `/todo-resolve`, `/todo-triage` | File-based review-finding tracker. | skill-authoring, subagent-patterns |
-| **verification** | patterns | - | Evidence-before-claims methodology. | - |
-| **writing-system** | patterns | `/rewrite` | Orwell's six writing rules (1946) as an always-on prose standard for docs, PR text, commit messages, reports, and copy, plus a /rewrite command that applies them to existing text. | - |
+| **verification** | patterns | - | ccgm-verify-baseline, which records failing checks before work starts and gates on new failures, plus a path-scoped rule for re-verifying when config files change. | - |
+| **writing-system** | patterns | `/rewrite` | A /rewrite command that applies Orwell's six writing rules (1946) to existing text, plus a stdlib prose linter (ccgm-prose-lint) for sentence and paragraph length. | - |
 | **xplan** | workflow | `/etp`, `/xplan`, `/xplan-resume`, `/xplan-status`, `/xplana` | Research, planning and execution with an upfront choice of 1–3 adversarial reviews, default one. | multi-agent, adversarial-review, cross-agent-review |
 | **youtube-transcripts** | commands | `/transcript` | /transcript <url> grabs a YouTube transcript via yt-dlp AND dispatches a subagent to produce an opinionated implications doc against your project memory. | - |
 <!-- /ccgm:generated readme-catalog -->
@@ -322,7 +321,7 @@ Every module has its own README with copy-paste instructions. Browse `modules/` 
 ```bash
 # Example: install the autonomy module
 mkdir -p ~/.claude/rules
-cp modules/autonomy/rules/autonomy.md ~/.claude/rules/
+cp modules/autonomy/rules/confusion-protocol.md ~/.claude/rules/
 
 # Example: install core commands
 mkdir -p ~/.claude/commands
@@ -367,7 +366,7 @@ The `docs/` directory contains comprehensive documentation:
 |----------|-------------|
 | [Getting Started](docs/getting-started.md) | Installation walkthrough, first session, prerequisites |
 | [Install via Agent](docs/install-via-agent.md) | Per-preset paste-blocks and how to dry-run them safely |
-| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->82<!-- /ccgm:generated module-count --> modules |
+| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->80<!-- /ccgm:generated module-count --> modules |
 | [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->104<!-- /ccgm:generated command-count --> slash commands and skills |
 | [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->38<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
 | [Presets](docs/presets.md) | Preset breakdowns and recommendations |

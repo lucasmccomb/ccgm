@@ -4,21 +4,18 @@
   "hook_denial_modules": {
     "hook_denial_branch_guard": "branch-guard",
     "hook_denial_advisor_guard": "advisor-mode",
-    "hook_denial_git_workflow": "git-workflow"
+    "hook_denial_git_workflow": "hooks"
   },
   "by_cmd_head": {
-    "git": ["git-workflow"],
-    "gh": ["git-workflow"],
     "wrangler": ["cloudflare"],
     "supabase": ["supabase"]
   },
   "by_error_class": {
-    "zsh_no_matches": ["code-quality", "common-mistakes"],
-    "zsh_not_found": ["code-quality", "common-mistakes"],
-    "command_not_found": ["code-quality", "common-mistakes"],
-    "no_such_file": ["code-quality", "common-mistakes"],
-    "permission_denied": ["code-quality", "common-mistakes"],
-    "pathspec_no_match": ["git-workflow"],
+    "zsh_no_matches": ["code-quality"],
+    "zsh_not_found": ["code-quality"],
+    "command_not_found": ["code-quality"],
+    "no_such_file": ["code-quality"],
+    "permission_denied": ["code-quality"],
     "harness_worktree_isolation": ["subagent-patterns", "multi-agent"]
   },
   "keyword_stopwords": [

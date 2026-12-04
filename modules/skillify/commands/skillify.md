@@ -5,7 +5,7 @@ Take what just worked in this session and turn it into a permanent skill: a comm
 ## When to Use
 
 - A multi-step process just worked in conversation and is likely to recur (OAuth setup, a deploy dance, a verification ritual)
-- The agent made a mistake that shouldn't be possible to repeat (wrong side of a latent/deterministic divide — see `rules/latent-vs-deterministic.md` if installed)
+- The agent made a mistake that shouldn't be possible to repeat (wrong side of a latent/deterministic divide)
 - The user said something like "remember this" or "make it a skill" or "skillify it"
 
 If the thing to capture is a single prose lesson rather than an executable workflow, prefer `/reflect` instead.
@@ -27,7 +27,7 @@ Classify every step in the workflow:
 - **Latent** — needs judgment (summarizing, picking an approach, handling open-ended input)
 - **Deterministic** — one right answer given inputs (arithmetic, parsing, file lookups, format conversions)
 
-If `rules/latent-vs-deterministic.md` is installed, follow it strictly. Deterministic steps must become scripts; latent steps stay in the skill's prose.
+Deterministic steps must become scripts; latent steps stay in the skill's prose.
 
 ### Phase 2: Capture the RED Baseline (Gate)
 

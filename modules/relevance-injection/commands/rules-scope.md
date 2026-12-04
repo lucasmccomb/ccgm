@@ -65,7 +65,7 @@ reviewable, committable artifact.
 ## Safety rules (this is what makes exclusion safe to automate)
 
 - **Never proposes a `PINNED_FLOOR` module's rules.** `PINNED_FLOOR` is the
-  seven `SAFETY_CORE_TIERS` modules (`git-workflow`, `hooks`, `autonomy`,
+  six `SAFETY_CORE_TIERS` modules (`hooks`, `autonomy`,
   `test-driven-development`, `verification`, `systematic-debugging`,
   `subagent-patterns`) plus `identity`, `live-testing-guard`,
   and `branch-guard` — derived from

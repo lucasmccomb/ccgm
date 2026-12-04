@@ -276,7 +276,7 @@ git commit -m "Initial scaffold: <framework> via /launch"
 
 Notes:
 
-- The first commit message MUST NOT include any AI attribution. Per `git-workflow.md`, no `Co-Authored-By` Claude/AI/Anthropic, no "Generated with Claude Code" footer.
+- The first commit message MUST NOT include any AI attribution. No `Co-Authored-By` Claude/AI/Anthropic, no "Generated with Claude Code" footer; the `enforce-git-workflow` hook blocks them.
 - The `AGENTS.md` is the agent-native counterpart to `README.md`. Per the `docs-for-agents` rule, any project that an agent will install/build/test/deploy/debug should have one. The skill writes it as part of scaffolding so the deployed project is born agent-native.
 - For `static` projects, Phase 3 produces just the `AGENTS.md` and `.gitignore`; Phase 4 writes `index.html` and any other source files.
 

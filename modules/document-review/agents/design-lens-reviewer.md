@@ -28,7 +28,7 @@ The caller passes:
 - **Mixed responsibilities** - A single module, function, or endpoint doing two fundamentally different things that will want to change on different axes
 - **Awkward data flow** - Data taking a roundabout path between components; state threaded through unrelated layers; duplicated transforms at multiple levels
 - **Unnecessary state** - Mutable state where immutable would work; cached values that can be recomputed; state machines with phantom states
-- **Bolt-on integration** - The change is being grafted onto an existing surface in a way that the existing surface was not designed to accommodate; a more elegant shape would emerge from redesigning with the change as a foundational assumption (see `modules/code-quality/rules/change-philosophy.md`)
+- **Bolt-on integration** - The change is being grafted onto an existing surface in a way that the existing surface was not designed to accommodate; a more elegant shape would emerge from redesigning with the change as a foundational assumption
 - **Backwards-incompatible in a fixable way** - Breaking changes that would be unnecessary with a slightly different approach
 - **Naming that hides intent** - Names that describe the implementation rather than the purpose; name reuse across layers that makes the call stack confusing
 - **Over-layered architecture** - Three layers where one or two would serve the current needs

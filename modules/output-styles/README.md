@@ -6,12 +6,11 @@ Delivers CCGM's always-on **tone** rules as Claude Code *output styles* — a sy
 
 Installs two output styles:
 
-**`CCGM Terse`** (`output-styles/ccgm-terse.md`) consolidates the three tone-shaping behaviors CCGM otherwise spreads across always-loaded rules, plus an Actionability layer (numbered steps, state restated each turn, one concrete next action, testable win reporting, concrete time estimates, 5-item list cap):
+**`CCGM Terse`** (`output-styles/ccgm-terse.md`) consolidates tone-shaping behaviors CCGM otherwise spreads across always-loaded rules, plus an Actionability layer (numbered steps, state restated each turn, one concrete next action, testable win reporting, concrete time estimates, 5-item list cap):
 
 | Behavior | Source rule (still shipped) |
 |----------|-----------------------------|
 | Terse, action-first communication | `identity` → `rules/soul.md` (Communication Style) |
-| Autonomous, end-to-end execution | `autonomy` → `rules/autonomy.md` |
 | Clean copy-paste output (fenced blocks, never blockquotes) | `output-formatting` → `rules/copy-paste-output.md` |
 
 **`CCGM ADHD`** (`output-styles/ccgm-adhd.md`) is the full-strength version of the actionability rules, shaped for a reader with ADHD: every response leads with the next doable action, multi-step work is numbered and its state restated every turn, wins are shown in testable terms, lists cap at 5, and a pre-send check strips announcing openers and recapping closers. Includes explicit override conditions (explanations, destructive actions, debug spirals, real ambiguity). Adapted from [`ayghri/i-have-adhd`](https://github.com/ayghri/i-have-adhd) (MIT), itself loosely based on *The Adult ADHD Tool Kit* (Ramsay & Rostain).
@@ -26,7 +25,7 @@ For stable, always-on *tone* instructions — which never change mid-session —
 
 ## The Tradeoff
 
-This module **does not delete** the source rules in `identity`, `autonomy`, or `output-formatting`. It offers a styled alternative, so you choose between two delivery mechanisms:
+This module **does not delete** the source rules in `identity` or `output-formatting`. It offers a styled alternative, so you choose between two delivery mechanisms:
 
 | | Always-loaded rules (default) | Output style (this module) |
 |---|---|---|
@@ -56,4 +55,4 @@ Then select **CCGM Terse** or **CCGM ADHD** via `/config` in Claude Code.
 
 ## Dependencies
 
-None. Standalone; complements (does not require) `identity`, `autonomy`, and `output-formatting`.
+None. Standalone; complements (does not require) `identity` and `output-formatting`.

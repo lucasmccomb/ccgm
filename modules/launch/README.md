@@ -31,7 +31,6 @@ cp modules/launch/examples/sample-spec.md ~/.claude/skills/launch/examples/sampl
 ## Dependencies
 
 - `cloudflare` — encodes the Git-integration rule the skill must respect. The skill never runs `wrangler pages deploy <new-name>` for project creation; it creates the project via the Pages API by default and stops only if the one-time GitHub App precondition is unmet. See the constraint section below.
-- `git-workflow` — branch-from-origin/main, no AI attribution, PR template discipline.
 - `docs-for-agents` — Phase 3 of the skill scaffolds an `AGENTS.md` next to the project README so the deployed project is itself agent-native.
 
 ## Usage
@@ -66,7 +65,7 @@ The single most expensive Cloudflare mistake is creating a direct-upload Pages p
 
 ### No AI attribution
 
-Per `git-workflow.md`: no `Co-Authored-By` Claude/AI/Anthropic trailers, no "Generated with Claude Code" footers in commits or PR bodies. The human is the author; the agent is a tool.
+No `Co-Authored-By` Claude/AI/Anthropic trailers, no "Generated with Claude Code" footers in commits or PR bodies. The human is the author; the agent is a tool. The `enforce-git-workflow` hook (hooks module) blocks them in commit messages.
 
 ### Spec is the input contract
 

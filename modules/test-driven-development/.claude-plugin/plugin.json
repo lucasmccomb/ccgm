@@ -3,7 +3,7 @@
   "author": {
     "name": "CCGM"
   },
-  "description": "Strict red-green-refactor TDD discipline. No production code without a failing test first. Enforces test-first methodology for all new features and bug fixes.",
+  "description": "A path-scoped rule on the five testing anti-patterns agents default to under pressure, each with a gate question.",
   "displayName": "Test-Driven Development",
   "hooks": {
     "SessionStart": [

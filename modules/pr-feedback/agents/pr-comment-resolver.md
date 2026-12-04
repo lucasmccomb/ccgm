@@ -54,7 +54,7 @@ Do not silently expand scope.
 
 ### 4. Verify
 
-Run the project's verification before claiming completion - lint, type-check, tests as appropriate. See `modules/verification/rules/verification.md` for the evidence requirement. If the project has a standard pre-push command, run that.
+Run the project's verification before claiming completion - lint, type-check, tests as appropriate. If the project has a standard pre-push command, run that.
 
 If verification fails on something unrelated to your change (a pre-existing flake), report it in your `DONE_WITH_CONCERNS` envelope; do not fix unrelated failures in this run.
 
