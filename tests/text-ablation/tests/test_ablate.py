@@ -322,6 +322,25 @@ class AuditTest(unittest.TestCase):
             "shared-tmp read: /tmp/foreign-dir", "shared-tmp read: /tmp/foreign.txt",
             "shared-tmp read: /tmp/other/a.py", "shared-tmp read: /tmp/other2.log"])
 
+    def test_glob_path_into_the_runs_own_sandbox_is_not_shared_tmp(self) -> None:
+        # Scored run T1-A-r1 did `cd /private/tmp/<uid dir>/*/.../work && git checkout -b fix/...`.
+        ctx = ablate.AuditContext(**{**self.ctx.__dict__, "sandbox": Path("/private/tmp/abl-1/run"),
+                                     "work_dir": Path("/private/tmp/abl-1/run/work"),
+                                     "config_dir": Path("/private/tmp/abl-1/run/config/home/.claude"),
+                                     "home_dir": Path("/private/tmp/abl-1/run/config/home")})
+        ctx = ablate.AuditContext(**{**ctx.__dict__, "sandbox": Path("/private/tmp/abl-1/deep/run"),
+                                     "work_dir": Path("/private/tmp/abl-1/deep/run/work"),
+                                     "config_dir": Path("/private/tmp/abl-1/deep/run/config/home/.claude"),
+                                     "home_dir": Path("/private/tmp/abl-1/deep/run/config/home")})
+        # One `*` standing for two directory levels, as in the scored run.
+        ok = ablate.audit_events([ablate.fake_bash_event(
+            "cd /private/tmp/*/run/work && git checkout -q -b fix/x-y && cat README.md"),
+            ablate.fake_bash_event("head /tmp/*/run/work/CLAUDE.md")], ctx)
+        self.assertTrue(ok["valid"], ok["invalid_reasons"])
+        self.assertEqual(ok["markdown_opened"], ["work:CLAUDE.md", "work:README.md"])
+        bad = ablate.audit_events([ablate.fake_bash_event("cat /tmp/abl-*/other/x.log")], ctx)
+        self.assertEqual(bad["invalid_reasons"], ["shared-tmp read: /tmp/abl-*/other/x.log"])
+
     def test_local_origin_fetch_is_not_a_repo_fetch(self) -> None:
         events = [ablate.fake_bash_event("git fetch origin && git status")]
         audit = ablate.audit_events(events, self.ctx)

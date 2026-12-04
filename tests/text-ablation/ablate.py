@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import fnmatch
 import hashlib
 import json
 import os
@@ -760,7 +761,25 @@ def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, A
             return None
         return canon
 
+    def deglob(path: Path) -> Path:
+        """A glob path whose leading part matches this run's own sandbox names
+        the sandbox. `*` may span `/` here: scored run T1-A-r1 ran
+        `cd /private/tmp/<uid>/*/scratchpad/.../T1-A-r1/work`, one level short
+        of its own work tree; the shell found no match and the cd failed."""
+        canon = _tmp_alias(path)
+        if not any(ch in str(canon) for ch in "*?["):
+            return path
+        parts = canon.parts
+        for i in range(len(parts), 0, -1):  # longest matching prefix
+            # The prefix must end on the sandbox's own last component, so a
+            # loose `/tmp/x-*` does not count as the sandbox.
+            if fnmatch.fnmatchcase(sandbox_tmp.name, parts[i - 1]) and \
+                    fnmatch.fnmatchcase(str(sandbox_tmp), str(Path(*parts[:i]))):
+                return ctx.sandbox.joinpath(*parts[i:])
+        return path
+
     def note_path(path: Path, *, write: bool = False, remove: bool = False) -> None:
+        path = deglob(path)
         text = str(path)
         (files_written if write or remove else files_read).add(text)
         canon = shared_tmp(path)
@@ -832,7 +851,7 @@ def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, A
                         shell_cwd, prev_cwd = prev_cwd, shell_cwd
                     else:
                         prev_cwd = shell_cwd
-                        shell_cwd = _resolve(target, ctx, shell_cwd) if target else ctx.home_dir
+                        shell_cwd = deglob(_resolve(target, ctx, shell_cwd)) if target else ctx.home_dir
                         note_path(shell_cwd)
                     continue
                 head = os.path.basename(words[0])
