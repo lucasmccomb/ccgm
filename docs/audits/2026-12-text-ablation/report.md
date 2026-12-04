@@ -77,4 +77,3 @@ Every run changed `start.sh` and `tests/test-installer.sh`. The follow-up is a t
 - Two extra runs, T1-A-r4 and T2-C-r6, were launched on audit false positives. They are valid but unused.
 - The transcript audit cannot see inside quoted command substitutions.
 - Rules whose triggers cannot occur in a headless, single-agent run were not judged. The list is in `preregistration.md`.
-- The usage data comes from local session transcripts over a window of about nine weeks (September to December 2026). `usage.tsv` keeps only artifacts that exist in the CCGM modules directory. Plugin and built-in names are dropped.
