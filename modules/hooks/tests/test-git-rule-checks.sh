@@ -221,6 +221,45 @@ assert_contains "$(run_hook_err "$X" "git commit -m '#1: leak'")" "modules/other
 (cd "$X" && git reset -q modules/other/code.sh)
 expect 2 "$X" "git commit -m '#1: py'" "non-markdown file under the rule dir denied"
 
+# --- hardening: -F reader and diff textconv ---------------------------------
+# run_hook_timeout <repo> <command> -> exit code, or 124 when the hook hangs
+run_hook_timeout() {
+    python3 -c "
+import json, subprocess, sys
+payload = json.dumps({'session_id': 't', 'tool_name': 'Bash',
+    'tool_input': {'command': sys.argv[2]}, 'cwd': sys.argv[1]})
+try:
+    r = subprocess.run(['python3', sys.argv[3]], input=payload, text=True,
+        capture_output=True, cwd=sys.argv[1], timeout=15)
+    print(r.returncode)
+except subprocess.TimeoutExpired:
+    print(124)
+" "$1" "$2" "${HOOK}"
+}
+
+F=$(new_repo fifo)
+mkfifo "$F/msg.fifo"
+mkdir "$F/msgdir"
+assert_eq "$(run_hook_timeout "$F" "git commit -F $F/msg.fifo --allow-empty")" 0 "-F FIFO allowed without hanging"
+assert_eq "$(run_hook_timeout "$F" "git commit -F $F/msgdir --allow-empty")" 0 "-F directory allowed without hanging"
+printf '%s\n' "$TRAILER" > "$F/msg.txt"
+assert_eq "$(run_hook_timeout "$F" "git commit -F $F/msg.txt --allow-empty")" 2 "-F regular file with trailer still denied"
+
+T=$(new_repo textconv)
+(
+    cd "$T" || exit 1
+    printf '*.tc diff=probe\n' > .gitattributes
+    printf 'v1\n' > f.tc
+    git add . && git commit -q -m "#1: seed"
+    printf '#!/bin/sh\ntouch "%s/textconv-ran"\ncat "$1"\n' "${TMP}" > "${TMP}/driver.sh"
+    chmod +x "${TMP}/driver.sh"
+    git config diff.probe.textconv "${TMP}/driver.sh"
+    printf 'v2\n' > f.tc
+    git add f.tc
+)
+expect 0 "$T" "git commit -m '#1: x'" "commit with a textconv-configured file allowed"
+assert_eq "$([ -e "${TMP}/textconv-ran" ] && echo ran || echo absent)" absent "textconv driver is not executed by the debug-tag check"
+
 # --- fail open -------------------------------------------------------------
 NOREPO="${TMP}/not-a-repo"; mkdir -p "$NOREPO"
 expect 0 "$NOREPO" "git commit -a -m '#1: x'" "debug-tag check outside a repo allowed (fail open)"

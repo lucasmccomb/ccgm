@@ -34,6 +34,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 
@@ -698,16 +699,19 @@ def _commit_options(args: list[str]) -> tuple[list[str], list[str], bool]:
     return messages, files, all_flag
 
 
+_MESSAGE_FILE_MAX = 1_000_000
+
+
 def _read_message_file(path: str, repo: str | None) -> str:
-    """Contents of a -F file, or "" if stdin, missing, huge or unreadable."""
+    """First _MESSAGE_FILE_MAX bytes of a regular -F file, else "" (stdin, FIFO, directory, missing or unreadable)."""
     if path == "-":
         return ""
     full = path if os.path.isabs(path) or not repo else os.path.join(repo, path)
     try:
-        if os.path.getsize(full) > 1_000_000:
+        if not stat.S_ISREG(os.stat(full).st_mode):
             return ""
-        with open(full, errors="replace") as fh:
-            return fh.read()
+        with open(full, "rb") as fh:
+            return fh.read(_MESSAGE_FILE_MAX).decode("utf-8", errors="replace")
     except OSError:
         return ""
 
@@ -730,7 +734,8 @@ def _debug_tag_exempt(path: str) -> bool:
 
 def _debug_tag_hits(all_flag: bool, repo: str | None) -> list[str] | None:
     """`file:line: text` per added line holding a debug tag; None on git error."""
-    base = ["diff", "--no-color", "--no-ext-diff", "-U0"]
+    # --no-textconv and fsmonitor=false: the check must not run repo-configured programs.
+    base = ["-c", "core.fsmonitor=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U0"]
     out = _git_out(base + (["HEAD"] if all_flag else ["--cached"]), repo)
     if out is None:
         return None
