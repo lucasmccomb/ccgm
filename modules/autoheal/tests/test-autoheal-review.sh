@@ -56,10 +56,10 @@ ORIGIN="${TMP}/origin.git"
 SRC="${TMP}/src"
 git init -q --bare -b main "${ORIGIN}"
 git init -q -b main "${SRC}"
-mkdir -p "${SRC}/modules/git-workflow/rules" "${SRC}/tests"
+mkdir -p "${SRC}/modules/shell-tips/rules" "${SRC}/tests"
 touch "${SRC}/start.sh"
-printf '# Git Workflow\n\n## Shell Quoting\n\nKeep commands simple.\n\n## Branches\n\nBranch first.\n' \
-    > "${SRC}/modules/git-workflow/rules/git-workflow.md"
+printf '# Shell Tips\n\n## Shell Quoting\n\nKeep commands simple.\n\n## Branches\n\nBranch first.\n' \
+    > "${SRC}/modules/shell-tips/rules/shell-tips.md"
 printf '#!/usr/bin/env bash\nexit 0\n' > "${SRC}/tests/test-no-personal-data.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "${SRC}/tests/test-modules.sh"
 git -C "${SRC}" add -A
@@ -127,7 +127,7 @@ seed() {
 import datetime as dt, json, os
 import draft_proposals as dp
 src = os.environ["SRC"]; ah = os.environ["CCGM_AUTOHEAL_DIR"]
-target = "modules/git-workflow/rules/git-workflow.md"
+target = "modules/shell-tips/rules/shell-tips.md"
 old = open(os.path.join(src, target)).read()
 new = dp.insert_under_heading(old, "Shell Quoting", ["- Quote any argument that holds `==` or `*` in zsh."])
 diff = dp.unified_diff(target, old, new)
@@ -139,7 +139,7 @@ def row(i, days_old, **kw):
                       "first_seen": "2026-09-01", "last_seen": "2026-09-12", "calls": 900,
                       "rate_per_100_calls": 1.3,
                       "samples": ["zsh: no matches found: ==", "zsh: no matches found: *.log", "third sample"]},
-         "title": "echo zsh_no_match: add a rule to git-workflow.md", "target": target,
+         "title": "echo zsh_no_match: add a rule to shell-tips.md", "target": target,
          "anchor": "Shell Quoting", "insert_markdown": "- Quote any argument that holds `==` or `*` in zsh.",
          "diff": diff,
          "generated_at": (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=days_old)).isoformat()}
@@ -197,7 +197,7 @@ q = item["question"]["questions"][0]
 text = q["question"]
 for needle in ("Bash", "echo", "zsh_no_match", "12", "4 sessions", "2026-09-01", "2026-09-12",
                "zsh: no matches found: ==", "zsh: no matches found: *.log",
-               "modules/git-workflow/rules/git-workflow.md", "Shell Quoting"):
+               "modules/shell-tips/rules/shell-tips.md", "Shell Quoting"):
     if needle not in text:
         problems.append("question lacks " + needle)
 if "third sample" in text:
@@ -249,7 +249,7 @@ assert_eq "$(git -C "${ORIGIN}" log refs/snapshots/aaaaaaaaaaaa -1 --format=%s)"
 msg="$(git -C "${ORIGIN}" log refs/snapshots/aaaaaaaaaaaa -1 --format=%B)"
 assert_eq "$(contains "${msg}" "Autoheal-Id: aaaaaaaaaaaa")" "yes" "t3: commit trailer Autoheal-Id"
 assert_eq "$(contains "${msg}" "Autoheal-Signature: Bash|echo|zsh_no_match")" "yes" "t3: commit trailer Autoheal-Signature"
-assert_eq "$(git -C "${ORIGIN}" show refs/snapshots/aaaaaaaaaaaa:modules/git-workflow/rules/git-workflow.md | grep -c 'Quote any argument')" "1" "t3: pushed branch holds the rule"
+assert_eq "$(git -C "${ORIGIN}" show refs/snapshots/aaaaaaaaaaaa:modules/shell-tips/rules/shell-tips.md | grep -c 'Quote any argument')" "1" "t3: pushed branch holds the rule"
 assert_eq "$(git -C "${ORIGIN}" rev-parse main)" "$(git -C "${SRC}" rev-parse origin/main)" "t3: origin main untouched by the push"
 log="$(cat "${GHLOG}")"
 assert_eq "$(echo "${log}" | grep -c '^pr create')" "1" "t3: one gh pr create"
@@ -297,8 +297,8 @@ seed
 printf -- '- Use single quotes around `==` in zsh.\n' > "${TMP}/edit.md"
 out="$(review apply aaaaaaaaaaaa --insert-file "${TMP}/edit.md")"; rc=$?
 assert_eq "${rc}" "0" "t5: edited apply exits 0"
-assert_eq "$(git -C "${ORIGIN}" show refs/snapshots/aaaaaaaaaaaa:modules/git-workflow/rules/git-workflow.md | grep -c 'single quotes')" "1" "t5: edited text is what was pushed"
-assert_eq "$(git -C "${ORIGIN}" show refs/snapshots/aaaaaaaaaaaa:modules/git-workflow/rules/git-workflow.md | grep -c 'Quote any argument')" "0" "t5: the original text is not"
+assert_eq "$(git -C "${ORIGIN}" show refs/snapshots/aaaaaaaaaaaa:modules/shell-tips/rules/shell-tips.md | grep -c 'single quotes')" "1" "t5: edited text is what was pushed"
+assert_eq "$(git -C "${ORIGIN}" show refs/snapshots/aaaaaaaaaaaa:modules/shell-tips/rules/shell-tips.md | grep -c 'Quote any argument')" "0" "t5: the original text is not"
 assert_eq "$(row_of aaaaaaaaaaaa | jget 'd["state"], d.get("edited")')" "applied True" "t5: row applied and marked edited"
 seed
 python3 -c "print('\n'.join('- line %d' % n for n in range(9)))" > "${TMP}/long.md"

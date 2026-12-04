@@ -24,7 +24,7 @@
     "id": {
       "type": "string",
       "minLength": 1,
-      "description": "uuid4 hex[:12], assigned by dream_analyze.py (deterministic bookkeeping, never trusted from the model -- latent-vs-deterministic rule)."
+      "description": "uuid4 hex[:12], assigned by dream_analyze.py (deterministic bookkeeping, never trusted from the model)."
     },
     "kind": {
       "type": "string",

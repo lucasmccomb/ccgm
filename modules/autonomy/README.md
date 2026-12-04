@@ -1,30 +1,22 @@
 # autonomy
 
-Configure Claude as a fully autonomous Staff-level engineer who executes tasks end-to-end without asking unnecessary questions.
+Confusion protocol: at a high-stakes architectural fork, stop and ask instead of guessing.
 
 ## What It Does
 
-This module installs rule files that instruct Claude to:
-
-- Execute commands directly instead of telling you what to run
-- Fix problems, chain operations, and debug issues without stopping to ask
-- Only ask the user when genuinely blocked (missing credentials, ambiguous product decisions, destructive actions)
-- Prompt with a call to action after completing tasks instead of just summarizing
-- Stop and ask at true architectural forks via the Confusion Protocol (instead of guessing)
+This module installs a rule file that instructs Claude to stop and ask at true architectural forks (two plausible architectures, contradictory codebase patterns, unclear destructive scope, missing context that changes the approach) and to present two or three options instead of picking one.
 
 ## Manual Installation
 
-Copy the rule files into your Claude configuration:
+Copy the rule file into your Claude configuration:
 
 ```bash
 # Global (all projects)
 mkdir -p ~/.claude/rules
-cp rules/autonomy.md ~/.claude/rules/autonomy.md
 cp rules/confusion-protocol.md ~/.claude/rules/confusion-protocol.md
 
 # Project-level
 mkdir -p .claude/rules
-cp rules/autonomy.md .claude/rules/autonomy.md
 cp rules/confusion-protocol.md .claude/rules/confusion-protocol.md
 ```
 
@@ -32,5 +24,4 @@ cp rules/confusion-protocol.md .claude/rules/confusion-protocol.md
 
 | File | Description |
 |------|-------------|
-| `rules/autonomy.md` | Rule file with autonomy instructions and anti-patterns |
 | `rules/confusion-protocol.md` | Structured ambiguity escalation for high-stakes architectural forks |

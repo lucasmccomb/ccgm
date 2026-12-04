@@ -182,7 +182,7 @@ In `autofix` and `interactive` modes, stage only the touched `docs/solutions/**`
 compound-refresh: {kept} kept, {updated} updated, {consolidated} consolidated, {replaced} replaced, {deleted} deleted
 ```
 
-Do not mix refresh changes with code or config changes. If the working tree has unrelated staged changes, prompt the user to commit or stash (commit - see `git-workflow` rules about never stashing) before running.
+Do not mix refresh changes with code or config changes. If the working tree has unrelated staged changes, prompt the user to commit or stash (commit, never stash) before running.
 
 ## Anti-Patterns
 

@@ -93,6 +93,5 @@ Stop and run the checklist if you catch yourself:
 ## Cross-References
 
 - `subagent-patterns.md` — the two-stage review that contains Stage 2 implementer output
-- `verification.md` — evidence-before-claims; a vetting record is evidence, a vendor claim is not
 - `config-change-detection.md` — the hash-marker pattern for re-verification on config drift
 - the `git-worktrees` skill — the isolation mechanism for Stage 1/2 sandboxing

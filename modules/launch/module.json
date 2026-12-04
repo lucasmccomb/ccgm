@@ -4,7 +4,7 @@
   "description": "A /launch skill that takes a one-page spec and reaches a deployed Cloudflare Pages site without further human input — except a one-time Cloudflare GitHub App install, which the skill stops to ask for only if it's missing. Inspired by Karpathy's Sequoia talk: 'I would hope that I could give a prompt to an LLM, build menu gen, and then I didn't have to touch anything and it's deployed in that same way on the internet.' The skill is the forcing function that surfaces every place CCGM/CF infra is still human-shaped.",
   "category": "workflow",
   "scope": ["global"],
-  "dependencies": ["cloudflare", "git-workflow", "docs-for-agents"],
+  "dependencies": ["cloudflare", "docs-for-agents"],
   "files": {
     "skills/launch/SKILL.md": {
       "target": "skills/launch/SKILL.md",

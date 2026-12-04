@@ -65,13 +65,13 @@ class TokenizerTests(unittest.TestCase):
 class CorpusSourceTests(TmpTestCase):
     def test_rules_follow_symlinks_and_are_split_into_paragraphs_with_source_paths(self):
         real = self.write(
-            self.root / "elsewhere" / "branch-guard.md",
+            self.root / "elsewhere" / "guard-notes.md",
             f"# Branch Guard\n\n{RULE_PARAGRAPH}\n\nSecond paragraph about escape hatches and allowlists.\n",
         )
-        (self.claude / "rules" / "branch-guard.md").symlink_to(real)
+        (self.claude / "rules" / "guard-notes.md").symlink_to(real)
         corpus = lc.build_corpus("repo", cwds=[], roots=self.roots)
         sources = {u.source for u in corpus.units if u.category == "rule"}
-        self.assertEqual(sources, {str(self.claude / "rules" / "branch-guard.md")})
+        self.assertEqual(sources, {str(self.claude / "rules" / "guard-notes.md")})
         self.assertTrue(any("default branch" in u.text for u in corpus.units))
 
     def test_claude_md_chain_walks_up_from_each_cwd_and_includes_user_file(self):
@@ -200,7 +200,7 @@ class PendingForReduceTests(TmpTestCase):
 
 class PrefilterTests(TmpTestCase):
     def corpus(self):
-        self.write(self.claude / "rules" / "branch-guard.md", f"# Branch Guard\n\n{RULE_PARAGRAPH}\n")
+        self.write(self.claude / "rules" / "guard-notes.md", f"# Branch Guard\n\n{RULE_PARAGRAPH}\n")
         return lc.build_corpus("repo", cwds=[], roots=self.roots)
 
     def cand(self, content, *excerpts):
@@ -219,7 +219,7 @@ class PrefilterTests(TmpTestCase):
         kept, dropped = lc.prefilter_candidates([para], corpus, threshold=0.6, hook_names=set())
         self.assertEqual(kept, [])
         self.assertEqual(dropped[0]["reason"], lc.ALREADY_ENCODED)
-        self.assertEqual(dropped[0]["source"], str(self.claude / "rules" / "branch-guard.md"))
+        self.assertEqual(dropped[0]["source"], str(self.claude / "rules" / "guard-notes.md"))
         self.assertEqual(dropped[0]["category"], "rule")
 
     def test_novel_candidate_passes_and_carries_top_snippets(self):

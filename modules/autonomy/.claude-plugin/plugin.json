@@ -3,7 +3,7 @@
   "author": {
     "name": "CCGM"
   },
-  "description": "Configure Claude as a fully autonomous Staff-level engineer who executes tasks end-to-end without asking unnecessary questions.",
+  "description": "Confusion protocol: at a high-stakes architectural fork, stop and ask instead of guessing.",
   "displayName": "Full Autonomy",
   "hooks": {
     "SessionStart": [

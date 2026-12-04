@@ -3,8 +3,8 @@
 # functions only and runs nothing.
 #
 #   fx_repo <dir>                   git repo shaped like CCGM: start.sh plus
-#                                   modules/{code-quality,common-mistakes,
-#                                   git-workflow,cloudflare,branch-guard}/rules
+#                                   modules/{code-quality,example-patterns,
+#                                   shell-tips,cloudflare,branch-guard}/rules
 #   fx_home <home> <repo>           HOME whose ~/.claude/rules/*.md symlink
 #                                   into the repo (what `start.sh` installs)
 #   fx_err <class>                  error text that classifies as <class>
@@ -23,8 +23,8 @@ fx_repo() {
     local dir="$1"
     mkdir -p "${dir}/modules"
     printf '#!/usr/bin/env bash\n' > "${dir}/start.sh"
-    mkdir -p "${dir}/modules/code-quality/rules" "${dir}/modules/common-mistakes/rules" \
-             "${dir}/modules/git-workflow/rules" "${dir}/modules/cloudflare/rules" \
+    mkdir -p "${dir}/modules/code-quality/rules" "${dir}/modules/example-patterns/rules" \
+             "${dir}/modules/shell-tips/rules" "${dir}/modules/cloudflare/rules" \
              "${dir}/modules/branch-guard/rules"
     cat > "${dir}/modules/code-quality/rules/code-quality.md" <<'EOF'
 # Code Quality Standards
@@ -42,8 +42,8 @@ Choose the simplest implementation that fully meets the requirements.
 
 Write tests for new features.
 EOF
-    cat > "${dir}/modules/common-mistakes/rules/common-mistakes.md" <<'EOF'
-# Common Mistakes to Avoid
+    cat > "${dir}/modules/example-patterns/rules/example-patterns.md" <<'EOF'
+# Example Patterns
 
 ## 1. Branching Without Checking Open PRs
 
@@ -53,8 +53,8 @@ Run `gh pr list --state open` first.
 
 Add an entry when a pattern cost 30 minutes.
 EOF
-    cat > "${dir}/modules/git-workflow/rules/git-workflow.md" <<'EOF'
-# Git Workflow
+    cat > "${dir}/modules/shell-tips/rules/shell-tips.md" <<'EOF'
+# Shell Tips
 
 ## Never Stash
 

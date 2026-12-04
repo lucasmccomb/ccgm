@@ -1,15 +1,11 @@
 {
   "name": "code-quality",
   "displayName": "Code Quality Standards",
-  "description": "Code standards, testing requirements, error handling patterns, security practices, build verification, and living documents maintenance.",
+  "description": "Rules on receiving code review, classifying tasks as in-circuit or out-of-circuit, treating the spec as the artifact, and the menu-gen test.",
   "category": "patterns",
   "scope": ["global", "project"],
   "dependencies": [],
   "files": {
-    "rules/code-quality.md": { "target": "rules/code-quality.md", "type": "rule", "template": false },
-    "rules/change-philosophy.md": { "target": "rules/change-philosophy.md", "type": "rule", "template": false },
-    "rules/latent-vs-deterministic.md": { "target": "rules/latent-vs-deterministic.md", "type": "rule", "template": false },
-    "rules/completeness.md": { "target": "rules/completeness.md", "type": "rule", "template": false },
     "rules/receiving-code-review.md": { "target": "rules/receiving-code-review.md", "type": "rule", "template": false },
     "rules/in-the-circuits.md": { "target": "rules/in-the-circuits.md", "type": "rule", "template": false },
     "rules/spec-is-the-artifact.md": { "target": "rules/spec-is-the-artifact.md", "type": "rule", "template": false },

@@ -3,20 +3,8 @@
   "author": {
     "name": "CCGM"
   },
-  "description": "Orwell's six writing rules (1946) as an always-on prose standard for docs, PR text, commit messages, reports, and copy, plus a /rewrite command that applies them to existing text. Adds measurable STE-lite limits and a stdlib linter (ccgm-prose-lint). Governs prose only, never code or technical terms.",
+  "description": "A /rewrite command that applies Orwell's six writing rules (1946) to existing text, plus a stdlib prose linter (ccgm-prose-lint) for sentence and paragraph length.",
   "displayName": "Writing System",
-  "hooks": {
-    "SessionStart": [
-      {
-        "hooks": [
-          {
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/plugin-rule-inject.py\"",
-            "type": "command"
-          }
-        ]
-      }
-    ]
-  },
   "keywords": [
     "communication",
     "orwell",

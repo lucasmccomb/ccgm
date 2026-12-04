@@ -51,4 +51,4 @@ A subagent spawn costs real fixed overhead (the full rules and CLAUDE.md context
 - `advisor-guard.py` and its docstring define what is allowed: the subagent discriminator, the session id, the write roots, the Bash allowlist, and how words are normalized. Each denial names the delegation recipe.
 - Open gaps: `awk` bodies and heredoc content can smuggle writes; a relative path after a `cd` is denied as unknowable; `~+`, `~-`, and `~N` are denied outright; backticks inside a double-quoted markdown body read as substitution, so pass bodies with `--body-file`. Over-denial is the accepted direction.
 
-See `subagent-patterns.md` for the spec format, two-stage review, status protocol, and concurrency caps; the `git-worktrees` skill for worktree lifecycle; `verification.md` for what counts as evidence.
+See `subagent-patterns.md` for the spec format, two-stage review, status protocol, and concurrency caps; the `git-worktrees` skill for worktree lifecycle.

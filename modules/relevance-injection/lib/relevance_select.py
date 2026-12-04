@@ -56,7 +56,7 @@ from typing import Iterable
 # ---------------------------------------------------------------------------
 SAFETY_CORE_TIERS: "list[list[str]]" = [
     # Tier 0 — safety / permissions / git-history protection. Highest precedence.
-    ["git-workflow", "hooks"],
+    ["hooks"],
     # Tier 1 — confusion protocol: stop and ask at architectural forks.
     ["autonomy"],
     # Tier 2 — TDD + verification: no code without a failing test; no claim

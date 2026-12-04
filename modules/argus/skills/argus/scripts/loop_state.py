@@ -2,7 +2,7 @@
 """Durable loop-state bookkeeping for the Argus convergence loop.
 
 The loop's counters are deterministic arithmetic, so they live in a script, not in the
-orchestrator's head (see the latent-vs-deterministic discipline). The skill calls a
+orchestrator's head. The skill calls a
 subcommand each iteration and reads back a `decision` block; it never tracks
 consecutive_passes or per-dimension attempts itself.
 

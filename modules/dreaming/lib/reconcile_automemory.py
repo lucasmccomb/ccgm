@@ -286,7 +286,7 @@ def gather_facts_for_slug(memory_dirs: list[Path]) -> list[dict[str, Any]]:
 
 # ---------------------------------------------------------------------------
 # Normalized-key overlap matching (deterministic bag-of-words comparison --
-# NOT a semantic/LLM judgment call; see latent-vs-deterministic rule)
+# NOT a semantic/LLM judgment call)
 # ---------------------------------------------------------------------------
 
 _STOPWORDS = frozenset({

@@ -38,7 +38,6 @@ Make sure `~/.claude/bin` is on `$PATH` so the collision-check helper is discove
 ## Related Modules
 
 - `skill-authoring` — rules governing how skills are written (reference-file inclusion, voice, tool selection)
-- `code-quality` (`rules/latent-vs-deterministic.md`) — the classification the `/skillify` workflow leans on in Phase 1
 - `self-improving` — provides `ccgm-learnings-log` which `/skillify` uses in Phase 9 to register the new skill
 
 ## Files

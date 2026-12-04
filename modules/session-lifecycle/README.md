@@ -33,7 +33,6 @@ Pairs with `/startup` at the other end of the session: where `/startup` orients 
 
 - **multi-agent**: provides `~/.claude/lib/handoff.py` (used in phase 5)
 - **self-improving**: provides `/reflect` and the learnings store (used in phase 4)
-- **git-workflow**: provides commit/PR conventions used in phases 2-3
 
 ## Manual Installation
 

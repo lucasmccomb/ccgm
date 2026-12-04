@@ -5,9 +5,9 @@ Turns Claude Code session-transcript JSONLs into a bounded, redacted,
 PII-scrubbed, clustered "evidence bundle" -- the frozen input contract
 Epic 3's map/reduce analyzer consumes (see lib/evidence-bundle-schema.json).
 No network calls, no LLM calls, no scheduling live here: this file is pure,
-deterministic Python stdlib (plan.md §5 Epic 2 scope; the
-latent-vs-deterministic rule -- mining is mechanical extraction, not
-judgment, so it stays out of latent space entirely).
+deterministic Python stdlib (plan.md §5 Epic 2 scope; mining is
+mechanical extraction, not judgment, so it stays out of latent space
+entirely).
 
 Pipeline: discover() -> mine() -> cluster() -> budget() -> evidence bundle.
 `mine_to_evidence_bundle()` wires the last three stages together and is
@@ -149,7 +149,7 @@ _PEEK_LINE_LIMIT = 50
 # heuristic (Epic 2 spec: "user message within 2 turns of a failed tool
 # call containing negation phrases from a fixed list"). Deterministic,
 # case-insensitive substring matching -- a mechanical check, not a model
-# judgment call (latent-vs-deterministic rule).
+# judgment call.
 NEGATION_PHRASES = (
     "no,",
     "no wait",

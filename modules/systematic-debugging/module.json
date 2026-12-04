@@ -1,13 +1,12 @@
 {
   "name": "systematic-debugging",
   "displayName": "Systematic Debugging",
-  "description": "4-phase root cause investigation methodology: investigate, analyze patterns, test hypotheses, implement fix. Prevents random fix attempts.",
+  "description": "A debugging-techniques skill (root-cause tracing, defense-in-depth validation, the animals-vs-ghosts model) and a path-scoped rule that replaces sleeps in tests with condition-based waiting.",
   "category": "patterns",
   "scope": ["global", "project"],
   "dependencies": [],
   "files": {
     "skills/debugging-techniques/SKILL.md": { "target": "skills/debugging-techniques/SKILL.md", "type": "skill", "template": false },
-    "rules/systematic-debugging.md": { "target": "rules/systematic-debugging.md", "type": "rule", "template": false },
     "rules/condition-based-waiting.md": { "target": "rules/condition-based-waiting.md", "type": "rule", "template": false }
   },
   "tags": ["debugging", "root-cause", "methodology", "troubleshooting"],
