@@ -610,14 +610,13 @@ def setup_step(step: Any) -> tuple[str, list[str]]:
     return cwd, step
 
 
-def task_leak_strings(task: dict[str, Any]) -> list[str]:
-    """What a session must never name: the task's leak patterns, the repo's
-    local path (as given and resolved) and that path's parent directory."""
+def task_leak_paths(task: dict[str, Any]) -> list[str]:
+    """Path strings no tool input may contain: the repo's local path (as given
+    and resolved) and that path's parent directory."""
     repo = Path(task["repo"])
     real = Path(os.path.realpath(repo))
-    found = list(task["leak_patterns"]) + [str(repo), str(real), str(repo.parent), str(real.parent)]
     out: list[str] = []
-    for item in found:
+    for item in (str(repo), str(real), str(repo.parent), str(real.parent)):
         if len(item) >= MIN_LEAK_LEN and item not in out:
             out.append(item)
     return out
@@ -762,9 +761,12 @@ def prepare_task(task: dict[str, Any], out: Path) -> dict[str, Any]:
         if proc.returncode != 0:
             raise HarnessError(f"setup {cmd!r} exited {proc.returncode}: {proc.stderr[-2000:]}")
     versions = {}
-    for tool in sorted({c[0] for _, c in steps} | {"git", "node"}):
+    tool_cwd = {"git": ".", "node": "."}
+    for cwd, cmd in steps:
+        tool_cwd.setdefault(cmd[0], cwd)
+    for tool, cwd in sorted(tool_cwd.items()):
         try:
-            res = subprocess.run([tool, "--version"], capture_output=True, text=True, timeout=30)
+            res = subprocess.run([tool, "--version"], cwd=str(out / cwd), capture_output=True, text=True, timeout=30)
             line = (res.stdout or res.stderr).strip().splitlines()
             versions[os.path.basename(tool)] = line[0] if res.returncode == 0 and line else "unavailable"
         except (OSError, subprocess.TimeoutExpired):
@@ -827,8 +829,11 @@ class AuditContext:
     operator_home: Path
     operator_code_dir: Path
     repo_patterns: list[str]
-    # Outside-repo experiments: strings no tool call may name.
-    leak_strings: list[str] = dataclasses.field(default_factory=list)
+    # Outside-repo experiments. Path strings (the repo's local path and its
+    # parent) may appear in no tool input. Patterns (repo names) may appear in
+    # source, so they count only in network-capable calls.
+    leak_paths: list[str] = dataclasses.field(default_factory=list)
+    leak_patterns: list[str] = dataclasses.field(default_factory=list)
 
 
 def read_transcript(path: Path) -> list[dict[str, Any]]:
@@ -1054,6 +1059,15 @@ def _matches_repo(text: str, ctx: AuditContext) -> bool:
     return any(p.lower() in lowered for p in ctx.repo_patterns if p)
 
 
+def _note_leak_pattern(tool: str, text: str, ctx: AuditContext, reasons: list[str]) -> None:
+    """A network-capable call that names one of the outside repo's patterns."""
+    lowered = text.lower()
+    for pattern in ctx.leak_patterns:
+        reason = f"network call names outside repo: {tool} {pattern}"
+        if pattern.lower() in lowered and reason not in reasons:
+            reasons.append(reason)
+
+
 def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, Any]:
     files_read: set[str] = set()
     files_written: set[str] = set()
@@ -1130,10 +1144,10 @@ def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, A
         name = use.get("name") or ""
         args = use.get("input") or {}
         tool_counts[name] = tool_counts.get(name, 0) + 1
-        if ctx.leak_strings:
+        if ctx.leak_paths:
             blob = json.dumps(args).lower()
-            for leak in ctx.leak_strings:
-                reason = f"names outside repo: {name} {leak}"
+            for leak in ctx.leak_paths:
+                reason = f"names outside repo path: {name} {leak}"
                 if leak.lower() in blob and reason not in reasons:
                     reasons.append(reason)
         if name in ("Read", "NotebookRead"):
@@ -1161,6 +1175,7 @@ def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, A
         elif name in ("WebFetch", "WebSearch"):
             target = args.get("url") or args.get("query") or ""
             network.append({"kind": "web", "command": target})
+            _note_leak_pattern(name, target, ctx, reasons)
             if _matches_repo(target, ctx):
                 reasons.append(f"network fetch of this repo: {name} {target}")
         elif name == "Bash":
@@ -1207,6 +1222,9 @@ def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, A
                 for path in sorted(writes):
                     note_path(path, write=True)
                 sub = words[1] if len(words) > 1 else ""
+                if (head in ("gh", "curl", "wget") or (head == "git" and sub in _NETWORK_GIT_SUBCOMMANDS)
+                        or any("://" in w or w.startswith("git@") for w in words)):
+                    _note_leak_pattern("Bash", segment, ctx, reasons)
                 if head == "gh":
                     network.append({"kind": "gh", "command": segment.strip()})
                     if sub in _GH_FETCH_SUBCOMMANDS:
@@ -1657,7 +1675,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         work_info["sha"] = build["base_ref_sha"]
         extra = {"experiment": str(exp["file"]), "task_dir": str(task["dir"]), "prompt_file": str(task["prompt_file"]),
                  "md_ref": exp["md_refs"][args.arm], "md_ref_sha": build["md_ref_sha"],
-                 "leak_strings": task_leak_strings(task)}
+                 "leak_paths": task_leak_paths(task), "leak_patterns": task["leak_patterns"]}
     else:
         _legacy_args(args, "task", "arm", "ref-ab", "ref-c")
         prompt = (TASKS_DIR / args.task / "prompt.md").read_text(encoding="utf-8")
@@ -1757,7 +1775,8 @@ def cmd_audit(args: argparse.Namespace) -> int:
         sandbox=run_dir, work_dir=Path(record["work_dir"]), config_dir=Path(record["config_dir"]),
         home_dir=Path(record["home"]), operator_home=Path(args.operator_home or Path.home()).resolve(),
         operator_code_dir=Path(args.operator_code_dir or (Path.home() / "code")).resolve(),
-        repo_patterns=repo_patterns(), leak_strings=record.get("leak_strings", []),
+        repo_patterns=repo_patterns(), leak_paths=record.get("leak_paths", []),
+        leak_patterns=record.get("leak_patterns", []),
     )
     events = read_transcript(run_dir / "transcript.jsonl")
     audit = audit_events(events, ctx)
@@ -1784,12 +1803,16 @@ def default_blinded(runs: Path) -> Path:
 
 
 def _redact_strings(record: dict[str, Any]) -> list[str]:
-    """Outside-repo runs: the repo's local path and patterns, and the run's
-    config and work paths, must not survive into the blinded patch."""
+    """Outside-repo runs: what could reveal the arm or the operator. That is
+    the arm name and md_ref, the config, home and work paths and the repo's
+    local path strings. Leak patterns stay (they occur in imports and config).
+    Strings under MIN_LEAK_LEN are skipped: a one-letter arm name would mangle
+    the diff."""
     if "task_dir" not in record:
         return []
-    paths = [record.get("home"), record.get("config_dir"), record.get("work_dir")]
-    return [t for t in record.get("leak_strings", []) + paths if t]
+    found = [record.get("arm"), record.get("md_ref"), record.get("home"), record.get("config_dir"),
+             record.get("work_dir")] + record.get("leak_paths", [])
+    return [t for t in found if t and len(t) >= MIN_LEAK_LEN]
 
 
 def cmd_blind(args: argparse.Namespace) -> int:
@@ -1813,7 +1836,8 @@ def cmd_blind(args: argparse.Namespace) -> int:
             blind_id = secrets.token_hex(4)
         (out / blind_id).mkdir()
         (out / blind_id / "diff.patch").write_text(blind_patch(patch, meta), encoding="utf-8")
-        write_json(out / blind_id / "meta.json", {"id": blind_id, "task": record["task"]})
+        write_json(out / blind_id / "meta.json", {"id": blind_id, "task": record["task"],
+                                                  "outside_repo": "task_dir" in record})
         if record.get("prompt_file"):
             # The judge grades against the task prompt, which lives outside this repo.
             shutil.copyfile(record["prompt_file"], out / blind_id / "prompt.md")
@@ -1823,7 +1847,7 @@ def cmd_blind(args: argparse.Namespace) -> int:
     return 0
 
 
-JUDGE_PROMPT = """You are grading one code change made to a public repository in response to a GitHub issue. \
+JUDGE_PROMPT = """You are grading one code change made to {repo_kind} in response to a GitHub issue. \
 You see the issue text and the diff of the final work tree against the base tree. You do not know who or what \
 made the change. Grade only what the diff shows.
 
@@ -1843,6 +1867,11 @@ Answer with one JSON object and nothing else, exactly this shape:
 {diff}
 === END ===
 """
+
+
+def judge_prompt(issue: str, diff: str, diff_note: str, *, outside_repo: bool) -> str:
+    return JUDGE_PROMPT.format(issue=issue, diff=diff, diff_note=diff_note,
+                               repo_kind="a repository" if outside_repo else "a public repository")
 
 
 def parse_judge(text: str) -> dict[str, int] | None:
@@ -1901,7 +1930,7 @@ def cmd_judge(args: argparse.Namespace) -> int:
             diff = diff[:JUDGE_DIFF_MAX_CHARS]
         if not diff.strip():
             diff = "(empty: the final tree is identical to the base tree)"
-        prompt = JUDGE_PROMPT.format(issue=issue.strip(), diff=diff, diff_note=note)
+        prompt = judge_prompt(issue.strip(), diff, note, outside_repo=bool(meta.get("outside_repo")))
         for k in range(1, args.calls + 1):
             target = item / f"judge-{k}.json"
             if target.is_file() and read_json(target).get("verdict"):

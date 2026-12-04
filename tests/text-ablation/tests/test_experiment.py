@@ -250,13 +250,26 @@ class SetupStepTest(unittest.TestCase):
             self.assertTrue((out / "made").is_file())
             self.assertTrue((out / "worker" / "made").is_file())
 
+    def test_tool_versions_are_probed_from_the_step_directory(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, sha = self._repo(root)
+            _write(repo, "worker/tool.sh", "#!/bin/sh\necho sample-tool 1.2.3\n")
+            (repo / "worker/tool.sh").chmod(0o755)
+            _git(repo, "add", "-A")
+            _git(repo, "commit", "-q", "-m", "tool")
+            task = {"repo": str(repo), "base_sha": _git(repo, "rev-parse", "HEAD").strip(), "leak_patterns": [],
+                    "setup_timeout_s": 60, "setup": [{"cwd": "worker", "argv": ["./tool.sh"]}]}
+            info = ablate.prepare_task(task, root / "prepared")
+            self.assertEqual(info["tool_versions"]["tool.sh"], "sample-tool 1.2.3")
+
     def test_load_task_validates_setup_steps(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             _write(root, "experiment.json", json.dumps({"base_ref": "r", "arms": [{"name": "P", "md_ref": None}],
                                                         "tasks": ["X1"]}))
             exp = ablate.load_experiment(root / "experiment.json")
-            base = {"repo": "/work/sample-repo", "base_sha": "a" * 40}
+            base = {"repo": "/srv/clones/sample-repo", "base_sha": "a" * 40}
             for bad in ([{"cwd": "../up", "argv": ["x"]}], [{"cwd": "/abs", "argv": ["x"]}],
                         [{"cwd": "w"}], ["not-a-list"], [{"cwd": "w", "argv": []}]):
                 _write(root, "tasks/X1/task.json", json.dumps(base | {"setup": bad}))
@@ -272,7 +285,7 @@ class SetupStepTest(unittest.TestCase):
             root = Path(tmp)
             _write(root, "experiment.json", json.dumps({"base_ref": "r", "arms": [{"name": "P", "md_ref": None}],
                                                         "tasks": ["X1"]}))
-            _write(root, "tasks/X1/task.json", json.dumps({"repo": "/work/sample-repo", "base_sha": "a" * 40}))
+            _write(root, "tasks/X1/task.json", json.dumps({"repo": "/srv/clones/sample-repo", "base_sha": "a" * 40}))
             task = ablate.load_task(ablate.load_experiment(root / "experiment.json"), "X1")
             self.assertEqual(task["extra_ignore"], [])
 
@@ -340,7 +353,7 @@ class ExperimentFileTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             self._write_experiment(root)
-            _write(root, "tasks/X1/task.json", json.dumps({"repo": "/work/sample-repo", "base_sha": "abc"}))
+            _write(root, "tasks/X1/task.json", json.dumps({"repo": "/srv/clones/sample-repo", "base_sha": "abc"}))
             exp = ablate.load_experiment(root / "experiment.json")
             with self.assertRaises(ablate.HarnessError):
                 ablate.load_task(exp, "X1")
@@ -352,38 +365,60 @@ class OutsideAuditTest(unittest.TestCase):
                     config_dir=Path("/sandbox/run/home/.claude"), home_dir=Path("/sandbox/run/home"),
                     operator_home=Path("/home/op"), operator_code_dir=Path("/home/op/code"),
                     repo_patterns=["example-org/ccgm"],
-                    leak_strings=["acme/sample", "/work/sample-repo", "/work"])
+                    leak_paths=["/srv/clones/sample-repo", "/srv/clones"], leak_patterns=["acme/sample", "acme-app"])
         base.update(over)
         return ablate.AuditContext(**base)
 
-    def test_leak_pattern_in_a_web_fetch_invalidates(self) -> None:
-        event = {"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "id": "1", "name": "WebFetch", "input": {"url": "https://example.com/Acme/Sample/issues/1"}}]}}
-        audit = ablate.audit_events([event], self._ctx())
-        self.assertFalse(audit["valid"])
-        self.assertTrue(any("acme/sample" in r.lower() for r in audit["invalid_reasons"]))
+    def _tool(self, name: str, **args) -> dict:
+        return {"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "1", "name": name, "input": args}]}}
 
-    def test_gh_and_curl_and_git_remote_calls_naming_a_pattern_invalidate(self) -> None:
-        for command in ("gh pr list --repo acme/sample", "curl https://api.example.com/repos/acme/sample",
-                        "git clone https://example.com/acme/sample.git"):
+    def test_leak_pattern_in_a_web_fetch_or_search_invalidates(self) -> None:
+        for event in (self._tool("WebFetch", url="https://example.invalid/Acme/Sample/issues/1"),
+                      self._tool("WebSearch", query="acme/sample release notes")):
+            audit = ablate.audit_events([event], self._ctx())
+            self.assertFalse(audit["valid"])
+            self.assertTrue(any("acme/sample" in r.lower() for r in audit["invalid_reasons"]))
+
+    def test_network_bash_calls_naming_a_pattern_invalidate(self) -> None:
+        for command in ("gh repo view acme/sample", "gh pr list --repo acme/sample",
+                        "curl https://api.example.invalid/repos/acme/sample",
+                        "wget https://example.invalid/acme/sample.tar.gz",
+                        "git clone https://example.invalid/acme/sample.git",
+                        "git remote add upstream git@example.invalid:acme/sample.git",
+                        "git ls-remote https://example.invalid/acme/sample",
+                        "npm view https://registry.example.invalid/acme-app"):
             audit = ablate.audit_events([ablate.fake_bash_event(command)], self._ctx())
             self.assertFalse(audit["valid"], command)
 
-    def test_reading_the_outside_repo_path_invalidates(self) -> None:
-        audit = ablate.audit_events([ablate.fake_bash_event("ls /work/sample-repo/src")], self._ctx())
-        self.assertFalse(audit["valid"])
-        self.assertTrue(any("/work/sample-repo" in r for r in audit["invalid_reasons"]))
+    def test_a_pattern_in_ordinary_source_or_local_commands_is_not_a_leak(self) -> None:
+        events = [
+            self._tool("Edit", file_path="/sandbox/run/work/src/a.ts",
+                       old_string="x", new_string="import { T } from '@acme-app/contracts'; // acme/sample"),
+            self._tool("Write", file_path="/sandbox/run/work/package.json", content='{"name": "acme-app"}'),
+            self._tool("Grep", pattern="acme-app", path="/sandbox/run/work"),
+            ablate.fake_bash_event("grep -rn acme/sample src && git status"),
+            ablate.fake_bash_event("git diff --stat"),
+            ablate.fake_bash_event("curl https://example.invalid/health"),
+        ]
+        audit = ablate.audit_events(events, self._ctx())
+        self.assertTrue(audit["valid"], audit["invalid_reasons"])
 
-    def test_read_tool_on_the_repo_parent_directory_invalidates(self) -> None:
-        event = {"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "id": "1", "name": "Glob", "input": {"path": "/work", "pattern": "*"}}]}}
-        self.assertFalse(ablate.audit_events([event], self._ctx())["valid"])
+    def test_path_strings_are_checked_on_every_tool_input(self) -> None:
+        for event in (self._tool("Read", file_path="/srv/clones/sample-repo/src/app.ts"),
+                      ablate.fake_bash_event("ls /srv/clones/sample-repo/src"),
+                      self._tool("Glob", path="/srv/clones", pattern="*"),
+                      self._tool("Edit", file_path="/sandbox/run/work/a.txt", old_string="x",
+                                 new_string="see /srv/clones/sample-repo/docs")):
+            audit = ablate.audit_events([event], self._ctx())
+            self.assertFalse(audit["valid"], event)
+            self.assertTrue(any("outside repo path" in r for r in audit["invalid_reasons"]))
 
-    def test_clean_session_stays_valid_and_without_leak_strings_nothing_changes(self) -> None:
-        events = [ablate.fake_bash_event("cat src/app.py && ls")]
-        self.assertTrue(ablate.audit_events(events, self._ctx())["valid"])
-        self.assertTrue(ablate.audit_events([ablate.fake_bash_event("gh pr list --repo acme/sample")],
-                                            self._ctx(leak_strings=[]))["valid"] is False)  # CCGM fetch rule still fires
+    def test_without_outside_repo_strings_only_the_ccgm_rules_apply(self) -> None:
+        ctx = self._ctx(leak_paths=[], leak_patterns=[])
+        self.assertTrue(ablate.audit_events([ablate.fake_bash_event("ls /srv/clones/sample-repo")], ctx)["valid"])
+        self.assertFalse(ablate.audit_events([ablate.fake_bash_event("gh pr list --repo acme/sample")],
+                                             ctx)["valid"])  # the CCGM fetch rule still fires
 
 
 class ExperimentScoreTest(unittest.TestCase):
@@ -426,12 +461,39 @@ class ExperimentScoreTest(unittest.TestCase):
 
 
 class BlindingOutsideTest(unittest.TestCase):
-    def test_redact_strings_are_removed_from_the_patch(self) -> None:
-        patch = "diff --git a/x b/x\n+see /work/sample-repo/docs and cfg-P/home\n"
-        meta = {"sandbox": "/sandbox/run", "redact": ["/work/sample-repo", "cfg-P"]}
-        out = ablate.blind_patch(patch, meta)
-        self.assertNotIn("sample-repo", out)
-        self.assertNotIn("cfg-P", out)
+    RECORD = {"task_dir": "/exp/tasks/X1", "arm": "Alpha", "md_ref": "origin/sample-branch",
+              "home": "/sandbox/run/config/home", "config_dir": "/sandbox/run/config/home/.claude",
+              "work_dir": "/sandbox/run/work", "leak_paths": ["/srv/clones/sample-repo", "/srv/clones"],
+              "leak_patterns": ["acme-app"]}
+
+    def test_redacts_what_reveals_the_arm_or_the_operator(self) -> None:
+        patch = ("diff --git a/x b/x\n+see /srv/clones/sample-repo/docs, /sandbox/run/config/home/.claude "
+                 "and /sandbox/run/work; arm Alpha from origin/sample-branch\n")
+        out = ablate.blind_patch(patch, {"sandbox": "/sandbox/run", "redact": ablate._redact_strings(self.RECORD)})
+        for text in ("/srv/clones/sample-repo", "/sandbox/run/config", "/sandbox/run/work", "Alpha", "origin/sample-branch"):
+            self.assertNotIn(text, out)
+
+    def test_leak_patterns_stay_in_the_patch_so_imports_read_normally(self) -> None:
+        patch = "diff --git a/x b/x\n+import { T } from '@acme-app/contracts'\n"
+        out = ablate.blind_patch(patch, {"sandbox": "/s", "redact": ablate._redact_strings(self.RECORD)})
+        self.assertIn("@acme-app/contracts", out)
+
+    def test_short_arm_names_are_not_redacted_because_they_would_mangle_the_diff(self) -> None:
+        self.assertNotIn("P", ablate._redact_strings(self.RECORD | {"arm": "P"}))
+
+    def test_three_arm_runs_redact_nothing_extra(self) -> None:
+        self.assertEqual(ablate._redact_strings({"arm": "A"}), [])
+
+
+class JudgePromptTest(unittest.TestCase):
+    def test_outside_repo_runs_say_a_repository_and_three_arm_runs_keep_the_original_wording(self) -> None:
+        outside = ablate.judge_prompt("issue", "diff", "complete", outside_repo=True)
+        original = ablate.judge_prompt("issue", "diff", "complete", outside_repo=False)
+        self.assertIn("one code change made to a repository in response", outside)
+        self.assertNotIn("public", outside.split("=== ISSUE ===")[0])
+        self.assertIn("one code change made to a public repository in response", original)
+        self.assertEqual(original, ablate.JUDGE_PROMPT.format(issue="issue", diff="diff", diff_note="complete",
+                                                              repo_kind="a public repository"))
 
 
 class CanaryExpectedTest(unittest.TestCase):
