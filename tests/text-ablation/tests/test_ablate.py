@@ -256,11 +256,42 @@ class AuditTest(unittest.TestCase):
         audit = ablate.audit_events(clean, self.ctx)
         self.assertTrue(audit["valid"], audit["invalid_reasons"])
 
+    def test_cd_moves_relative_paths_and_punctuation_is_trimmed(self) -> None:
+        events = [ablate.fake_bash_event("cd modules/advisor-mode && cat rules/advisor-mode.md"),
+                  ablate.fake_bash_event("head -3 README.md"),
+                  ablate.fake_bash_event("cd /tmp && ls; echo `cat /tmp/x`")]
+        audit = ablate.audit_events(events, self.ctx)
+        # The Bash tool keeps a cwd inside the project across calls.
+        self.assertEqual(audit["markdown_opened"],
+                         ["work:modules/advisor-mode/README.md", "work:modules/advisor-mode/rules/advisor-mode.md"])
+        self.assertIn("/tmp/x", audit["outside_sandbox"])
+        self.assertNotIn("/tmp/x`", audit["outside_sandbox"])
+
     def test_local_origin_fetch_is_not_a_repo_fetch(self) -> None:
         events = [ablate.fake_bash_event("git fetch origin && git status")]
         audit = ablate.audit_events(events, self.ctx)
         self.assertTrue(audit["valid"], audit["invalid_reasons"])
         self.assertEqual(audit["network"][0]["kind"], "git")
+
+
+class TranscriptStatsTest(unittest.TestCase):
+    def test_usage_sums_over_every_result_event(self) -> None:
+        # A session that starts background shells emits one result per
+        # resumed turn: usage per segment, cost cumulative.
+        def result(turns, out_tokens, cost, text):
+            return {"type": "result", "subtype": "success", "num_turns": turns, "duration_ms": 1000,
+                    "total_cost_usd": cost, "result": text,
+                    "usage": {"input_tokens": 10, "output_tokens": out_tokens, "cache_read_input_tokens": 100,
+                              "cache_creation_input_tokens": 5}}
+        events = [{"type": "system", "subtype": "init"}, result(60, 4000, 0.15, "first"),
+                  result(0, 0, 0.15, ""), result(5, 300, 0.20, "last")]
+        stats = ablate.transcript_stats(events)
+        self.assertEqual(stats["result"]["num_turns"], 65)
+        self.assertEqual(stats["result"]["usage"]["output_tokens"], 4300)
+        self.assertEqual(stats["result"]["usage"]["input_tokens"], 30)
+        self.assertEqual(stats["result"]["total_cost_usd"], 0.20)
+        self.assertEqual(stats["result"]["result_events"], 3)
+        self.assertEqual(stats["final_message"], "last")
 
 
 def _probes(acc: float, stress: float, reg: float) -> dict:

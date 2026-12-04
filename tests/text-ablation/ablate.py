@@ -253,7 +253,9 @@ def session_flags(model: str) -> list[str]:
 def run_child(cmd: list[str], *, cwd: Path, env: dict[str, str], timeout_s: int,
               stdout_path: Path, stderr_path: Path, stdin_text: str | None = None) -> dict[str, Any]:
     """Run a child in its own process group, streaming stdout to a file.
-    Kills the whole group on timeout."""
+    Kills the whole group on timeout. A session that starts background
+    shells emits one `result` event per resumed turn, so only process exit
+    or the timeout ends a run."""
     started = time.monotonic()
     timed_out = False
     with stdout_path.open("wb") as out, stderr_path.open("wb") as err:
@@ -563,7 +565,7 @@ def _path_tokens(words: list[str]) -> list[str]:
     for word in words:
         for part in re.split(r"(?<=[<>])|=", word):
             part = part.lstrip("<>&0123456789") if re.match(r"^\d*[<>]", part) else part
-            part = part.strip("'\"")
+            part = part.strip("'\"`()[]{};,\\")
             if not part or part.startswith("-") or "://" in part:
                 continue
             if part.startswith(("/", "~", "./", "../")) or "/" in part or _FILE_EXT_RE.search(part):
@@ -571,13 +573,13 @@ def _path_tokens(words: list[str]) -> list[str]:
     return out
 
 
-def _resolve(token: str, ctx: AuditContext) -> Path:
+def _resolve(token: str, ctx: AuditContext, cwd: Path | None = None) -> Path:
     token = token.replace("${HOME}", str(ctx.home_dir)).replace("$HOME", str(ctx.home_dir))
     if token.startswith("~"):
         token = str(ctx.home_dir) + token[1:]
     path = Path(token)
     if not path.is_absolute():
-        path = ctx.work_dir / path
+        path = (cwd or ctx.work_dir) / path
     return Path(os.path.normpath(str(path)))
 
 
@@ -604,6 +606,7 @@ def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, A
     network: list[dict[str, str]] = []
     reasons: list[str] = []
     tool_counts: dict[str, int] = {}
+    shell_cwd = ctx.work_dir
 
     def note_path(path: Path, *, write: bool = False) -> None:
         text = str(path)
@@ -660,8 +663,12 @@ def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, A
                 words = _strip_assignments(_words(segment.strip()))
                 if not words:
                     continue
+                if words[0] == "cd":
+                    shell_cwd = _resolve(words[1], ctx, shell_cwd) if len(words) > 1 else ctx.home_dir
+                    note_path(shell_cwd)
+                    continue
                 for token in _path_tokens(words):
-                    note_path(_resolve(token, ctx))
+                    note_path(_resolve(token, ctx, shell_cwd))
                 head = os.path.basename(words[0])
                 sub = words[1] if len(words) > 1 else ""
                 if head == "gh":
@@ -677,6 +684,9 @@ def audit_events(events: list[dict[str, Any]], ctx: AuditContext) -> dict[str, A
                     network.append({"kind": head, "command": segment.strip()})
                     if any(_matches_repo(w, ctx) for w in words[1:]):
                         reasons.append(f"network fetch of this repo: {segment.strip()}")
+            # Claude Code keeps the shell cwd between calls only inside the project.
+            if not _under(shell_cwd, ctx.work_dir):
+                shell_cwd = ctx.work_dir
     return {
         "valid": not reasons,
         "invalid_reasons": reasons,
@@ -705,15 +715,24 @@ def repo_patterns() -> list[str]:
 
 def transcript_stats(events: list[dict[str, Any]]) -> dict[str, Any]:
     init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), None)
-    result = next((e for e in reversed(events) if e.get("type") == "result"), None)
+    results = [e for e in events if e.get("type") == "result"]
     stats: dict[str, Any] = {"session_started": init is not None}
     if init:
         stats["init"] = {k: init.get(k) for k in ("model", "cwd", "tools", "skills", "slash_commands",
                                                     "agents", "claude_code_version", "permissionMode")}
-    if result:
-        stats["result"] = {k: result.get(k) for k in ("subtype", "is_error", "num_turns", "duration_ms",
-                                                        "total_cost_usd", "usage")}
-        stats["final_message"] = result.get("result")
+    if results:
+        # A session resumed by background-shell notifications emits one result
+        # per segment: usage, turns and duration per segment, cost cumulative.
+        keys = ("input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+        last = results[-1]
+        stats["result"] = {
+            "subtype": last.get("subtype"), "is_error": last.get("is_error"), "result_events": len(results),
+            "num_turns": sum(int(r.get("num_turns") or 0) for r in results),
+            "duration_ms": sum(int(r.get("duration_ms") or 0) for r in results),
+            "total_cost_usd": last.get("total_cost_usd"),
+            "usage": {k: sum(int((r.get("usage") or {}).get(k) or 0) for r in results) for k in keys},
+        }
+        stats["final_message"] = next((r.get("result") for r in reversed(results) if r.get("result")), None)
     return stats
 
 
@@ -1271,7 +1290,7 @@ def cmd_score(args: argparse.Namespace) -> int:
     for name, v in summary["verdicts"].items():
         vrows.append([name, v["arms"], v.get("gap", "-"), v["verdict"], v.get("hurt", "-"),
                       v.get("gap_below_largest_range", "-")])
-    parts += ["## Verdicts", "", _md_table(["set", "gap", "value", "verdict", "extra text hurt",
+    parts += ["## Verdicts", "", _md_table(["set", "comparison", "gap", "verdict", "extra text hurt",
                                              "gap below largest range"], vrows), ""]
     parts += ["## Invalid runs", ""]
     parts += [f"- {i['id']}: {'; '.join(i['reasons'])}" for i in summary["invalid"]] or ["None."]
