@@ -14,6 +14,12 @@ BLOCKS (via hard_block, bypass-proof):
 4. Destructive git commands that would lose unsaved work (reset --hard,
    clean -f, checkout . / -- <path>, restore, branch -D). Allowed whenever
    nothing unsaved is at risk. Escape hatch: ALLOW_DESTRUCTIVE_GIT=1
+5. Stash creation (git stash, stash push/save). Escape hatch: ALLOW_GIT_STASH=1
+6. AI attribution (Co-Authored-By naming Claude/Anthropic/an AI model, or a
+   "Generated with ... Claude Code" line) in a commit message.
+   Escape hatch: ALLOW_AI_ATTRIBUTION=1
+7. A commit that adds a [DEBUG-xxxx] tag (four hex digits) line.
+   Escape hatch: ALLOW_DEBUG_TAG=1
 
 ALLOWS:
 - sync: prefix for log/coordination commits (no issue number needed)
@@ -28,6 +34,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import subprocess
 import sys
 
@@ -356,15 +363,20 @@ def _git_out(args: list[str], cwd: str | None) -> str | None:
     return result.stdout if result.returncode == 0 else None
 
 
-def _parse_git_segment(segment: str, cwd: str | None):
-    """Return (subcommand, args, repo_dir, hatch) for a git segment, else None."""
+def _parse_git_segment(
+    segment: str, cwd: str | None, hatch_var: str = _DESTRUCTIVE_HATCH
+):
+    """Return (subcommand, args, repo_dir, hatch) for a git segment, else None.
+
+    `hatch` is True when the segment carries an inline `<hatch_var>=1` prefix.
+    """
     try:
         tokens = shlex.split(segment)
     except ValueError:
         tokens = segment.split()
     hatch = False
     while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
-        if tokens[0] == f"{_DESTRUCTIVE_HATCH}=1":
+        if tokens[0] == f"{hatch_var}=1":
             hatch = True
         tokens.pop(0)
     if not tokens or tokens[0] != "git":
@@ -544,6 +556,272 @@ def check_destructive_git(command: str, cwd: str | None) -> None:
             )
 
 
+# ─── Rule checks: stash, AI attribution, debug tags ──────────────────
+# Three prose rules (git-workflow "Never Stash" and "No AI Attribution in
+# Commits", systematic-debugging Phase 4) enforced here. A check that cannot
+# decide (git error, unparseable command, unreadable file) allows, matching
+# the fail-open behavior of the destructive-git guard above.
+# Escape hatches, each as an env var or an inline prefix on the command:
+_STASH_HATCH = "ALLOW_GIT_STASH"
+_ATTRIBUTION_HATCH = "ALLOW_AI_ATTRIBUTION"
+_DEBUG_TAG_HATCH = "ALLOW_DEBUG_TAG"
+
+_AI_NAMES = (
+    r"claude|anthropic|chatgpt|gpt[-\s]?\d|openai|gemini|copilot|codex|llm|"
+    r"\bai\b"
+)
+_TRAILER_RE = re.compile(
+    rf"^[ \t]*co-authored-by:[^\n]*(?:{_AI_NAMES})", re.IGNORECASE | re.MULTILINE
+)
+_GENERATED_RE = re.compile(r"generated\s+with\b[^\n]*claude\s+code", re.IGNORECASE)
+_DEBUG_TAG_RE = re.compile(r"\[DEBUG-[0-9a-fA-F]{4}\]")
+# Paths where the tag is on purpose: this module's test fixtures and the
+# debugging rule's own markdown. The deny message names both.
+_DEBUG_TAG_EXEMPT_PREFIXES = ("modules/hooks/tests/",)
+_DEBUG_TAG_EXEMPT_MD_PREFIX = "modules/systematic-debugging/"
+_HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
+
+
+def _split_segments(command: str) -> list[str]:
+    """Split on unquoted `&&`, `||`, `;`, `|`, `&` and newlines.
+
+    Unlike `_SEGMENT_SPLIT` this keeps quoted text (a multi-line -m message)
+    and heredoc bodies inside their segment. Approximate by design: a `"`
+    inside a `$(...)` inside double quotes can end the quote early. A
+    misparse only merges or splits segments, and the checks then fail open.
+    """
+    segs: list[str] = []
+    cur: list[str] = []
+    heredocs: list[tuple[str, bool]] = []
+    quote = ""
+    i, n = 0, len(command)
+
+    def flush() -> None:
+        text = "".join(cur).strip()
+        if text:
+            segs.append(text)
+        cur.clear()
+
+    while i < n:
+        c = command[i]
+        if quote:
+            cur.append(c)
+            if c == "\\" and quote == '"' and i + 1 < n:
+                cur.append(command[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                quote = ""
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            cur.append(command[i:i + 2])
+            i += 2
+            continue
+        if c in "'\"":
+            quote = c
+            cur.append(c)
+            i += 1
+            continue
+        if command.startswith("<<", i) and not command.startswith("<<<", i):
+            m = _HEREDOC_RE.match(command, i)
+            if m:
+                heredocs.append((m.group(2), m.group(0).startswith("<<-")))
+                cur.append(m.group(0))
+                i = m.end()
+                continue
+        if c == "\n" and heredocs:
+            cur.append(c)
+            i += 1
+            for delim, strip in heredocs:
+                while i < n:
+                    j = command.find("\n", i)
+                    end = n if j == -1 else j
+                    line = command[i:end]
+                    cur.append(line + ("\n" if j != -1 else ""))
+                    i = end + 1 if j != -1 else n
+                    if (line.strip() if strip else line) == delim:
+                        break
+            heredocs = []
+            continue
+        if c in ";\n&|":
+            flush()
+            i += 2 if command.startswith(("&&", "||"), i) else 1
+            continue
+        cur.append(c)
+        i += 1
+    flush()
+    return segs
+
+
+def _stash_creates(args: list[str]) -> bool:
+    """True if `git stash <args>` creates a stash (bare, flags, push, save)."""
+    if not args:
+        return True
+    first = args[0]
+    if first in ("--help", "-h"):
+        return False
+    return first.startswith("-") or first in ("push", "save")
+
+
+def _commit_options(args: list[str]) -> tuple[list[str], list[str], bool]:
+    """Return (message values, -F file paths, whether -a/--all is set)."""
+    messages: list[str] = []
+    files: list[str] = []
+    all_flag = False
+    i = 0
+    while i < len(args):
+        t = args[i]
+        i += 1
+        if t.startswith("<<") or t == "--":
+            break  # heredoc operand or pathspec start, not an option
+        if t.startswith("--"):
+            name, eq, val = t.partition("=")
+            if name == "--all":
+                all_flag = True
+            elif name in ("--message", "--file"):
+                if not eq and i < len(args):
+                    val, i = args[i], i + 1
+                (messages if name == "--message" else files).append(val)
+        elif t.startswith("-") and len(t) > 1:
+            for k, letter in enumerate(t[1:]):
+                if letter == "a":
+                    all_flag = True
+                elif letter in "mFcCt":  # takes a value: rest of cluster or next arg
+                    val = t[2 + k:]
+                    if not val and i < len(args):
+                        val, i = args[i], i + 1
+                    if letter == "m":
+                        messages.append(val)
+                    elif letter == "F":
+                        files.append(val)
+                    break
+    return messages, files, all_flag
+
+
+_MESSAGE_FILE_MAX = 1_000_000
+
+
+def _read_message_file(path: str, repo: str | None) -> str:
+    """First _MESSAGE_FILE_MAX bytes of a regular -F file, else "" (stdin, FIFO, directory, missing or unreadable)."""
+    if path == "-":
+        return ""
+    full = path if os.path.isabs(path) or not repo else os.path.join(repo, path)
+    try:
+        if not stat.S_ISREG(os.stat(full).st_mode):
+            return ""
+        with open(full, "rb") as fh:
+            return fh.read(_MESSAGE_FILE_MAX).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+
+
+def _attribution_line(texts: list[str]) -> str | None:
+    """First AI-attribution line in the message texts, else None."""
+    for text in texts:
+        m = _TRAILER_RE.search(text) or _GENERATED_RE.search(text)
+        if m:
+            start = text.rfind("\n", 0, m.start()) + 1
+            return text[start:].split("\n", 1)[0].strip()
+    return None
+
+
+def _debug_tag_exempt(path: str) -> bool:
+    return path.startswith(_DEBUG_TAG_EXEMPT_PREFIXES) or (
+        path.startswith(_DEBUG_TAG_EXEMPT_MD_PREFIX) and path.endswith(".md")
+    )
+
+
+def _debug_tag_hits(all_flag: bool, repo: str | None) -> list[str] | None:
+    """`file:line: text` per added line holding a debug tag; None on git error."""
+    # --no-textconv and fsmonitor=false: the check must not run repo-configured programs.
+    base = ["-c", "core.fsmonitor=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U0"]
+    out = _git_out(base + (["HEAD"] if all_flag else ["--cached"]), repo)
+    if out is None:
+        return None
+    hits: list[str] = []
+    path, line_no = "", 0
+    for raw in out.split("\n"):
+        if raw.startswith("+++ "):
+            path = raw[4:].strip().strip('"')
+            path = path[2:] if path.startswith("b/") else path
+        elif raw.startswith("@@"):
+            m = re.search(r"\+(\d+)", raw)
+            line_no = int(m.group(1)) if m else 0
+        elif raw.startswith("+") and not raw.startswith("+++"):
+            if _DEBUG_TAG_RE.search(raw) and not _debug_tag_exempt(path):
+                hits.append(f"{path}:{line_no}: {raw[1:].strip()[:100]}")
+            line_no += 1
+    return hits
+
+
+def _env_hatch(name: str) -> bool:
+    return os.environ.get(name) == "1"
+
+
+def _check_stash_segment(segment: str, cwd: str | None) -> None:
+    parsed = _parse_git_segment(segment, cwd, _STASH_HATCH)
+    if not parsed or parsed[0] != "stash" or parsed[3]:
+        return
+    if _stash_creates(parsed[1]):
+        deny(
+            f"Blocked: `{segment}` creates a stash. Stashes are invisible and "
+            "easy to forget.\n"
+            "Make a WIP commit instead (git add -A && git commit -m "
+            "\"#N: WIP\"), then cherry-pick or rebase to move it.\n"
+            "Allowed: git stash list, show, pop, apply, drop, branch.\n\n"
+            f"If you really mean it: {_STASH_HATCH}=1 <command>"
+        )
+
+
+def _check_commit_segment(segment: str, cwd: str | None) -> None:
+    attr = _parse_git_segment(segment, cwd, _ATTRIBUTION_HATCH)
+    if not attr or attr[0] != "commit":
+        return
+    _, args, repo, attr_hatch = attr
+    messages, files, all_flag = _commit_options(args)
+
+    if not attr_hatch and not _env_hatch(_ATTRIBUTION_HATCH):
+        texts = list(messages)
+        texts += [_read_message_file(f, repo) for f in files]
+        if "<<" in segment:  # heredoc body (unquoted `-F - <<EOF` form)
+            texts.append(segment[segment.index("<<"):])
+        line = _attribution_line(texts)
+        if line:
+            deny(
+                f"Blocked: commit message carries AI attribution: \"{line}\".\n"
+                "The human is the author. Remove the Co-Authored-By trailer or "
+                "the \"Generated with ... Claude Code\" line.\n\n"
+                f"If you really mean it: {_ATTRIBUTION_HATCH}=1 <command>"
+            )
+
+    tag = _parse_git_segment(segment, cwd, _DEBUG_TAG_HATCH)
+    if tag and not tag[3] and not _env_hatch(_DEBUG_TAG_HATCH):
+        hits = _debug_tag_hits(all_flag, repo)
+        if hits:
+            deny(
+                "Blocked: this commit adds temporary debug output tagged "
+                "[DEBUG-xxxx]:\n  " + "\n  ".join(hits[:10]) + "\n"
+                "Remove those lines and restage.\n"
+                "Exempt: files under modules/hooks/tests/ and markdown under "
+                "modules/systematic-debugging/ (tags there are on purpose).\n\n"
+                f"If you really mean it: {_DEBUG_TAG_HATCH}=1 <command>"
+            )
+
+
+def check_git_rules(command: str, cwd: str | None) -> None:
+    """Hard-block stash creation, AI attribution and committed debug tags."""
+    for segment in _split_segments(command):
+        try:
+            if not _env_hatch(_STASH_HATCH):
+                _check_stash_segment(segment, cwd)
+            _check_commit_segment(segment, cwd)
+        except SystemExit:
+            raise  # deny() exits 2
+        except Exception:
+            continue  # fail open
+
+
 def main() -> None:
     input_data = hook_utils.read_hook_input()
 
@@ -559,6 +837,7 @@ def main() -> None:
 
     # Destructive git commands: blocked only when they would lose unsaved work
     check_destructive_git(command, input_data.get("cwd"))
+    check_git_rules(command, input_data.get("cwd"))
 
     # Only check git commit and git push commands
     if not (is_commit_command(command) or is_push_command(command)):

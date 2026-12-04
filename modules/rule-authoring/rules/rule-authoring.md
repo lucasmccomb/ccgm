@@ -8,10 +8,10 @@ This rule governs discipline rules (`rules/*.md`) that enforce a non-negotiable 
 
 ## What a Rule Contains
 
-1. **The rule, in one plain sentence, first.** Declarative, not shouted. "Write a failing test before production code." An all-caps slogan, a `CRITICAL:` prefix, or a "violating the letter is violating the spirit" clause adds emphasis, not compliance; frontier models follow instructions literally and pay for emphasis with verbosity and extra tool calls.
+1. **The rule, in one plain sentence, first.** Declarative, not shouted. "Write a failing test before production code." Emphasis adds no compliance; frontier models follow instructions literally and pay for it with verbosity and extra tool calls. `tests/test-agent-text.py` fails a `CRITICAL:` prefix and an all-caps slogan; a "violating the letter is violating the spirit" clause is a review catch.
 2. **The mechanism, if there is one.** The hook or gate that enforces the rule, its escape hatch, and the exact command that satisfies it. A rule backed by a hook needs less prose than one that is not.
 3. **The facts.** Commands, paths, tables, thresholds, the one-clause reason behind each prohibition. A prohibition with a stated reason survives review; a bare "NEVER" does not.
-4. **Nothing that narrates.** No announce-at-start line (it costs an output sentence on every task, and three rules can fire at once), no fixed step choreography the model must recite, no incident retold in full. Keep the gate the incident produced; cut the story to one clause, and never a date, PR number, or version.
+4. **Nothing that narrates.** No announce-at-start line (`tests/test-agent-text.py` fails it), no fixed step choreography the model must recite, no incident retold in full. Keep the gate the incident produced; cut the story to one clause, and never a date, PR number, or version.
 
 Optional, only when pressure-testing shows the rule fails without it:
 
@@ -22,7 +22,7 @@ Rules that govern subagent work point at the four-state status protocol in `suba
 
 ## Voice
 
-Imperative or infinitive, no second-person "you" in body prose (a rationalizations table quotes the agent in first person by design). Name the specific failure mode, not the category: "agents under pressure skip verification" is usable; "ensure quality" is not. Never include AI-attribution trailers or "generated with" footers in rule content.
+Imperative or infinitive, no second-person "you" in body prose (a rationalizations table quotes the agent in first person by design). Name the specific failure mode, not the category: "agents under pressure skip verification" is usable; "ensure quality" is not. `tests/test-agent-text.py` fails AI-attribution trailers.
 
 - Make every rule checkable: state the observable condition so pass or fail follows from the text, and put the reason beside it.
 - Omit what the agent can look up (a file's contents, a command's `--help`, the repo layout); document only what looking cannot reveal.
