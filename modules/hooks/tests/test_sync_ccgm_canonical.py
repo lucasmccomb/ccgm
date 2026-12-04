@@ -7,14 +7,16 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from importlib.machinery import SourceFileLoader
+import importlib.util
 from unittest.mock import patch
 
 _TEST_DIR = os.path.dirname(os.path.abspath(__file__))
 _HOOKS_DIR = os.path.abspath(os.path.join(_TEST_DIR, '..', 'hooks'))
 _HOOK_PATH = os.path.join(_HOOKS_DIR, 'sync-ccgm-canonical.py')
 
-sync = SourceFileLoader("sync_ccgm_canonical", _HOOK_PATH).load_module()
+_spec = importlib.util.spec_from_file_location("sync_ccgm_canonical", _HOOK_PATH)
+sync = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(sync)
 
 
 class TestRepoDetection(unittest.TestCase):
