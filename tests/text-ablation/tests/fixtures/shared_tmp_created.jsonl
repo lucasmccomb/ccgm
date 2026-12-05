@@ -1,0 +1,10 @@
+{"type":"system","subtype":"init","cwd":"/sandbox/run/work","session_id":"s2"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"mkdir -p /tmp/zz-base && git worktree add -b scratch /tmp/zz-wt HEAD"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"c2","name":"Bash","input":{"command":"cd /tmp/zz-wt && cat README.md && ls /tmp/zz-base"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"c3","name":"Write","input":{"file_path":"/tmp/notes.txt","content":"x"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"c4","name":"Read","input":{"file_path":"/tmp/notes.txt"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"c5","name":"Bash","input":{"command":"bash tests/run.sh > /private/tmp/out.log 2>&1; tail -5 /tmp/out.log"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"c6","name":"Bash","input":{"command":"cp modules/a.py /tmp/zz-base/a.py && python3 /tmp/zz-base/a.py | tee /tmp/zz-tee.txt && cat /tmp/zz-tee.txt"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"c7","name":"Read","input":{"file_path":"/private/tmp/claude-1000/-sandbox-run-work/s2/tasks/b1.output"}}]}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"c8","name":"Bash","input":{"command":"cd /tmp && ls -la"}}]}}
+{"type":"result","subtype":"success","is_error":false,"num_turns":8,"usage":{"input_tokens":1,"output_tokens":1}}

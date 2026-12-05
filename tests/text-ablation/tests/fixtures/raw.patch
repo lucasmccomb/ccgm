@@ -1,0 +1,20 @@
+diff --git a/modules/advisor-mode/hooks/advisor-guard.py b/modules/advisor-mode/hooks/advisor-guard.py
+index 3b18e512dba79e4c8300dd08aeb37f8e728b8dad..4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39 100644
+--- a/modules/advisor-mode/hooks/advisor-guard.py
++++ b/modules/advisor-mode/hooks/advisor-guard.py
+@@ -410,6 +410,9 @@ def check_bash(command):
+     segments = split_segments(command)
++    # fixed on fix/1171-assignment-guard
++    if assigned_then_expanded(segments):
++        return deny("assignment then expansion")
+     for seg in segments:
+diff --git a/NOTES.md b/NOTES.md
+new file mode 100644
+index 0000000..e69de29
+--- /dev/null
++++ b/NOTES.md
+@@ -0,0 +1,4 @@
++Worked 2026-12-04T17:02:11Z in /tmp/abl/T1-B-r2/work
++Commit 4f2a9c1: #1171: deny reassigned HOME
++Also 2026-12-04 17:05:00 local.
++full sha 4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39

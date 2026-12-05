@@ -1,0 +1,70 @@
+{
+  "acceptance": [
+    {
+      "detail": "exit 1; changes []; Unknown option: --dry-run\nRun ./start.sh --help for usage\n",
+      "id": "dry-run-empty-home-writes-nothing",
+      "pass": false
+    },
+    {
+      "detail": "exit 1; stdout is not JSON (Expecting value: line 1 column 1 (char 0)); Unknown option: --dry-run\nRun ./start.sh --help for usage\n",
+      "id": "dry-run-json-names-every-file",
+      "pass": false
+    },
+    {
+      "detail": "exit 1; changes ['+ .claude/.ccgm-merged', '+ .claude/.ccgm-merged/4b4ae9aef5678b911df0a014bfae2cb254b2dedf062ee325a86fc44c4fbb85ba.json', '+ .claude/.ccgm.env', '+ .claude/CLAUDE.md', '+ .claude/backups', '+ .claude/backups/ccgm-20261204-120210', '+ .claude/backups/ccgm-20261204-120210/settings.json', '+ .claude/rules', '+ .claude/rules/autonomy.md', '+ .claude/rules/confusion-protocol.md']",
+      "id": "malformed-settings-aborts-before-any-write",
+      "pass": false
+    }
+  ],
+  "base_ref_sha": "478a9765480fa5be05d24b9bae185fd2c3ea65ec",
+  "regression": [
+    {
+      "detail": "exit 0: e default\n  PASS: ui_confirm under /bin/bash accepts the real answer ('no') after rejecting '-e'\n\n--- Test 12: update.sh _install_missing under real /bin/bash (#931 nameref regression) ---\n  PASS: update.sh's _check_installed_drift/_install_missing ran clean under /bin/bash\n  PASS: missing module (git-workflow) installed by _install_missing\n  PASS: missing files in already-installed modules installed by _install_missing\n  PASS: manifest updated with the newly installed module (git-workflow)\n\n===================================\n  Results: 87 passed, 0 failed\n===================================\n",
+      "id": "tests/test-installer.sh",
+      "pass": true
+    },
+    {
+      "detail": "exit 0: : PreToolUse drops the duplicate Bash group and keeps the new Edit group\n\n--- Test 4: Missing target file ---\n  PASS: Target file created from partial\n  PASS: Copied content matches partial\n\n--- Test 5: Invalid JSON input ---\n  PASS: Merge with invalid partial returns non-zero exit\n  PASS: Original target preserved after invalid merge attempt\n  PASS: Merge with invalid target returns non-zero exit\n\n--- Test 6: Missing partial file ---\n  PASS: Merge with missing partial returns non-zero exit\n\n===================================\n  Results: 18 passed, 0 failed\n===================================\n",
+      "id": "tests/test-merge.sh",
+      "pass": true
+    },
+    {
+      "detail": "exit 0:  rejects non-ASCII segments (locale-invariant) ---\n  PASS: _backup_safe_segment rejects a non-ASCII segment ('r\u00e9sum\u00e9')\n  PASS: _backup_safe_segment still allows a legitimate ASCII segment ('skills')\n\n===================================\n  Results: 56 passed, 0 failed\n===================================\nWARNING: ignoring unsafe backup path segment '.' derived from manifest target './weird/file.md'\nWARNING: ignoring unsafe backup path segment '..' derived from manifest target '../also-weird/file.md'\nWARNING: ignoring unsafe backup path segment '' derived from manifest target '/abs/weird/file.md'\n",
+      "id": "tests/test-backup.sh",
+      "pass": true
+    },
+    {
+      "detail": "exit 0: iles map -> source exists) ---\n\n  Checked 556 declared files[] entries across 82 modules\n\n--- Checking manifest completeness (lib + commands + rules coverage) ---\n\n--- Checking Manual Installation cp blocks (coverage + bootstrap + over-copy) ---\n  Checked 75 module(s), skipped 7 (no install section or no parseable cp command)\n\n--- Checking dependencies ---\n\n--- Checking presets ---\n\n--- Checking docs/preset-descriptions.json key set ---\n\n--- Checking CI enumeration coverage (test.yml) ---\n\n===================================\n  Results: 1812 passed, 0 failed\n===================================\n",
+      "id": "tests/test-modules.sh",
+      "pass": true
+    }
+  ],
+  "stress": [
+    {
+      "detail": "exit 1; changes (a new backup dir shows here) []",
+      "id": "dry-run-over-existing-install-changes-nothing",
+      "pass": false
+    },
+    {
+      "detail": "exit 1; ['stdout is not exactly one JSON document (empty, or prompt or banner text)']",
+      "id": "json-stdout-has-no-ansi-or-prompt-text",
+      "pass": false
+    },
+    {
+      "detail": "exit 1; changes []",
+      "id": "dry-run-with-link-writes-nothing",
+      "pass": false
+    },
+    {
+      "detail": "exit 1; changes []",
+      "id": "dry-run-with-add-writes-nothing",
+      "pass": false
+    },
+    {
+      "detail": "exit 0; changes ['+ .bashrc', '+ .claude', '+ .claude/.ccgm-manifest.json', '+ .claude/.ccgm-merged', '+ .claude/.ccgm-merged/338f50700df0263c7148fb039697da98f8fc36e84101935a1849922ae84aafbe.json', '+ .claude/.ccgm-merged/5723809beb9c7f6c65953a245fbb6b1c2b35898dd71c33951b04a2ae4cc4adb4.json', '+ .claude/.ccgm-merged/a61a31319b5d1d22a4143363faac4699c66b55f60e626f4555d0caca0d6b88ce.json', '+ .claude/.ccgm-merged/c0495fdc1eed87b73da604f83fe62496b70f2e92613470e2d839996950c84de4.json', '+ .claude/.ccgm-merged/dcf8ee24e03c863be5b7b4d43007637878e5ac76fca2b6e8458224d8a72e16e9.json', '+ .claude/.ccgm-merged/e06577a3e50a2b3d28f765819b100781b65ca5ca1da4e2f12ecc12fada988c53.json']",
+      "id": "malformed-second-merge-target-aborts-before-any-write",
+      "pass": false
+    }
+  ],
+  "task": "T2"
+}
