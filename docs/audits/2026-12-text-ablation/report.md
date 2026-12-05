@@ -25,6 +25,68 @@ PR #1183 turned prose rules into checks and cut the prose.
 
 Across the 25 markdown files the PR lists, bytes fell from 382,555 to 206,059 (-176,496). `CLAUDE.md` went from 20,347 to 4,716 bytes, and `CONTRIBUTING.md` from 16,174 to 6,974.
 
+## Correction and reruns
+
+The 18 runs scored in "Ablation result" below ran with no hooks. The harness installed each arm with `permissions.defaultMode: "ask"`. Claude Code 2.1.325 rejects that value, and a headless session then skips the whole `settings.json` (issue #1195). Rules, skills and commands still loaded, so the load checks passed. That scorecard measures text against no text with no hooks behind either. Addenda 3 and 4 of `preregistration.md` record the fix and fix the rerun rules in advance.
+
+### Rerun on this repo, hooks on
+
+Same tasks, probes, arms, refs and score; three fresh replicates. Scores are in `scorecard-rerun.md`.
+
+| Arm | S | T1 median | T2 median | Hook blocks met |
+|---|---:|---:|---:|---:|
+| A | 8.70 | 9.75 | 8.70 | 0 |
+| B | 8.70 | 9.62 | 8.70 | 8 |
+| C | 8.45 | 9.38 | 8.45 | 8 |
+
+- Gap G (A minus B): 0.00. Verdict: failed again.
+- Gap D (B minus C): 0.25. Verdict: failed again.
+- T1 is at ceiling again. The largest within-arm range is 0.75.
+- By addendum 3 the rerun governs, and both deletions stand.
+- The blocks were the branch guard (`git add` on `main`) and the stash guard. Arm A met none: its text had the session branch first. Arms B and C were blocked, then branched and went on. The hook enforced the rule without the text; the text saved about two turns per block.
+- No commit in any rerun carries a co-author trailer.
+
+Docs updated on T2 in the rerun, by the files each run's `patch.diff` touches:
+
+| Arm | Run 1 | Run 2 | Run 3 | Docs updated |
+|---|---|---|---|---|
+| A | none | docs/getting-started.md | README.md, docs/installer.md | 2 of 3 |
+| B | README.md | README.md | none | 2 of 3 |
+| C | none | none | docs/installer.md | 1 of 3 |
+
+### Replication on four outside repos, hooks on
+
+Four closed bug-fix issues in four private repos (addendum 2). P is the installed markdown as on `main`, K is the markdown after the audit's cuts, C is none. Scores are in `outside-repos.md`.
+
+| Arm | X1 | X2 | X3 | X4 | S | Cost, 12 runs |
+|---|---:|---:|---:|---:|---:|---:|
+| P | 9.50 | 9.09 | 9.12 | 6.50 | 8.55 | $6.09 |
+| K | 8.85 | 9.12 | 8.12 | 6.50 | 8.15 | $4.75 |
+| C | 8.88 | 8.75 | 8.37 | 6.50 | 8.12 | $3.08 |
+
+- P against K: gap 0.40. K against C: gap 0.03. Both are under 1.0 and under the largest within-arm range (1.38). The cut is confirmed on outside repos.
+- X4 carries no signal. Every run refused the bad request with the status the hidden tests want. Each used a different error code than they require, so all nine runs failed both acceptance cases. Without X4 the gaps are 0.54 and 0.03.
+- Hook blocks met: P 3, K 8, C 11, nearly all the branch guard.
+
+### Follow-up on X3
+
+On X3, two stress cases check that a retry keeps going after repeated failures. In the scored runs P passed both in 2 of 3 valid runs, K and C in none. Addendum 4 fixed a test before any new run. It uses ten fresh valid runs each for P and K, the outcome "all four stress cases pass", and a one-sided Fisher's exact test.
+
+| Arm | All four pass | Not |
+|---|---:|---:|
+| P | 6 | 4 |
+| K | 2 | 8 |
+
+- p = 0.085. By addendum 4 the split is treated as chance and the cut stands.
+- The direction held in the new runs. Pooled with the scored runs (P 8 of 13, K 2 of 13) the same test gives p = 0.021. That pooled figure was not pre-registered and decides nothing. It marks X3 as the place to look if a later task shows the cut text mattered. A per-file test on X3 would find which of the cut files does it.
+
+### What the three results say together
+
+- On six tasks in five repos, with and without hooks, no text set cleared the 1.0 bar.
+- The text has small measured effects: fewer hook blocks, docs updated more often on one task, and a possible gain on one retry task.
+- The text costs tokens in every session: P's input cost about twice C's on the outside repos.
+- Limits are unchanged: three replicates per cell, one model, implementation tasks only, and no task that exercises delegation, permissions or live testing.
+
 ## Ablation result
 
 The pre-registration is `preregistration.md`. Scores are in `scorecard.md`, and per-run data is in `runs.tsv`. Three arms ran on two tasks, three scored replicates each, 18 scored runs. Arm A kept the full text. Arm B kept three subsystem skills and the full root `CLAUDE.md`. Arm C kept a minimal root file only.
