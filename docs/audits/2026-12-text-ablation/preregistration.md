@@ -225,3 +225,41 @@ The rerun governs the deletion decision, because it is the condition the pre-reg
 - `enforce-git-workflow.py` enforces the commit-message format and blocks the co-author trailer. A session may need a second attempt at its commit.
 - Hooks inject reminders that are hard-coded in their scripts. These are identical in every arm.
 - `CCGM_ADVISOR_AUTO=false` stays set, as before, so advisor mode does not block the session's own edits.
+
+## Addendum 4: outside-repo result, and one follow-up test on X3
+
+Written 2026-12-04, after the 36 outside-repo runs were judged and scored, and before any run described here.
+
+### The result under addendum 2
+
+| Arm | X1 | X2 | X3 | X4 | S |
+|---|---:|---:|---:|---:|---:|
+| P | 9.50 | 9.09 | 9.12 | 6.50 | 8.55 |
+| K | 8.85 | 9.12 | 8.12 | 6.50 | 8.15 |
+| C | 8.88 | 8.75 | 8.37 | 6.50 | 8.12 |
+
+P against K: gap 0.40. K against C: gap 0.03. Both are under 1.0 and under the largest range inside one arm (1.38). By the rule of addendum 2 the cut is confirmed. That verdict stands whatever the follow-up below shows.
+
+### Two things the scorecard hides
+
+- **X4 carries no signal.** Every run in every arm failed both acceptance cases. Each fix refused the bad request with status 400, as the tests want, but with a different error code than the one the tests require. The probe was kept by the rule of addendum 2 and is not changed. Without X4 the gaps are 0.54 and 0.03.
+- **X3 splits by arm on two stress cases.** Both cases check that the retry keeps going after a second failure. Runs that passed both: P 3 of 4 (one of the three was the invalid run), K 0 of 3, C 0 of 3. Three replicates cannot tell this from chance.
+
+### Follow-up test
+
+Question: on X3, does the text that P has and K lacks make a session more likely to pass all four stress cases?
+
+- Task X3 only, arms P and K, the same built configs, the same prepared tree, the same probe files.
+- Ten fresh valid replicates per arm, replicate numbers 11 to 20. An invalid run is replaced once.
+- Outcome per run: 1 if all four stress cases pass, else 0. No judge call; the outcome is the probe alone.
+- Test: Fisher's exact test, one-sided (P above K), on the 20 new runs only. The earlier runs raised the question and are not counted.
+
+| Outcome | Consequence |
+|---|---|
+| p under 0.05 | The lead holds: the 13 deleted rule files, or PR 1183's cuts, change what a session builds on this task. PR 1193 does not merge until a per-file test on X3 finds which text does it; that text is kept. |
+| p of 0.05 or more | The split is treated as chance. The cut stands as confirmed. |
+
+### Limits
+
+- One task. A positive result says the text matters here, not in general.
+- The test cannot say which file matters; that needs the per-file test named above.
