@@ -60,16 +60,16 @@ export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 export HOME="${TMP}/home"
 mkdir -p "${HOME}"
 
-RULE="modules/shell-tips/rules/shell-tips.md"
+RULE="modules/git-workflow/rules/git-workflow.md"
 
 # --- fixture source repo + bare origin ------------------------------------------
 ORIGIN="${TMP}/origin.git"
 SRC="${TMP}/src"
 git init -q --bare -b main "${ORIGIN}"
 git init -q -b main "${SRC}"
-mkdir -p "${SRC}/modules/shell-tips/rules" "${SRC}/modules/other/rules" "${SRC}/tests"
+mkdir -p "${SRC}/modules/git-workflow/rules" "${SRC}/modules/other/rules" "${SRC}/tests"
 touch "${SRC}/start.sh"
-printf '# Shell Tips\n\n## Shell Quoting\n\nKeep commands simple.\n' > "${SRC}/${RULE}"
+printf '# Git Workflow\n\n## Shell Quoting\n\nKeep commands simple.\n' > "${SRC}/${RULE}"
 printf '# Other\n\n## Section\n\nText.\n' > "${SRC}/modules/other/rules/other.md"
 printf '#!/usr/bin/env bash\nexit 0\n' > "${SRC}/tests/test-no-personal-data.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "${SRC}/tests/test-modules.sh"
@@ -121,7 +121,7 @@ config() {
     python3 - "${AH}/config.json" "${SRC}" "$1" <<'PY'
 import json, sys
 path, src, extra = sys.argv[1:4]
-cfg = {"ccgm_repo_path": src, "auto_apply_targets": ["modules/shell-tips/rules/*.md"]}
+cfg = {"ccgm_repo_path": src, "auto_apply_targets": ["modules/git-workflow/rules/*.md"]}
 cfg.update(json.loads(extra))
 json.dump(cfg, open(path, "w"))
 PY
@@ -138,7 +138,7 @@ def diff_for(target, anchor):
     new = dp.insert_under_heading(old, anchor, ["- Quote globs in zsh."])
     return dp.unified_diff(target, old, new) if new is not None else ""
 def row(i, n, **kw):
-    target = kw.pop("target", "modules/shell-tips/rules/shell-tips.md")
+    target = kw.pop("target", "modules/git-workflow/rules/git-workflow.md")
     anchor = kw.pop("anchor", "Shell Quoting")
     r = {"id": i, "signature_id": i, "state": "ready", "kind": "rule_insert", "tool_name": "Bash",
          "cmd_head": "echo", "error_class": f"class_{i}", "occurrence_count": kw.get("count", 12),
@@ -313,7 +313,7 @@ assert_eq "$(contains "${out}" "applied=1")" "yes" "g5: summary counts the apply
 
 notice="$(printf '{"cwd":"/tmp/project"}' | CCGM_AUTOHEAL_LAUNCH_AGENTS_DIR="${TMP}/no-agents" CCGM_AUTOHEAL_REAL_HOME="${HOME}" CCGM_AUTOHEAL_NOW="2026-10-04T12:00:00+00:00" python3 "${NOTICE}")"
 nmsg="$(printf '%s' "${notice}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("systemMessage",""))')"
-assert_eq "$(contains "${nmsg}" "applied 1 fix: echo class_good00000000: add a rule to shell-tips.md (undo: /autoheal-review revert good00000000)")" "yes" "g5: notice announces the auto-applied fix with the undo command"
+assert_eq "$(contains "${nmsg}" "applied 1 fix: echo class_good00000000: add a rule to git-workflow.md (undo: /autoheal-review revert good00000000)")" "yes" "g5: notice announces the auto-applied fix with the undo command"
 
 # --- g6: active with no promotion record runs as shadow --------------------------------
 config '{"auto_apply_mode": "active"}'
@@ -400,7 +400,7 @@ raw_config "{\"ccgm_repo_path\": \"${SRC}\", \"auto_apply_mode\": \"shadow\"}"
 seed
 add_outside_row
 run_gate >/dev/null
-assert_eq "$(decision good00000000 would_apply)" "True" "g10: default targets: a qualifying rule_insert on modules/shell-tips/rules/shell-tips.md would apply"
+assert_eq "$(decision good00000000 would_apply)" "True" "g10: default targets: a qualifying rule_insert on modules/git-workflow/rules/git-workflow.md would apply"
 assert_eq "$(decision notallowed00 would_apply)" "True" "g10: default targets cover every modules/*/rules/*.md file"
 assert_eq "$(decision outside00000 would_apply)" "False" "g10: default targets: a target outside modules/*/rules/ is skipped"
 assert_eq "$(contains "$(decision outside00000 reason)" "auto_apply_targets")" "yes" "g10: and the reason names the allowlist"

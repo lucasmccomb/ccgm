@@ -83,7 +83,7 @@ Examples:
 
 The body leads with what the PR enables, fixes, or changes in the user's world. File churn is supporting evidence, not the lead.
 
-Write it in plain words: state what changed and why, active voice, short words. No achievement language — no "comprehensive", no "robust", no "seamless", no "Successfully". A reviewer should know what the PR does in one read. The `/rewrite` command (writing-system module) applies the same rules to existing text.
+Write it in plain words: state what changed and why, active voice, short words. No achievement language — no "comprehensive", no "robust", no "seamless", no "Successfully". A reviewer should know what the PR does in one read. The full standard is `~/.claude/rules/writing-system.md` when the writing-system module is installed.
 
 ### Structure (when no PR template exists)
 

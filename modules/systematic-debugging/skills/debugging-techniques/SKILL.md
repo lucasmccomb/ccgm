@@ -6,13 +6,13 @@ description: >
 
 # Debugging Techniques
 
-How to investigate when the symptom is far from the cause, where to put the fix once the origin is known, and how to read a model that seems to resist.
+Companions to `systematic-debugging.md`: how to investigate when the symptom is far from the cause, where to put the fix once the origin is known, and how to read a model that seems to resist.
 
 ## Root Cause Tracing
 
 A concrete technique for Phase 1 and Phase 2 of the systematic-debugging methodology. When a bug surfaces deep in a call chain, do not fix where the error appears. Trace backward until you find the original trigger, then fix at the source.
 
-Investigate before fixing. This section covers *how* to investigate when the symptom is far from the cause.
+This is a companion to `systematic-debugging.md`. That rule tells you to investigate before fixing. This rule tells you *how* to investigate when the symptom is far from the cause.
 
 ### The Core Move
 
@@ -84,7 +84,7 @@ Two habits follow from the ladder:
 
 Once root-cause-tracing has identified where a bad value originated, a single fix at that point is necessary but not sufficient. A single validation is a check a future refactor can remove. Layered validation makes the bug structurally impossible.
 
-Use this in Phase 4 (Implementation), after you have found the origin and are deciding where to put the fix.
+This is a companion to `systematic-debugging.md` and the `debugging-techniques` skill. Use it in Phase 4 (Implementation), after you have found the origin and are deciding where to put the fix.
 
 ### The Core Move
 
@@ -189,10 +189,12 @@ When the model resists or produces degraded output:
 
 This rule is explicitly a framing rule, not a procedure. Karpathy himself noted this is "a little bit of philosophizing" without a "five obvious outcomes" checklist. Its value is in displacing the wrong mental model — the animal one — so the right diagnostic question (which circuit?) becomes the reflex instead of emotional escalation.
 
-It is a framing, not a procedure: it makes the debugging procedure legible.
+It does not replace `systematic-debugging.md`. That is the procedure. This is the model that makes the procedure legible.
 
 ### Relationship to Neighboring Rules
 
 **`in-the-circuits.md`** — The sister rule. Classifies the task as in-circuit or out-of-circuit at task start. `animals-vs-ghosts` explains *why* the classification matters; `in-the-circuits` explains *how* to make it.
+
+**`systematic-debugging.md`** — The procedural backbone. Root-cause investigation, phase discipline, three-strike rule. `animals-vs-ghosts` is the mental model layer that contextualizes why "adding pressure" never appears in those phases.
 
 **`confusion-protocol.md`** — An out-of-circuit failure sometimes surfaces as a genuine ambiguity requiring escalation. If the circuit gap is not diagnostic uncertainty but a real fork in the architecture, invoke the confusion protocol.

@@ -95,6 +95,9 @@ python3 -m unittest modules/commands-preamble/tests/test_inject_preamble.py -v
 ## Relationship to Other Modules
 
 - `autonomy/rules/confusion-protocol.md` - source of the Confusion Protocol section in the preamble.
+- `code-quality/rules/completeness.md` - source of the Completeness section.
+- `verification/rules/verification.md` - source of Evidence Before Claims.
+- `systematic-debugging/rules/systematic-debugging.md` - source of Root Cause Before Fix.
 - `subagent-patterns/rules/subagent-patterns.md` - source of the four-state Completion Status Protocol.
 
 The preamble does not replace those rule files - it surfaces their iron laws at command start. The full rules still govern behavior.

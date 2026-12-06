@@ -6,7 +6,7 @@ Public API:
 
 Errors: sentence length (by kind), paragraph length, and diagram width.
 Warnings: two-action steps.
-Noun clusters and unnamed references are not checked here:
+Noun clusters and unnamed references are guidance in the rule, not checked here:
 an audit of real messages put their precision at 16% and 35%.
 
 Before counting, the text loses frontmatter, fenced code, inline code, tables,

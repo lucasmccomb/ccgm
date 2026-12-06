@@ -228,7 +228,7 @@ assert_eq "$(field "$(run_hook)" msg)" "autoheal: 1 fix ready (echo zsh_not_foun
 # --- outcomes and auto-applied fixes (#1099 Phase 4.1, 4.2) ---------------------
 scenario t9
 cat >> "${AH}/proposals.jsonl" <<'ROWS'
-{"id":"auto1","state":"applied","applied_by":"auto","kind":"rule_insert","title":"echo zsh_no_match: add a rule to shell-tips.md","merged_at":"2026-10-03T00:00:00+00:00"}
+{"id":"auto1","state":"applied","applied_by":"auto","kind":"rule_insert","title":"echo zsh_no_match: add a rule to git-workflow.md","merged_at":"2026-10-03T00:00:00+00:00"}
 {"id":"human1","state":"applied","applied_by":"review","kind":"rule_insert","title":"cp prompt: add a rule","merged_at":"2026-10-03T00:00:00+00:00"}
 {"id":"harm1","state":"measured","outcome":"harmful","outcome_basis":"rate","baseline_rate":2.0,"post_rate":3.0,"title":"rm denied: add a rule","measured_at":"2026-10-04"}
 {"id":"new1","state":"measured","outcome":"harmful","outcome_basis":"rate","baseline_rate":4.0,"post_rate":0.5,"new_signatures":["Bash|git|network_error"],"title":"git conflict: add a rule","measured_at":"2026-10-04"}
@@ -237,7 +237,7 @@ cat >> "${AH}/proposals.jsonl" <<'ROWS'
 {"id":"rev1","state":"reverted","reverted_by":"auto","baseline_rate":1.0,"post_rate":2.5,"title":"ls miss: add a rule","reverted_at":"2026-10-04T01:00:00+00:00"}
 ROWS
 msg="$(field "$(run_hook)" msg)"
-assert_eq "$(contains "${msg}" "applied 1 fix: echo zsh_no_match: add a rule to shell-tips.md (undo: /autoheal-review revert auto1)")" "yes" "t9: auto-applied fix announced with its undo command"
+assert_eq "$(contains "${msg}" "applied 1 fix: echo zsh_no_match: add a rule to git-workflow.md (undo: /autoheal-review revert auto1)")" "yes" "t9: auto-applied fix announced with its undo command"
 assert_eq "$(contains "${msg}" "human1")" "no" "t9: a fix the user applied is not announced"
 assert_eq "$(contains "${msg}" "rm denied: add a rule looks harmful (2.0 → 3.0 per 100 calls) — /autoheal-review revert harm1")" "yes" "t9: harmful outcome with rates and the revert command"
 assert_eq "$(contains "${msg}" "git conflict: add a rule looks harmful (new failures: Bash|git|network_error)")" "yes" "t9: harmful by new signature names it"

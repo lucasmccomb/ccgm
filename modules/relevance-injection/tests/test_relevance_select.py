@@ -37,16 +37,16 @@ def _write_module(modules_dir, name, *, applicability=None, rule_files=None):
 
 class SafetyCoreTests(unittest.TestCase):
     def test_core_membership_and_tiers(self):
-        self.assertTrue(rs.is_safety_core("hooks"))
+        self.assertTrue(rs.is_safety_core("git-workflow"))
         self.assertTrue(rs.is_safety_core("autonomy"))
         self.assertTrue(rs.is_safety_core("verification"))
         self.assertFalse(rs.is_safety_core("tailwind"))
-        # autonomy (tier 1) outranks verification (tier 2).
-        self.assertLess(rs.safety_core_tier("autonomy"), rs.safety_core_tier("verification"))
+        # git-workflow (tier 0) outranks verification (tier 2).
+        self.assertLess(rs.safety_core_tier("git-workflow"), rs.safety_core_tier("verification"))
 
     def test_safety_core_modules_is_precedence_ordered(self):
         core = rs.safety_core_modules()
-        self.assertEqual(core[0:2], ["hooks", "autonomy"])
+        self.assertEqual(core[0:2], ["git-workflow", "hooks"])
         self.assertIn("autonomy", core)
         self.assertIn("test-driven-development", core)
 
@@ -91,10 +91,10 @@ class SelectionTests(unittest.TestCase):
         self._tmp = tempfile.TemporaryDirectory()
         self.modules_dir = self._tmp.name
         # Safety-core modules present.
-        _write_module(self.modules_dir, "autonomy", rule_files=["rules/confusion-protocol.md"])
-        _write_module(self.modules_dir, "verification", rule_files=["rules/config-change-detection.md"])
+        _write_module(self.modules_dir, "git-workflow", rule_files=["rules/git-workflow.md"])
+        _write_module(self.modules_dir, "verification", rule_files=["rules/verification.md"])
         _write_module(self.modules_dir, "test-driven-development",
-                      rule_files=["rules/testing-anti-patterns.md"])
+                      rule_files=["rules/test-driven-development.md"])
         # Situational modules.
         _write_module(self.modules_dir, "tailwind",
                       applicability={"langs": ["css", "typescript"], "taskTypes": ["frontend"]},
@@ -104,21 +104,21 @@ class SelectionTests(unittest.TestCase):
                       rule_files=["rules/supabase.md"])
         # Unclassified situational module (no applicability) -> always.
         _write_module(self.modules_dir, "code-quality",
-                      rule_files=["rules/receiving-code-review.md"])
+                      rule_files=["rules/code-quality.md"])
 
     def tearDown(self):
         self._tmp.cleanup()
 
     @property
     def installed(self):
-        return ["autonomy", "verification", "test-driven-development",
+        return ["git-workflow", "verification", "test-driven-development",
                 "tailwind", "supabase", "code-quality"]
 
     def test_no_profile_selects_all_applicable(self):  # property (a)
         sel = rs.select_modules(self.installed, self.modules_dir)
         # With no profile: core + all unclassified-always + no scoped (scoped miss empty profile)
         self.assertIn("code-quality", sel)        # unclassified -> always
-        self.assertIn("autonomy", sel)        # core
+        self.assertIn("git-workflow", sel)        # core
         # Scoped modules with empty profile do NOT match -> excluded.
         self.assertNotIn("tailwind", sel)
         self.assertNotIn("supabase", sel)
@@ -133,7 +133,7 @@ class SelectionTests(unittest.TestCase):
         # An adversarial profile that matches nothing situational.
         sel = rs.select_modules(self.installed, self.modules_dir,
                                 langs=["brainfuck"], task_types=["nonsense"])
-        for core in ("autonomy", "verification", "test-driven-development"):
+        for core in ("git-workflow", "verification", "test-driven-development"):
             self.assertIn(core, sel)
         # Situational scoped modules excluded.
         self.assertNotIn("tailwind", sel)
@@ -141,11 +141,11 @@ class SelectionTests(unittest.TestCase):
 
     def test_core_module_with_constraint_still_always(self):
         # If a core module somehow declared a constraint, core membership wins.
-        _write_module(self.modules_dir, "autonomy",
+        _write_module(self.modules_dir, "git-workflow",
                       applicability={"langs": ["nonexistent"]},
-                      rule_files=["rules/confusion-protocol.md"])
+                      rule_files=["rules/git-workflow.md"])
         sel = rs.select_modules(self.installed, self.modules_dir, langs=["ruby"])
-        self.assertIn("autonomy", sel)
+        self.assertIn("git-workflow", sel)
 
     def test_output_is_deterministic(self):  # property: determinism
         a = rs.select_modules(self.installed, self.modules_dir, langs=["css"])
@@ -154,7 +154,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_core_sorts_ahead_of_situational(self):
         sel = rs.select_modules(self.installed, self.modules_dir)
-        core_positions = [sel.index(m) for m in ("autonomy", "verification") if m in sel]
+        core_positions = [sel.index(m) for m in ("git-workflow", "verification") if m in sel]
         situational_positions = [sel.index("code-quality")]
         self.assertTrue(max(core_positions) < min(situational_positions))
 

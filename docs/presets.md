@@ -13,31 +13,31 @@ The `full` preset is every module whose `module.json` status is not `beta` or `d
 
 **Best for**: Trying CCGM for the first time, or environments where you want light-touch guidance with no hooks or settings changes.
 
-**Modules (2)**: `autonomy`, `global-claude-md`
+**Modules (3)**: `autonomy`, `git-workflow`, `global-claude-md`
 
 ### standard
 
 **Best for**: Most individual developers. The recommended starting point.
 
-**Modules (15)**: `ask-context`, `autonomy`, `branch-guard`, `commands-core`, `commands-utility`, `global-claude-md`, `hooks`, `identity`, `live-testing-guard`, `model-vetting`, `output-formatting`, `self-improving`, `settings`, `statusline`, `writing-system`
+**Modules (16)**: `ask-context`, `autonomy`, `branch-guard`, `commands-core`, `commands-utility`, `git-workflow`, `global-claude-md`, `hooks`, `identity`, `live-testing-guard`, `model-vetting`, `output-formatting`, `self-improving`, `settings`, `statusline`, `writing-system`
 
 ### team
 
 **Best for**: Teams with shared repositories who want consistent practices across contributors.
 
-**Modules (21)**: `ask-context`, `autoheal`, `autonomy`, `branch-guard`, `ce-review`, `code-quality`, `commands-core`, `compound-knowledge`, `document-review`, `github-protocols`, `global-claude-md`, `hooks`, `output-formatting`, `pr-feedback`, `pr-review-toolkit`, `settings`, `skill-authoring`, `subagent-patterns`, `systematic-debugging`, `verification`, `writing-system`
+**Modules (22)**: `ask-context`, `autoheal`, `autonomy`, `branch-guard`, `ce-review`, `code-quality`, `commands-core`, `compound-knowledge`, `document-review`, `git-workflow`, `github-protocols`, `global-claude-md`, `hooks`, `output-formatting`, `pr-feedback`, `pr-review-toolkit`, `settings`, `skill-authoring`, `subagent-patterns`, `systematic-debugging`, `verification`, `writing-system`
 
 ### cloud-agent
 
 **Best for**: Running CCGM on headless cloud VMs that dispatch parallel agents to work on GitHub issues.
 
-**Modules (53)**: `agent-native`, `ask-context`, `atdd`, `autonomy`, `branch-guard`, `brand-naming`, `browser-automation`, `ce-review`, `cloud-dispatch`, `cloudflare`, `code-quality`, `commands-core`, `commands-extra`, `commands-utility`, `compound-knowledge`, `copycat`, `debugging`, `design-review`, `document-review`, `documentation`, `editorial-critique`, `git-worktrees`, `github-protocols`, `global-claude-md`, `hooks`, `ideate`, `identity`, `make-interfaces-feel-better`, `mcp-development`, `multi-agent`, `output-formatting`, `pr-feedback`, `pr-review-toolkit`, `remote-server`, `research`, `rule-authoring`, `self-improving`, `session-history`, `session-lifecycle`, `settings`, `shadcn`, `ship-readiness`, `skill-authoring`, `startup-dashboard`, `subagent-patterns`, `supabase`, `systematic-debugging`, `tailwind`, `test-driven-development`, `test-vision`, `verification`, `xplan`, `youtube-transcripts`
+**Modules (55)**: `agent-native`, `ask-context`, `atdd`, `autonomy`, `branch-guard`, `brand-naming`, `browser-automation`, `ce-review`, `cloud-dispatch`, `cloudflare`, `code-quality`, `commands-core`, `commands-extra`, `commands-utility`, `common-mistakes`, `compound-knowledge`, `copycat`, `debugging`, `design-review`, `document-review`, `documentation`, `editorial-critique`, `git-workflow`, `git-worktrees`, `github-protocols`, `global-claude-md`, `hooks`, `ideate`, `identity`, `make-interfaces-feel-better`, `mcp-development`, `multi-agent`, `output-formatting`, `pr-feedback`, `pr-review-toolkit`, `remote-server`, `research`, `rule-authoring`, `self-improving`, `session-history`, `session-lifecycle`, `settings`, `shadcn`, `ship-readiness`, `skill-authoring`, `startup-dashboard`, `subagent-patterns`, `supabase`, `systematic-debugging`, `tailwind`, `test-driven-development`, `test-vision`, `verification`, `xplan`, `youtube-transcripts`
 
 ### full
 
 **Best for**: Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides.
 
-**Modules (76)**: `adversarial-review`, `advisor-mode`, `agent-native`, `argus`, `ask-context`, `atdd`, `autoheal`, `autonomy`, `brainstorm`, `branch-guard`, `brand-naming`, `browser-automation`, `capability-router`, `ccgm-doctor`, `ce-review`, `cloud-dispatch`, `cloudflare`, `code-quality`, `commands-core`, `commands-extra`, `commands-preamble`, `commands-utility`, `compound-knowledge`, `copycat`, `cross-agent-review`, `debugging`, `deepresearch`, `design-review`, `docs-for-agents`, `document-review`, `documentation`, `editorial-critique`, `explainer-video`, `git-worktrees`, `github-protocols`, `global-claude-md`, `hooks`, `ideate`, `identity`, `launch`, `live-testing-guard`, `make-interfaces-feel-better`, `mcp-development`, `model-vetting`, `multi-agent`, `onboarding`, `orrery`, `output-formatting`, `output-styles`, `persist`, `pr-feedback`, `pr-review-toolkit`, `remote-server`, `research`, `rule-authoring`, `self-improving`, `session-history`, `session-lifecycle`, `settings`, `shadcn`, `ship-readiness`, `skill-authoring`, `skillify`, `startup-dashboard`, `statusline`, `subagent-patterns`, `supabase`, `systematic-debugging`, `tailwind`, `test-driven-development`, `test-vision`, `todos`, `verification`, `writing-system`, `xplan`, `youtube-transcripts`
+**Modules (78)**: `adversarial-review`, `advisor-mode`, `agent-native`, `argus`, `ask-context`, `atdd`, `autoheal`, `autonomy`, `brainstorm`, `branch-guard`, `brand-naming`, `browser-automation`, `capability-router`, `ccgm-doctor`, `ce-review`, `cloud-dispatch`, `cloudflare`, `code-quality`, `commands-core`, `commands-extra`, `commands-preamble`, `commands-utility`, `common-mistakes`, `compound-knowledge`, `copycat`, `cross-agent-review`, `debugging`, `deepresearch`, `design-review`, `docs-for-agents`, `document-review`, `documentation`, `editorial-critique`, `explainer-video`, `git-workflow`, `git-worktrees`, `github-protocols`, `global-claude-md`, `hooks`, `ideate`, `identity`, `launch`, `live-testing-guard`, `make-interfaces-feel-better`, `mcp-development`, `model-vetting`, `multi-agent`, `onboarding`, `orrery`, `output-formatting`, `output-styles`, `persist`, `pr-feedback`, `pr-review-toolkit`, `remote-server`, `research`, `rule-authoring`, `self-improving`, `session-history`, `session-lifecycle`, `settings`, `shadcn`, `ship-readiness`, `skill-authoring`, `skillify`, `startup-dashboard`, `statusline`, `subagent-patterns`, `supabase`, `systematic-debugging`, `tailwind`, `test-driven-development`, `test-vision`, `todos`, `verification`, `writing-system`, `xplan`, `youtube-transcripts`
 <!-- /ccgm:generated presets-catalog -->
 
 ## Dependency resolution

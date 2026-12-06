@@ -458,7 +458,7 @@ A plan run: mark the progress file `COMPLETE`, or `BLOCKED - WAITING ON HUMAN` w
 
 **Worktree teardown is mandatory.** Parallel units run in ephemeral worktrees by default (1.3). Each is removed the moment its PR merges (4.4), and Phase 8 sweeps any leak (`/worktree-sweep`) — including on early exit. A built-in worktree never auto-removes; leaving merged units' worktrees behind is the exact failure that consumed 237 GB in the incident. Removing a clean worktree never loses committed work (the branch ref survives). Do not force-remove worktrees with unsaved work — the sweep preserves those.
 
-**No AI attribution** in commits or PR bodies (the `enforce-git-workflow` hook blocks it in commits). Use the repo's PR template if one exists.
+**No AI attribution** in commits or PR bodies (per the git-workflow rule). Use the repo's PR template if one exists.
 
 **Resumability.** Persist each unit's private policy run pointer in the progress record; issue/batch units retain a stable local pointer keyed by repository and issue/unit, in addition to live GitHub state. Restore producer provenance, stage, selected checks, evidence hashes, counters and deadlines on continuation. Never rebuild review state from an open PR alone or reset budgets when fixes change its head. A plan run checkpoints to the progress file beside the plan; an issue/batch run also reconciles live GitHub state. Either way, re-invoking `/etp` on the same target continues rather than restarts.
 

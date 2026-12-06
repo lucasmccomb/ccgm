@@ -41,7 +41,7 @@ For every subcommand:
      Writing this key also deletes the retired `auto_apply_enabled` flag.
      The rule-file allowlist `auto_apply_targets` defaults to every
      `modules/*/rules/*.md`; narrow it with globs such as
-     `modules/autonomy/rules/*.md`, or set `[]` to let nothing qualify.
+     `modules/git-workflow/rules/*.md`, or set `[]` to let nothing qualify.
      See the README's "Earned auto-apply".
 
    These two run through `lib/autoheal_mode.py`, which validates the value,

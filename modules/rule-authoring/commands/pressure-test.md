@@ -20,7 +20,7 @@ Expected: a path to a rule file (existing or draft) in `~/.claude/rules/`, `modu
 
 If no argument is provided, use AskUserQuestion to ask:
 
-> "Which rule file should I pressure-test? Provide a path (e.g., `modules/autonomy/rules/confusion-protocol.md` or `/tmp/draft-rule.md`)."
+> "Which rule file should I pressure-test? Provide a path (e.g., `modules/verification/rules/verification.md` or `/tmp/draft-rule.md`)."
 
 ---
 

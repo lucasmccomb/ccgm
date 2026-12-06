@@ -70,22 +70,40 @@ echo ""
 echo "--- Checking symlinks for non-template files ---"
 
 # autonomy module has template=false
-autonomy_rule="$LINK_HOME/.claude/rules/confusion-protocol.md"
+autonomy_rule="$LINK_HOME/.claude/rules/autonomy.md"
 if [ -L "$autonomy_rule" ]; then
-  pass "rules/confusion-protocol.md is a symlink"
+  pass "rules/autonomy.md is a symlink"
 
   # Verify it points to the correct source
   link_target=$(readlink "$autonomy_rule")
-  expected_target="$REPO_ROOT/modules/autonomy/rules/confusion-protocol.md"
+  expected_target="$REPO_ROOT/modules/autonomy/rules/autonomy.md"
   if [ "$link_target" = "$expected_target" ]; then
-    pass "rules/confusion-protocol.md points to correct source"
+    pass "rules/autonomy.md points to correct source"
   else
-    fail "rules/confusion-protocol.md points to '$link_target', expected '$expected_target'"
+    fail "rules/autonomy.md points to '$link_target', expected '$expected_target'"
   fi
 elif [ -f "$autonomy_rule" ]; then
-  fail "rules/confusion-protocol.md is a regular file, expected symlink"
+  fail "rules/autonomy.md is a regular file, expected symlink"
 else
-  fail "rules/confusion-protocol.md does not exist"
+  fail "rules/autonomy.md does not exist"
+fi
+
+# git-workflow module has template=false
+git_rule="$LINK_HOME/.claude/rules/git-workflow.md"
+if [ -L "$git_rule" ]; then
+  pass "rules/git-workflow.md is a symlink"
+
+  link_target=$(readlink "$git_rule")
+  expected_target="$REPO_ROOT/modules/git-workflow/rules/git-workflow.md"
+  if [ "$link_target" = "$expected_target" ]; then
+    pass "rules/git-workflow.md points to correct source"
+  else
+    fail "rules/git-workflow.md points to '$link_target', expected '$expected_target'"
+  fi
+elif [ -f "$git_rule" ]; then
+  fail "rules/git-workflow.md is a regular file, expected symlink"
+else
+  fail "rules/git-workflow.md does not exist"
 fi
 echo ""
 
@@ -132,13 +150,13 @@ else
 fi
 
 # Non-template rule files should be symlinks
-code_quality="$LINK2_HOME/.claude/rules/confusion-protocol.md"
+code_quality="$LINK2_HOME/.claude/rules/autonomy.md"
 if [ -L "$code_quality" ]; then
-  pass "rules/confusion-protocol.md is a symlink (standard, non-template)"
+  pass "rules/autonomy.md is a symlink (standard, non-template)"
 elif [ -f "$code_quality" ]; then
-  fail "rules/confusion-protocol.md is a regular file, expected symlink"
+  fail "rules/autonomy.md is a regular file, expected symlink"
 else
-  fail "rules/confusion-protocol.md does not exist"
+  fail "rules/autonomy.md does not exist"
 fi
 
 # Command files (non-template) should be symlinks

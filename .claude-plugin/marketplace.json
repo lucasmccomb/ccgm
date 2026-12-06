@@ -130,7 +130,7 @@
     },
     {
       "category": "core",
-      "description": "Confusion protocol: at a high-stakes architectural fork, stop and ask instead of guessing.",
+      "description": "Configure Claude as a fully autonomous Staff-level engineer who executes tasks end-to-end without asking unnecessary questions.",
       "name": "autonomy",
       "source": "./autonomy",
       "tags": [
@@ -262,7 +262,7 @@
     },
     {
       "category": "patterns",
-      "description": "Rules on receiving code review, classifying tasks as in-circuit or out-of-circuit, treating the spec as the artifact, and the menu-gen test.",
+      "description": "Code standards, testing requirements, error handling patterns, security practices, build verification, and living documents maintenance.",
       "name": "code-quality",
       "source": "./code-quality",
       "tags": [
@@ -324,6 +324,18 @@
         "testing",
         "tmux",
         "utility"
+      ]
+    },
+    {
+      "category": "patterns",
+      "description": "8 battle-tested anti-patterns to avoid: shallow directory exploration, dependency blindness, ESLint Fast Refresh, and more.",
+      "name": "common-mistakes",
+      "source": "./common-mistakes",
+      "tags": [
+        "anti-patterns",
+        "best-practices",
+        "debugging",
+        "mistakes"
       ]
     },
     {
@@ -487,6 +499,18 @@
         "narration",
         "output",
         "video"
+      ]
+    },
+    {
+      "category": "core",
+      "description": "Git workflow rules: sync before history changes, rebase by default, post-merge cleanup, PR template detection, no AI attribution in commits.",
+      "name": "git-workflow",
+      "source": "./git-workflow",
+      "tags": [
+        "branching",
+        "git",
+        "pr",
+        "workflow"
       ]
     },
     {
@@ -974,7 +998,7 @@
     },
     {
       "category": "patterns",
-      "description": "A debugging-techniques skill (root-cause tracing, defense-in-depth validation, the animals-vs-ghosts model) and a path-scoped rule that replaces sleeps in tests with condition-based waiting.",
+      "description": "4-phase root cause investigation methodology: investigate, analyze patterns, test hypotheses, implement fix. Prevents random fix attempts.",
       "name": "systematic-debugging",
       "source": "./systematic-debugging",
       "tags": [
@@ -999,7 +1023,7 @@
     },
     {
       "category": "patterns",
-      "description": "A path-scoped rule on the five testing anti-patterns agents default to under pressure, each with a gate question.",
+      "description": "Strict red-green-refactor TDD discipline. No production code without a failing test first. Enforces test-first methodology for all new features and bug fixes.",
       "name": "test-driven-development",
       "source": "./test-driven-development",
       "tags": [
@@ -1038,7 +1062,7 @@
     },
     {
       "category": "patterns",
-      "description": "ccgm-verify-baseline, which records failing checks before work starts and gates on new failures, plus a path-scoped rule for re-verifying when config files change.",
+      "description": "Evidence-before-claims methodology. Requires fresh execution of verification commands, reading full output, and confirming results before asserting completion.",
       "name": "verification",
       "source": "./verification",
       "tags": [
@@ -1050,7 +1074,7 @@
     },
     {
       "category": "patterns",
-      "description": "A /rewrite command that applies Orwell's six writing rules (1946) to existing text, plus a stdlib prose linter (ccgm-prose-lint) for sentence and paragraph length.",
+      "description": "Orwell's six writing rules (1946) as an always-on prose standard for docs, PR text, commit messages, reports, and copy, plus a /rewrite command that applies them to existing text. Adds measurable STE-lite limits and a stdlib linter (ccgm-prose-lint). Governs prose only, never code or technical terms.",
       "name": "writing-system",
       "source": "./writing-system",
       "tags": [

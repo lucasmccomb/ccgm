@@ -1,11 +1,12 @@
 {
   "name": "test-driven-development",
   "displayName": "Test-Driven Development",
-  "description": "A path-scoped rule on the five testing anti-patterns agents default to under pressure, each with a gate question.",
+  "description": "Strict red-green-refactor TDD discipline. No production code without a failing test first. Enforces test-first methodology for all new features and bug fixes.",
   "category": "patterns",
   "scope": ["global", "project"],
   "dependencies": [],
   "files": {
+    "rules/test-driven-development.md": { "target": "rules/test-driven-development.md", "type": "rule", "template": false },
     "rules/testing-anti-patterns.md": { "target": "rules/testing-anti-patterns.md", "type": "rule", "template": false }
   },
   "tags": ["testing", "tdd", "red-green-refactor", "methodology"],

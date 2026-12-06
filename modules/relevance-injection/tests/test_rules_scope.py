@@ -11,6 +11,8 @@ Covers the deliverables named in plan.md's Epic 0.5 test list:
   - write_settings() preserves pre-existing unrelated keys and is
     idempotent (running twice yields a byte-identical file)
   - detect_repo_profile() per-signal marker + dependency detection
+  - the niche category never proposes self-improving's high-stakes
+    learnings-store.md
   - path resolution: claudeMdExcludes entries must be the REAL,
     symlink-resolved path, not the ~/.claude/rules/ symlink path (the
     load-bearing empirical finding this generator depends on)
@@ -44,9 +46,9 @@ def _write_module(modules_dir, name, *, category=None, rule_files=None, applicab
 
 
 class PinnedFloorTests(unittest.TestCase):
-    def test_pinned_floor_is_the_six_safety_core_plus_four_named(self):
+    def test_pinned_floor_is_the_seven_safety_core_plus_four_named(self):
         expected = {
-            "hooks", "autonomy", "test-driven-development",
+            "git-workflow", "hooks", "autonomy", "test-driven-development",
             "verification", "systematic-debugging", "subagent-patterns",
             "identity", "live-testing-guard", "branch-guard",
         }
@@ -210,6 +212,19 @@ class DetectRepoProfileTests(unittest.TestCase):
 
 
 class NicheCategoryTests(unittest.TestCase):
+    def test_self_improving_only_proposes_self_improving_md_not_learnings_store(self):
+        with tempfile.TemporaryDirectory() as modules_dir, tempfile.TemporaryDirectory() as home:
+            _write_module(
+                modules_dir, "self-improving", category="workflow",
+                rule_files=["rules/self-improving.md", "rules/learnings-store.md"],
+            )
+            proposed = rules_scope.propose_excludes(
+                {}, modules_dir, installed_modules=["self-improving"], home=home
+            )
+            proposed_rules = {row["rule"] for row in proposed}
+            self.assertIn("rules/self-improving.md", proposed_rules)
+            self.assertNotIn("rules/learnings-store.md", proposed_rules)
+
     def test_niche_module_not_installed_is_never_proposed(self):
         with tempfile.TemporaryDirectory() as modules_dir, tempfile.TemporaryDirectory() as home:
             _write_module(modules_dir, "multi-agent", category="workflow", rule_files=["rules/multi-agent.md"])

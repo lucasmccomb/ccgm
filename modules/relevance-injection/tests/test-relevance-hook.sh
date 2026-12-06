@@ -35,7 +35,7 @@ cat > "$FAKE_HOME/.claude/.ccgm-manifest.json" <<EOF
 {
   "version": "1.0.0",
   "ccgmRoot": "$REPO_ROOT",
-  "modules": ["autonomy", "verification", "tailwind", "code-quality"]
+  "modules": ["git-workflow", "verification", "tailwind", "code-quality"]
 }
 EOF
 
@@ -72,8 +72,8 @@ if printf '%s' "$out" | grep -q "ccgm-relevance-injection"; then
 else
   fail "expected relevance-injection block, got: $out"
 fi
-# Safety core (autonomy, verification) must be present regardless of profile.
-if printf '%s' "$out" | grep -q "autonomy" && printf '%s' "$out" | grep -q "verification"; then
+# Safety core (git-workflow, verification) must be present regardless of profile.
+if printf '%s' "$out" | grep -q "git-workflow" && printf '%s' "$out" | grep -q "verification"; then
   pass "flag=true => safety core present in output"
 else
   fail "expected safety core in output, got: $out"

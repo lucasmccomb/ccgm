@@ -1,6 +1,6 @@
 # Module Catalog
 
-CCGM contains <!-- ccgm:generated module-count -->80<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
+CCGM contains <!-- ccgm:generated module-count -->82<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
 
 The tables below are generated from the manifests by `python3 lib/gen-docs.py`. Do not edit them by hand. Each module name links to the module's README, which holds its full behavior and setup. For commands and skills, see the [Commands Reference](commands.md). For preset membership, see [Presets](presets.md).
 
@@ -26,8 +26,9 @@ These modules form the foundation. The **standard** preset includes all of them.
 | Module | Status | Description | Dependencies | Rules | Commands | Skills | Agents | Hooks |
 |--------|--------|-------------|--------------|-------|----------|--------|--------|-------|
 | [ask-context](../modules/ask-context/README.md) | stable | Hard PreToolUse gate on AskUserQuestion that blocks questions whose decision context is invisible to the user. | settings | 1 | 0 | 0 | 0 | 1 |
-| [autonomy](../modules/autonomy/README.md) | stable | Confusion protocol: at a high-stakes architectural fork, stop and ask instead of guessing. | - | 1 | 0 | 0 | 0 | 0 |
-| [branch-guard](../modules/branch-guard/README.md) | stable | Hard PreToolUse gate that blocks Edit/Write/NotebookEdit and mutating git commands (commit, add, stage, apply) while HEAD is on the repo's default branch. | settings | 0 | 0 | 0 | 0 | 1 |
+| [autonomy](../modules/autonomy/README.md) | stable | Configure Claude as a fully autonomous Staff-level engineer who executes tasks end-to-end without asking unnecessary questions. | - | 2 | 0 | 0 | 0 | 0 |
+| [branch-guard](../modules/branch-guard/README.md) | stable | Hard PreToolUse gate that blocks Edit/Write/NotebookEdit and mutating git commands (commit, add, stage, apply) while HEAD is on the repo's default branch. | settings | 1 | 0 | 0 | 0 | 1 |
+| [git-workflow](../modules/git-workflow/README.md) | stable | Git workflow rules: sync before history changes, rebase by default, post-merge cleanup, PR template detection, no AI attribution in commits. | - | 1 | 0 | 0 | 0 | 0 |
 | [global-claude-md](../modules/global-claude-md/README.md) | stable | Slim global CLAUDE.md that serves as the root configuration reference. | - | 0 | 0 | 0 | 0 | 0 |
 | [hooks](../modules/hooks/README.md) | stable | Python hooks that enforce git workflow rules: issue-first workflow, commit message format, branch protection, and auto-approval for file operations. | settings | 0 | 0 | 0 | 0 | 15 |
 | [identity](../modules/identity/README.md) | stable | Two foundational context files that give Claude Code a persistent identity: soul.md (AI personality and philosophy) and human-context.md (who you are, your goals, and how you work). | - | 2 | 0 | 0 | 0 | 0 |
@@ -85,15 +86,15 @@ Development workflow patterns and coordination systems.
 | [dreaming](../modules/dreaming/README.md) | beta | Nightly, cost-capped dreaming service that mines Claude Code session transcripts for cross-session failure patterns and optimistically auto-integrates evidence-tagged memory-store changes… | hooks, self-improving, session-history | 0 | 5 | 1 | 0 | 1 |
 | [git-worktrees](../modules/git-worktrees/README.md) | stable | Git worktrees as the default isolation for parallel sub-agent delegation on one machine, with a safe janitor that enforces teardown so worktrees never silently fill the disk. | - | 0 | 3 | 1 | 0 | 0 |
 | [github-protocols](../modules/github-protocols/README.md) | stable | GitHub repository management protocols: issue-first workflow, PR conventions, label taxonomy, code review standards. | - | 1 | 0 | 0 | 0 | 0 |
-| [launch](../modules/launch/README.md) | stable | A /launch skill that takes a one-page spec and reaches a deployed Cloudflare Pages site without further human input — except a one-time Cloudflare GitHub App install, which the skill stops to ask… | cloudflare, docs-for-agents | 0 | 0 | 1 | 0 | 0 |
+| [launch](../modules/launch/README.md) | stable | A /launch skill that takes a one-page spec and reaches a deployed Cloudflare Pages site without further human input — except a one-time Cloudflare GitHub App install, which the skill stops to ask… | cloudflare, git-workflow, docs-for-agents | 0 | 0 | 1 | 0 | 0 |
 | [multi-agent](../modules/multi-agent/README.md) | stable | Multi-clone architecture for parallel agent work with issue claiming, port allocation, and the /mawf workflow command. | startup-dashboard, hooks | 1 | 3 | 0 | 0 | 0 |
 | [persist](../modules/persist/README.md) | stable | Opt-in Stop hook that keeps the main agent working on a declared task until it is marked done. | settings | 0 | 1 | 0 | 0 | 1 |
 | [pr-feedback](../modules/pr-feedback/README.md) | stable | Structured resolver for PR review comments. | skill-authoring, subagent-patterns | 0 | 0 | 1 | 1 | 0 |
 | [relevance-injection](../modules/relevance-injection/README.md) | beta | Opt-in, backward-compatible relevance-scoped rule injection plus a tiered always-on safety core. | hooks | 1 | 1 | 0 | 0 | 2 |
 | [remote-server](../modules/remote-server/README.md) | stable | SSH access to a remote server. | - | 0 | 1 | 0 | 0 | 0 |
-| [self-improving](../modules/self-improving/README.md) | stable | Meta-learning system with a structured JSONL learnings store (confidence decay, staleness, prompt-injection-filtered), automated reflection triggers, and hooks that fire at key moments (PR merge… | - | 0 | 3 | 1 | 0 | 3 |
+| [self-improving](../modules/self-improving/README.md) | stable | Meta-learning system with a structured JSONL learnings store (confidence decay, staleness, prompt-injection-filtered), automated reflection triggers, and hooks that fire at key moments (PR merge… | - | 1 | 3 | 1 | 0 | 3 |
 | [session-history](../modules/session-history/README.md) | stable | Cross-platform session historian agent. | - | 0 | 1 | 0 | 1 | 0 |
-| [session-lifecycle](../modules/session-lifecycle/README.md) | stable | Structured session shutdown via /sds. | multi-agent, self-improving | 0 | 1 | 0 | 0 | 0 |
+| [session-lifecycle](../modules/session-lifecycle/README.md) | stable | Structured session shutdown via /sds. | multi-agent, self-improving, git-workflow | 0 | 1 | 0 | 0 | 0 |
 | [skillify](../modules/skillify/README.md) | stable | Slash command that promotes an ad-hoc session capability into a durable skill: a command file with triggers and rules, optional deterministic helper script, a pinning test, and a learnings-store… | - | 0 | 1 | 0 | 0 | 0 |
 | [startup-dashboard](../modules/startup-dashboard/README.md) | stable | Plain-text /startup dashboard for Claude Code sessions. | session-history | 0 | 1 | 0 | 0 | 1 |
 | [statusline](../modules/statusline/README.md) | stable | Compact single-line Claude Code statusline: model + effort, multi-clone identity (.env.clone), dir + git branch, context-used % with a compaction warning, session cost, and 5h/7d rate-limit bars. | - | 0 | 0 | 0 | 0 | 0 |
@@ -110,17 +111,18 @@ Reusable development patterns and methodologies.
 |--------|--------|-------------|--------------|-------|----------|--------|--------|-------|
 | [agent-native](../modules/agent-native/README.md) | stable | Principles and audit skill for building applications where an agent is a first-class user. | subagent-patterns | 2 | 0 | 1 | 1 | 0 |
 | [browser-automation](../modules/browser-automation/README.md) | stable | Rules for browser automation tool selection: Chrome extension, Playwright, and WebMCP. | - | 0 | 0 | 1 | 0 | 0 |
-| [code-quality](../modules/code-quality/README.md) | stable | Rules on receiving code review, classifying tasks as in-circuit or out-of-circuit, treating the spec as the artifact, and the menu-gen test. | - | 4 | 0 | 0 | 0 | 0 |
+| [code-quality](../modules/code-quality/README.md) | stable | Code standards, testing requirements, error handling patterns, security practices, build verification, and living documents maintenance. | - | 8 | 0 | 0 | 0 | 0 |
+| [common-mistakes](../modules/common-mistakes/README.md) | stable | 8 battle-tested anti-patterns to avoid: shallow directory exploration, dependency blindness, ESLint Fast Refresh, and more. | - | 1 | 0 | 0 | 0 | 0 |
 | [docs-for-agents](../modules/docs-for-agents/README.md) | stable | Rule and template for shipping machine-readable docs alongside human docs. | - | 1 | 0 | 0 | 0 | 0 |
 | [make-interfaces-feel-better](../modules/make-interfaces-feel-better/README.md) | stable | Design-engineering details that compound into polished interfaces. | - | 0 | 0 | 1 | 0 | 0 |
 | [output-formatting](../modules/output-formatting/README.md) | stable | Output formatting for text addressed to the operator: copy-pasteable content goes in fenced code blocks, and a medium ladder (prose, diagram, page, video) picks the lowest medium that carries the… | - | 2 | 1 | 1 | 0 | 0 |
 | [output-styles](../modules/output-styles/README.md) | stable | Packages the always-on TONE rules (terse communication, autonomous execution, copy-paste formatting) as Claude Code output styles — a system-prompt layer fixed at session start and prompt-cached —… | - | 0 | 0 | 0 | 0 | 0 |
 | [rule-authoring](../modules/rule-authoring/README.md) | stable | Discipline for writing rules that hold up under pressure. | - | 2 | 1 | 0 | 0 | 0 |
 | [skill-authoring](../modules/skill-authoring/README.md) | stable | Discipline for writing skills and slash commands that stay efficient, portable, and context-safe. | - | 1 | 0 | 0 | 0 | 0 |
-| [systematic-debugging](../modules/systematic-debugging/README.md) | stable | A debugging-techniques skill (root-cause tracing, defense-in-depth validation, the animals-vs-ghosts model) and a path-scoped rule that replaces sleeps in tests with condition-based waiting. | - | 1 | 0 | 1 | 0 | 0 |
-| [test-driven-development](../modules/test-driven-development/README.md) | stable | A path-scoped rule on the five testing anti-patterns agents default to under pressure, each with a gate question. | - | 1 | 0 | 0 | 0 | 0 |
-| [verification](../modules/verification/README.md) | stable | ccgm-verify-baseline, which records failing checks before work starts and gates on new failures, plus a path-scoped rule for re-verifying when config files change. | - | 1 | 0 | 0 | 0 | 0 |
-| [writing-system](../modules/writing-system/README.md) | stable | A /rewrite command that applies Orwell's six writing rules (1946) to existing text, plus a stdlib prose linter (ccgm-prose-lint) for sentence and paragraph length. | - | 0 | 1 | 0 | 0 | 0 |
+| [systematic-debugging](../modules/systematic-debugging/README.md) | stable | 4-phase root cause investigation methodology: investigate, analyze patterns, test hypotheses, implement fix. | - | 2 | 0 | 1 | 0 | 0 |
+| [test-driven-development](../modules/test-driven-development/README.md) | stable | Strict red-green-refactor TDD discipline. | - | 2 | 0 | 0 | 0 | 0 |
+| [verification](../modules/verification/README.md) | stable | Evidence-before-claims methodology. | - | 2 | 0 | 0 | 0 | 0 |
+| [writing-system](../modules/writing-system/README.md) | stable | Orwell's six writing rules (1946) as an always-on prose standard for docs, PR text, commit messages, reports, and copy, plus a /rewrite command that applies them to existing text. | - | 1 | 1 | 0 | 0 | 0 |
 
 ## Category: tech-specific
 

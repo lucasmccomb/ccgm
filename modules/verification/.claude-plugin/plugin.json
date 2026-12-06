@@ -3,7 +3,7 @@
   "author": {
     "name": "CCGM"
   },
-  "description": "ccgm-verify-baseline, which records failing checks before work starts and gates on new failures, plus a path-scoped rule for re-verifying when config files change.",
+  "description": "Evidence-before-claims methodology. Requires fresh execution of verification commands, reading full output, and confirming results before asserting completion.",
   "displayName": "Verification Before Completion",
   "hooks": {
     "SessionStart": [

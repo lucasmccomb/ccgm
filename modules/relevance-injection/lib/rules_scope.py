@@ -29,7 +29,7 @@ list for repo-profile-INDEPENDENT "niche CCGM workflow" exclusion.
 SAFETY RULES (enforced here AND by tests/test_rules_scope.py)
 ---------------------------------------------------------------
 1. NEVER propose excluding a PINNED_FLOOR module's rules. PINNED_FLOOR is
-   derived from `relevance_select.safety_core_modules()` (the six
+   derived from `relevance_select.safety_core_modules()` (the seven
    SAFETY_CORE_TIERS modules) plus the same four additional pinned names
    plan.md section 3.3 names -- imported/derived from one place, not
    re-typed, so this list can never quietly drift from the platform's own
@@ -102,16 +102,19 @@ TECH_SPECIFIC_CATEGORY = "tech-specific"
 #
 # Deliberately narrow and NOT repo-profile-gated: these are rules about a
 # specific CCGM meta-workflow (agent-native's audit principles, the multi-clone
-# parallel-work preference, ...) that is rarely in play
+# parallel-work preference, the reflection loop, ...) that is rarely in play
 # regardless of the target repo's tech stack, so detecting relevance from
 # repo files does not apply the way it does for the tech-specific category.
 #
-# Modules omitted from this dict entirely are simply never proposed by this
-# category -- always the safe direction, since it can only under-propose,
-# never over-propose.
+# `self-improving` ships one rule file today (its learnings-store reference
+# moved to a skill in #1062); listing the target explicitly keeps that
+# boundary if another rule is added later. Modules omitted from this dict
+# entirely are simply never proposed by this category -- always the safe
+# direction, since it can only under-propose, never over-propose.
 NICHE_MODULE_RULE_TARGETS: "dict[str, set[str] | None]" = {
     "agent-native": None,
     "multi-agent": None,
+    "self-improving": {"rules/self-improving.md"},
 }
 
 # Directories a repo-profile walk should never descend into: build output,

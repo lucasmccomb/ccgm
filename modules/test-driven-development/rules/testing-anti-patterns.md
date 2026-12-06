@@ -77,4 +77,6 @@ If no, the test is not a test - it is a snapshot of current behavior, correct or
 
 ## Cross-Reference
 
+- The main TDD rule (`test-driven-development.md`) covers when and how tests get written
+- The code-quality rule covers broader testing expectations (coverage areas, error handling)
 - Anti-pattern #5 (Tests as Afterthought) is the one the TDD cycle structurally prevents - if you are doing red-green-refactor honestly, you cannot fall into it

@@ -122,7 +122,7 @@ def check_careful(command: str) -> tuple[bool, str]:
 
     # git push --force / -f. The safer --force-with-lease only rewrites the
     # remote when our local ref still matches it, which is the recommended
-    # flow when rebasing a feature branch onto main.
+    # flow in git-workflow.md when rebasing a feature branch onto main.
     # Don't prompt on --force-with-lease.
     if re.search(r"\bgit\s+push\s+[^\|&;]*(--force\b(?!-with-lease)|-f\b)", cmd):
         return (True, "History-rewriting: `git push --force` overwrites remote commits. Confirm the branch is yours.")

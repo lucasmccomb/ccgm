@@ -24,7 +24,7 @@ trap 'rm -rf "${ROOT}"' EXIT
 REPO="${ROOT}/repo"
 fx_repo "${REPO}"
 CQ="modules/code-quality/rules/code-quality.md"
-GW="modules/shell-tips/rules/shell-tips.md"
+GW="modules/git-workflow/rules/git-workflow.md"
 
 # finish_case <name> <answer json>: run finish with candidates = code-quality only.
 finish_case() {

@@ -91,9 +91,11 @@ cand_case() {
     plan
 }
 cand_case shell echo zsh_not_found
-assert_eq "$(candidates_of 1)" "modules/code-quality/rules/code-quality.md" "cands: shell error class -> code-quality"
-cand_case wranglerzsh "wrangler deploy" no_such_file
-assert_eq "$(candidates_of 1)" "modules/cloudflare/rules/cloudflare.md modules/code-quality/rules/code-quality.md" "cands: command head first, then the error class, capped at 2"
+assert_eq "$(candidates_of 1)" "modules/code-quality/rules/code-quality.md modules/common-mistakes/rules/common-mistakes.md" "cands: shell error class -> code-quality and common-mistakes"
+cand_case gitzsh "git add" no_such_file
+assert_eq "$(candidates_of 1)" "modules/git-workflow/rules/git-workflow.md modules/code-quality/rules/code-quality.md" "cands: git head first, then the error class, capped at 2"
+cand_case gitpath "git commit" pathspec_no_match
+assert_eq "$(candidates_of 1)" "modules/git-workflow/rules/git-workflow.md" "cands: git pathspec -> git-workflow only"
 cand_case keyword pages other
 assert_eq "$(candidates_of 1)" "modules/cloudflare/rules/cloudflare.md" "cands: keyword fallback matches the index"
 cand_case none zzzz other
@@ -102,16 +104,16 @@ assert_contains "$(tsv)" "note	${NONE_ID}	no_candidates" "cands: nothing maps ->
 assert_eq "$(grep -c '^item' "${S_OUT}/plan.tsv")" "0" "cands: ...and no request"
 
 # --- prompt content: only candidates in full --------------------------
-cand_case prompt echo zsh_not_found
+cand_case prompt "git commit" pathspec_no_match
 USER_TEXT="$(json_get "${S_OUT}/item-1.request.json" "d['messages'][0]['content']")"
-assert_contains "${USER_TEXT}" "Simplest Implementation" "prompt: candidate text is included in full"
+assert_contains "${USER_TEXT}" "Pathspecs Resolve From cwd" "prompt: candidate text is included in full"
 assert_not_contains "${USER_TEXT}" "Pages vs Workers" "prompt: other rule files are not included"
 assert_not_contains "${USER_TEXT}" "Escape Hatch" "prompt: index headings stay in the cached prefix, not the user message"
 
 # --- cacheable prefix and schema ---------------------------------------
 scenario prefix
 fx_events "${S_AH}" "${TODAY}" Bash echo zsh_not_found "$(fx_err zsh_not_found)" 6 3
-fx_events "${S_AH}" "${TODAY}" Bash "wrangler deploy" no_such_file "$(fx_err no_such_file)" 8 3
+fx_events "${S_AH}" "${TODAY}" Bash "git add" pathspec_no_match "$(fx_err pathspec_no_match)" 8 3
 plan
 SYS_A="$(json_get "${S_OUT}/item-1.request.json" "json.dumps(d['system'], sort_keys=True)")"
 SYS_B="$(json_get "${S_OUT}/item-2.request.json" "json.dumps(d['system'], sort_keys=True)")"
@@ -135,7 +137,7 @@ PROP="${S_AH}/proposals.jsonl"
 assert_eq "$(python3 -c "
 import json
 print(sorted((r['kind'], r['module']) for r in map(json.loads, open('${PROP}'))))")" \
-    "[('issue', 'advisor-mode'), ('issue', 'branch-guard'), ('issue', 'hooks')]" "hooks: one issue per denying module"
+    "[('issue', 'advisor-mode'), ('issue', 'branch-guard'), ('issue', 'git-workflow')]" "hooks: one issue per denying module"
 assert_eq "$(jsonl_get "${PROP}" 1 "d['issue_title'] != '' and 'fix_surface' in d")" "True" "hooks: issue rows carry a drafted title"
 assert_not_contains "$(cat "${PROP}")" "github.com" "hooks: nothing is filed; the row holds only local text"
 

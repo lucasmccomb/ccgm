@@ -58,7 +58,7 @@ cat > "$FAKE_MANIFEST" <<EOF
 {
   "version": "1.0.0",
   "ccgmRoot": "$FAKE_CCGM_ROOT",
-  "modules": ["tailwind", "shadcn", "supabase", "cloudflare", "mcp-development", "autonomy"]
+  "modules": ["tailwind", "shadcn", "supabase", "cloudflare", "mcp-development", "git-workflow"]
 }
 EOF
 
@@ -129,11 +129,11 @@ else
   fail "expected shadcn still proposed: $(cat "$WORKDIR/web-out.txt")"
 fi
 
-# --- Test 5: PINNED_FLOOR module (autonomy) is never proposed -------
-if grep -qE "^autonomy " "$WORKDIR/dryrun-out.txt" "$WORKDIR/web-out.txt"; then
-  fail "autonomy (PINNED_FLOOR) was proposed for exclusion"
+# --- Test 5: PINNED_FLOOR module (git-workflow) is never proposed -------
+if grep -qE "^git-workflow " "$WORKDIR/dryrun-out.txt" "$WORKDIR/web-out.txt"; then
+  fail "git-workflow (PINNED_FLOOR) was proposed for exclusion"
 else
-  pass "autonomy (PINNED_FLOOR) is never proposed"
+  pass "git-workflow (PINNED_FLOOR) is never proposed"
 fi
 
 # --- Test 6: dry run against THIS repo's own real install ---------------
@@ -265,9 +265,9 @@ with open('$EXCLUDED_PATHS_FILE', 'w') as out:
         if [ -z "$LOG_FILE" ]; then
           fail "InstructionsLoaded log was never written -- the hook did not fire"
         else
-          RESULT=$(python3 "$SCRIPT_DIR/lib/check_e2e_loaded.py" "$LIB_DIR" "$LOG_FILE" "rules/confusion-protocol.md" "${EXCLUDED_ARGS[@]}")
+          RESULT=$(python3 "$SCRIPT_DIR/lib/check_e2e_loaded.py" "$LIB_DIR" "$LOG_FILE" "rules/git-workflow.md" "${EXCLUDED_ARGS[@]}")
           if [ "$RESULT" = "OK" ]; then
-            pass "excluded rules did not load; retained rule (confusion-protocol.md) did load"
+            pass "excluded rules did not load; retained rule (git-workflow.md) did load"
           else
             fail "InstructionsLoaded assertions failed:
 $RESULT"

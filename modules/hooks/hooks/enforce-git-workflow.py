@@ -557,8 +557,8 @@ def check_destructive_git(command: str, cwd: str | None) -> None:
 
 
 # ─── Rule checks: stash, AI attribution, debug tags ──────────────────
-# Three checks (never stash, no AI attribution in commits, no committed debug
-# tags) enforced here. A check that cannot
+# Three prose rules (git-workflow "Never Stash" and "No AI Attribution in
+# Commits", systematic-debugging Phase 4) enforced here. A check that cannot
 # decide (git error, unparseable command, unreadable file) allows, matching
 # the fail-open behavior of the destructive-git guard above.
 # Escape hatches, each as an env var or an inline prefix on the command:

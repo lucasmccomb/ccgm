@@ -6,7 +6,8 @@ The honest answer to "how do I know the memory system is working": a
 deterministic weekly aggregation over the read-path signals that are ALREADY
 being recorded on disk. Every number here is a count of something that
 happened -- captured / injected / reused / applied -- so this is a script,
-not model work (pure mechanical counting, no judgment). It is testable to exact counts by feeding fixture JSONL to
+not model work (latent-vs-deterministic: pure mechanical counting, no
+judgment). It is testable to exact counts by feeding fixture JSONL to
 `render()`.
 
 READ-ONLY, by contract. This module never writes to the learnings store, the

@@ -3,7 +3,7 @@
   "author": {
     "name": "CCGM"
   },
-  "description": "Rules on receiving code review, classifying tasks as in-circuit or out-of-circuit, treating the spec as the artifact, and the menu-gen test.",
+  "description": "Code standards, testing requirements, error handling patterns, security practices, build verification, and living documents maintenance.",
   "displayName": "Code Quality Standards",
   "hooks": {
     "SessionStart": [

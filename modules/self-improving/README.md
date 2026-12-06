@@ -4,7 +4,18 @@ Meta-learning system that triggers reflection at key moments and captures reusab
 
 ## What It Does
 
-Combines commands, hooks, and a JSONL learnings store to create an active self-improvement loop:
+Combines rules, commands, hooks, and a JSONL learnings store to create an active self-improvement loop:
+
+### Rules (Always Active)
+
+The reflection loop methodology with prescriptive trigger points:
+
+1. **Extract Experience** - After each task, identify what worked, what failed, and what surprised you
+2. **Identify Patterns** - Distill specific experiences into general reusable rules
+3. **Update Memory** - Log confirmed patterns to `~/.claude/learnings/{project-slug}/learnings.jsonl` via `ccgm-learnings-log`
+4. **Consolidate** - Periodically dedup, retire stale anchors, and reconcile with the legacy MEMORY.md
+
+Includes a reflection checklist, mandatory trigger points, type vocabulary, and confidence tracking.
 
 ### Learnings Store
 
@@ -54,6 +65,7 @@ The JSONL wins any disagreement. MEMORY.md is treated as a derived view that can
 This module works best alongside:
 
 - **systematic-debugging** - Three-strike rule triggers debugging pattern capture
+- **common-mistakes** - Living document that self-improving feeds new entries into
 - **compound-knowledge** (team-shared) - personal JSONL vs team `docs/solutions/`; related but non-overlapping
 
 These are soft references, not hard dependencies. The self-improving module works standalone; the cross-module triggers add automation.
@@ -61,6 +73,9 @@ These are soft references, not hard dependencies. The self-improving module work
 ## Manual Installation
 
 ```bash
+# Rules
+mkdir -p ~/.claude/rules
+cp rules/self-improving.md ~/.claude/rules/self-improving.md
 mkdir -p ~/.claude/skills
 cp -R skills/learnings-store ~/.claude/skills/learnings-store
 
@@ -102,6 +117,7 @@ export PATH="$HOME/.claude/bin:$PATH"
 
 | File | Type | Description |
 |------|------|-------------|
+| `rules/self-improving.md` | rule | Reflection loop, trigger points, checklist, learnings store usage, confidence tracking |
 | `skills/learnings-store/SKILL.md` | skill | Full schema, type vocabulary, decay formula, sanitizer, migration notes |
 | `commands/reflect.md` | command | Inline structured reflection workflow; dual-writes JSONL + MEMORY.md |
 | `commands/consolidate.md` | command | Learnings maintenance via subagent (dedup, deprecate, reconcile) |

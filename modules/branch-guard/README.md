@@ -40,6 +40,7 @@ The hook is dependency-free (no `hook_utils` import) so it works under both the 
 | File | Type | Description |
 |------|------|-------------|
 | `hooks/branch-guard.py` | hook | The PreToolUse gate |
+| `rules/branch-guard.md` | rule | The enforced contract, escape hatch, and red flags |
 | `settings.partial.json` | config (merge) | PreToolUse wiring for file tools + Bash |
 
 ## Testing
@@ -57,6 +58,10 @@ Covers: deny on main / allow on feature branch (Edit, Write-to-new-path, Noteboo
 mkdir -p ~/.claude/hooks
 cp hooks/branch-guard.py ~/.claude/hooks/branch-guard.py
 chmod +x ~/.claude/hooks/branch-guard.py
+
+# Rule
+mkdir -p ~/.claude/rules
+cp rules/branch-guard.md ~/.claude/rules/branch-guard.md
 
 # settings.json — merge the PreToolUse entries from settings.partial.json
 # into ~/.claude/settings.json (the installer does this automatically).

@@ -11,6 +11,11 @@
       "type": "hook",
       "template": false
     },
+    "rules/branch-guard.md": {
+      "target": "rules/branch-guard.md",
+      "type": "rule",
+      "template": false
+    },
     "settings.partial.json": {
       "target": "settings.json",
       "type": "config",

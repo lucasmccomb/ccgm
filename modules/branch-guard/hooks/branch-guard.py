@@ -42,7 +42,7 @@ ALLOWS:
     (git error => not ignored) — see is_gitignored() for why
   - Files outside any git repo; non-git Bash commands; unknown tools
 
-KNOWN GAPS: raw shell redirection writes
+KNOWN GAPS (see rules/branch-guard.md): raw shell redirection writes
 (`echo > file`, `sed -i`) are not detectable from the command string, and a
 `cd <elsewhere> && git add` segment is checked against the session cwd, not
 the cd target. The Edit/Write gate is the primary defense; the git-command

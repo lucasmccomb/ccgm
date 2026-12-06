@@ -1,6 +1,6 @@
 ---
 name: CCGM Terse
-description: Terse, action-first tone with autonomous execution and clean copy-paste output. A cached system-prompt alternative to the always-loaded soul / output-formatting rules.
+description: Terse, action-first tone with autonomous execution and clean copy-paste output. A cached system-prompt alternative to the always-loaded soul / autonomy / output-formatting rules.
 keep-coding-instructions: true
 ---
 

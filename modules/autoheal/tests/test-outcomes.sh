@@ -63,21 +63,21 @@ export HOME="${TMP}/home"
 mkdir -p "${HOME}"
 
 TODAY="2026-10-04"
-RULE="modules/shell-tips/rules/shell-tips.md"
+RULE="modules/git-workflow/rules/git-workflow.md"
 
 # --- fixture source repo: origin/main carries one autoheal trailer commit ----
 ORIGIN="${TMP}/origin.git"
 SRC="${TMP}/src"
 git init -q --bare -b main "${ORIGIN}"
 git init -q -b main "${SRC}"
-mkdir -p "${SRC}/modules/shell-tips/rules" "${SRC}/tests"
+mkdir -p "${SRC}/modules/git-workflow/rules" "${SRC}/tests"
 touch "${SRC}/start.sh"
-printf '# Shell Tips\n\n## Shell Quoting\n\nKeep commands simple.\n' > "${SRC}/${RULE}"
+printf '# Git Workflow\n\n## Shell Quoting\n\nKeep commands simple.\n' > "${SRC}/${RULE}"
 printf '#!/usr/bin/env bash\nexit 0\n' > "${SRC}/tests/test-no-personal-data.sh"
 printf '#!/usr/bin/env bash\nexit 0\n' > "${SRC}/tests/test-modules.sh"
 git -C "${SRC}" add -A
 git -C "${SRC}" commit -q -m "fixture"
-printf '# Shell Tips\n\n## Shell Quoting\n\n- Never pipe rm into sudo.\n\nKeep commands simple.\n' > "${SRC}/${RULE}"
+printf '# Git Workflow\n\n## Shell Quoting\n\n- Never pipe rm into sudo.\n\nKeep commands simple.\n' > "${SRC}/${RULE}"
 git -C "${SRC}" commit -q -a -F - <<'MSG'
 #auto: apply autoheal proposal harm00000000
 
@@ -149,8 +149,8 @@ merged = "2026-09-14T10:00:00+00:00"           # post window 09-15 .. 09-28, ove
 recent = "2026-09-24T10:00:00+00:00"           # post window ends 10-08: not due
 def row(i, head, cls, baseline, tool="Bash", merged_at=merged, **kw):
     r = {"id": i, "signature_id": hashlib.sha256("\x1f".join((tool, head, cls)).encode()).hexdigest()[:12], "state": "applied", "kind": "rule_insert", "tool_name": tool,
-         "cmd_head": head, "error_class": cls, "title": f"{head} {cls}: add a rule to shell-tips.md",
-         "target": "modules/shell-tips/rules/shell-tips.md", "merged_at": merged_at,
+         "cmd_head": head, "error_class": cls, "title": f"{head} {cls}: add a rule to git-workflow.md",
+         "target": "modules/git-workflow/rules/git-workflow.md", "merged_at": merged_at,
          "applied_at": merged_at, "baseline_rate": baseline, "baseline_occurrences": 8,
          "pr_url": "https://github.com/fixture/ccgm/pull/1", "generated_at": "2026-09-10T00:00:00+00:00"}
     r.update(kw)
@@ -248,9 +248,9 @@ assert_eq "$(contains "${out}" "harmful")" "yes" "r1: the run log names the harm
 
 notice="$(printf '{"cwd":"/tmp/project"}' | CCGM_AUTOHEAL_LAUNCH_AGENTS_DIR="${TMP}/no-agents" CCGM_AUTOHEAL_REAL_HOME="${HOME}" CCGM_AUTOHEAL_NOW="${TODAY}T12:00:00+00:00" PATH="/usr/bin:/bin:$(dirname "$(command -v python3)")" python3 "${NOTICE}")"
 msg="$(printf '%s' "${notice}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("systemMessage",""))')"
-assert_eq "$(contains "${msg}" "rm permission_denied: add a rule to shell-tips.md looks harmful (2.0 → 3.0 per 100 calls)")" "yes" "r1: notice flags the harmful fix with its rates"
+assert_eq "$(contains "${msg}" "rm permission_denied: add a rule to git-workflow.md looks harmful (2.0 → 3.0 per 100 calls)")" "yes" "r1: notice flags the harmful fix with its rates"
 assert_eq "$(contains "${msg}" "/autoheal-review revert harm00000000")" "yes" "r1: notice offers the revert command"
-assert_eq "$(contains "${msg}" "cp interactive_prompt: add a rule to shell-tips.md is ineffective (2.0 → 1.5 per 100 calls)")" "yes" "r1: notice reports the ineffective fix"
+assert_eq "$(contains "${msg}" "cp interactive_prompt: add a rule to git-workflow.md is ineffective (2.0 → 1.5 per 100 calls)")" "yes" "r1: notice reports the ineffective fix"
 assert_eq "$(contains "${msg}" "/autoheal-review redraft ineff0000000")" "yes" "r1: notice offers a redraft for the ineffective fix"
 assert_eq "$(contains "${msg}" "eff000000000")" "no" "r1: an effective fix is not announced"
 rm -f "${AH}/notice-sentinel"
@@ -290,7 +290,7 @@ assert_eq "$(grep -c 'pr create' "${GHLOG}")" "0" "r2: a second run opens no PR"
 rm -f "${AH}/notice-sentinel"
 notice="$(printf '{"cwd":"/tmp/project"}' | CCGM_AUTOHEAL_LAUNCH_AGENTS_DIR="${TMP}/no-agents" CCGM_AUTOHEAL_REAL_HOME="${HOME}" CCGM_AUTOHEAL_NOW="${TODAY}T13:00:00+00:00" PATH="/usr/bin:/bin:$(dirname "$(command -v python3)")" python3 "${NOTICE}")"
 msg="$(printf '%s' "${notice}" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("systemMessage",""))')"
-assert_eq "$(contains "${msg}" "reverted rm permission_denied: add a rule to shell-tips.md (failures rose 2.0 → 3.0 per 100 calls)")" "yes" "r3: notice reports the automatic revert"
+assert_eq "$(contains "${msg}" "reverted rm permission_denied: add a rule to git-workflow.md (failures rose 2.0 → 3.0 per 100 calls)")" "yes" "r3: notice reports the automatic revert"
 assert_eq "$(contains "${msg}" "ineff0000000")" "no" "r3: an outcome already announced is not repeated"
 
 # --- d1: redraft uncovers an ineffective fix's signature; revert refuses non-merged rows ---

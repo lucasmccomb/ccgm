@@ -399,3 +399,4 @@ The legacy flow wrote narrative markdown to `~/.claude/projects/*/memory/MEMORY.
 - **No automatic import.** Old MEMORY.md entries stay where they are; import them manually (via `ccgm-learnings-log --from-json ...`) only for the ones you actually want to keep.
 - **`/consolidate` reads both.** The consolidation pass dedupes across the JSONL and flags stale MEMORY.md entries for retirement.
 
+See `self-improving.md` for the reflection loop that feeds the store.

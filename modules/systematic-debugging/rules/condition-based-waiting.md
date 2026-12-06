@@ -11,7 +11,7 @@ paths:
 
 Most "flaky test" bugs are timing bugs. The test guesses at how long an async operation should take, the guess is right on the developer's machine, and wrong under CI load. The fix is almost never "increase the timeout." The fix is to wait for the actual condition, not a duration.
 
-Use this when the symptom is intermittent failure in async code, parallel tests, or anything that involves `sleep`, `setTimeout`, `time.sleep`, or `await new Promise(r => setTimeout(r, N))`.
+This is a companion to `systematic-debugging.md`. Use it when the symptom is intermittent failure in async code, parallel tests, or anything that involves `sleep`, `setTimeout`, `time.sleep`, or `await new Promise(r => setTimeout(r, N))`.
 
 ## The Core Move
 

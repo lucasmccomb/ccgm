@@ -128,14 +128,14 @@ assert_eq "$(json_get "${REQ}" "d['model']")" "claude-sonnet-5" "t1: model"
 assert_eq "$(json_get "${REQ}" "d['max_tokens']")" "2000" "t1: max_tokens 2000"
 assert_eq "$(json_get "${REQ}" "d['thinking']['type']")" "disabled" "t1: thinking off"
 assert_eq "$(json_get "${REQ}" "sorted(d['output_config']['format']['schema']['properties']['proposal']['anyOf'][0]['properties']['target_path']['enum'])")" \
-    "['modules/code-quality/rules/code-quality.md']" \
+    "['modules/code-quality/rules/code-quality.md', 'modules/common-mistakes/rules/common-mistakes.md']" \
     "t1: target_path enum is exactly the candidate files"
 assert_eq "$(json_get "${REQ}" "d['system'][-1].get('cache_control',{}).get('type')")" "ephemeral" "t1: stable prefix marked for caching"
-assert_contains "$(json_get "${REQ}" "d['system'][-1]['text']")" "modules/shell-tips/rules/shell-tips.md" "t1: module index is in the prefix"
+assert_contains "$(json_get "${REQ}" "d['system'][-1]['text']")" "modules/git-workflow/rules/git-workflow.md" "t1: module index is in the prefix"
 USER_TEXT="$(json_get "${REQ}" "d['messages'][0]['content']")"
 assert_contains "${USER_TEXT}" "## Code Standards" "t1: full candidate file text is sent"
 assert_contains "${USER_TEXT}" "==== not found" "t1: sample error is sent"
-assert_not_contains "${USER_TEXT}" "shell-tips.md" "t1: non-candidate files are not sent in full"
+assert_not_contains "${USER_TEXT}" "git-workflow.md" "t1: non-candidate files are not sent in full"
 assert_eq "$(python3 -c "print(1 if len(open('${REQ}').read()) < 60000 else 0)")" "1" "t1: request is small"
 # count_tokens saw the same prompt without the output-only fields.
 CREQ="${S_FAKE}/count_tokens-1.request.json"
