@@ -1,5 +1,7 @@
 # Text-ablation scorecard
 
+These runs had no hooks and no settings applied; see Correction and reruns.
+
 ## Per-run scores
 
 | run | valid | acceptance | stress | regression | judge totals | score | wall s | timed out |

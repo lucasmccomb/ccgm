@@ -1,5 +1,7 @@
 # Failure modes in the scored text ablation (issue #1182)
 
+These runs had no hooks and no settings applied; see Correction and reruns.
+
 Scope: the 18 scored runs (T1 and T2, arms A, B and C, replicates 1 to 3). T1-A-r4 and T2-C-r6 were extra runs launched by an audit false positive and are not scored; where they share a mode, they are noted separately.
 
 A mode qualifies when it shows in two or more runs: a probe failed, or both judge calls scored the same criterion 2 or less. Facts come from `probes.json`, the final trees and the judge JSON only.

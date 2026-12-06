@@ -17,6 +17,8 @@ Experiment-mode files (experiment, tasks) live outside this repo; see "Experimen
 
 ## Order of a scored run
 
+**No sandbox.** Arm sessions run with `--dangerously-skip-permissions`. The fake HOME keeps their config apart, but a session can read and write anywhere the user can. `audit` finds an out-of-bounds read after the fact and marks the run invalid; it does not prevent one. Run the harness only on a machine where that is acceptable.
+
 ```bash
 H=tests/text-ablation/ablate.py
 python3 $H build-config --ref $REF_AB --arm A --out $W/cfg-A     # and B; C from $REF_C

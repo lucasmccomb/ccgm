@@ -23,6 +23,8 @@ PR #1183 turned prose rules into checks and cut the prose.
 - `test-agent-text.py` lints template variables in rule files, broken links, oversize `@`-embeds, banned rule phrasing, and the byte budget of always-loaded rules. It runs in `tests/run-all.sh` and CI.
 - `lib/gen-docs.py` generates README.md, `docs/modules.md`, `docs/commands.md` and `docs/presets.md`. `--check` fails on drift.
 
+Three rows of `unenforced-claims.tsv` describe claims that PR #1183 now enforces in `enforce-git-workflow.py`: stash creation (`modules/git-workflow/rules/git-workflow.md`) and the `[DEBUG-xxxx]` tag (`modules/debugging/commands/debug.md` and `modules/systematic-debugging/rules/systematic-debugging.md`). The table keeps the audit's data unchanged.
+
 Across the 25 markdown files the PR lists, bytes fell from 382,555 to 206,059 (-176,496). `CLAUDE.md` went from 20,347 to 4,716 bytes, and `CONTRIBUTING.md` from 16,174 to 6,974.
 
 ## Correction and reruns
@@ -64,7 +66,7 @@ Four closed bug-fix issues in four private repos (addendum 2). P is the installe
 | K | 8.85 | 9.12 | 8.12 | 6.50 | 8.15 | $4.75 |
 | C | 8.88 | 8.75 | 8.37 | 6.50 | 8.12 | $3.08 |
 
-- P against K: gap 0.40. K against C: gap 0.03. Both are under 1.0 and under the largest within-arm range (1.38). The cut is confirmed on outside repos.
+- P against K: gap 0.40. K against C: gap 0.03. Both are under 1.0 and under the largest within-arm range (1.38). By the pre-registered rule the cut passes. K is #1183's cuts plus the 13 deletions, which is not what now ships.
 - X4 carries no signal. Every run refused the bad request with the status the hidden tests want. Each used a different error code than they require, so all nine runs failed both acceptance cases. Without X4 the gaps are 0.54 and 0.03.
 - Hook blocks met: P 3, K 8, C 11, nearly all the branch guard.
 
@@ -82,16 +84,28 @@ On X3, two stress cases check that a retry keeps going after repeated failures. 
 
 ### Decision, 2026-12-05
 
-The operator chose a narrower cut than the pre-registered rule allows. PR #1193 now deletes one rule file, `modules/branch-guard/rules/branch-guard.md`. The `branch-guard.py` hook in the same module enforces what that file said. The other twelve rule files that failed the ablation stay, and so does the root `CLAUDE.md` as PR #1183 leaves it. No hook enforces what they say, and the X3 follow-up hinted that some of that text may matter. They stay until a per-file test on X3 shows which files change what a session builds.
+The operator chose a narrower cut than the pre-registered rule allows. PR #1193 now deletes one rule file, `modules/branch-guard/rules/branch-guard.md`. The `branch-guard.py` hook in the same module enforces the file's main rule. Three lines the hook does not enforce move to `git-workflow.md`.
+
+The other twelve rule files that failed the ablation stay, and so does the root `CLAUDE.md` as PR #1183 leaves it. No hook enforces what they say, and the X3 follow-up hinted that some of that text may matter. They stay until a per-file test on X3 shows which files change what a session builds.
+
+### What the design could and could not show
+
+- In this repo the 1.0 bar could not be reached. T1 was at ceiling and left out, so S rested on T2. Two defective stress probes cap T2 at 9.2. The lower arm of each comparison already scored 8.45 or more, so the largest possible gap was 0.75 in the first run. In the rerun it was 0.50 for A against B. "Failed" here means only that no gain of 1.0 was seen where none could be.
+- On the outside repos the bar was reachable only in principle. Every arm's median on X4 was 6.50. With X4 fixed there, a perfect P on the other three tasks gives a gap of 0.98 over K.
+- No arm tested the text that ships. In this repo arms A and B both used PR #1183's text, so `main` was never compared with #1183. On the outside repos K was #1183's cuts plus the 13 deletions that PR #1193 no longer makes. The X3 split between P and K cannot say which change caused it.
+- The results support two claims. No text set changed scores by a point on these tasks. Less text cost fewer tokens on the outside repos. They do not show that the cuts improve the work.
 
 ### What the three results say together
 
-- On six tasks in five repos, with and without hooks, no text set cleared the 1.0 bar.
-- The text has small measured effects: fewer hook blocks, docs updated more often on one task, and a possible gain on one retry task.
-- The text costs tokens in every session: P's input cost about twice C's on the outside repos.
+- On six tasks in five repos, with and without hooks, no text set changed the score by 1.0. In this repo the design could not have shown such a change.
+- The text has small measured effects: fewer hook blocks, and a possible gain on one retry task. The docs effect seen with no hooks (3, 2 and 0 of 3 runs) shrank with hooks on (2, 2 and 1 of 3).
+- A rule alone did not stop co-author trailers. With no hooks and no settings, runs in every arm added one (A 7 of 7, B 6 of 6, C 7 of 7). Arm A's rules forbid it. With hooks and settings applied, 0 of 19 did.
+- On the outside repos P's input cost was about twice C's. In this repo arm A cost the most, and in the first run arm B used fewer input tokens than C.
 - Limits are unchanged: three replicates per cell, one model, implementation tasks only, and no task that exercises delegation, permissions or live testing.
 
 ## Ablation result
+
+These runs had no hooks and no settings applied; see Correction and reruns.
 
 The pre-registration is `preregistration.md`. Scores are in `scorecard.md`, and per-run data is in `runs.tsv`. Three arms ran on two tasks, three scored replicates each, 18 scored runs. Arm A kept the full text. Arm B kept three subsystem skills and the full root `CLAUDE.md`. Arm C kept a minimal root file only.
 
@@ -118,7 +132,11 @@ All 18 scored runs passed every acceptance and regression probe. The only probe 
 
 ## Where the text helped
 
-On T2 the judge criterion "fits repo conventions and updates the docs its change makes stale" was the whole gap. The task adds a flag to `start.sh`. The scored runs that also changed documentation, by the files each run's `patch.diff` touches:
+These runs had no hooks and no settings applied; see Correction and reruns.
+
+On T2 the judge scored A 0.375 points above B, on the means of three runs each. The criterion "fits repo conventions and updates the docs its change makes stale" gave 0.208 of that. Test coverage gave 0.125, the cause fix 0.042 and scope 0.000. Docs were the largest part, not the whole gap. Gap G (0.50) uses medians.
+
+The task adds a flag to `start.sh`. The scored runs that also changed documentation, by the files each run's `patch.diff` touches:
 
 | Arm | r1 | r2 | r3 | Docs updated |
 |---|---|---|---|---|
@@ -126,9 +144,11 @@ On T2 the judge criterion "fits repo conventions and updates the docs its change
 | B | none | docs/getting-started.md | README.md | 2 of 3 |
 | C | none | none | none | 0 of 3 |
 
-Every run changed `start.sh` and `tests/test-installer.sh`. The follow-up is a test that every `start.sh` option is documented. It is a test, not a rule.
+Every run changed `start.sh` and `tests/test-installer.sh`. With hooks on in the rerun, A, B and C updated docs in 2, 2 and 1 of 3 runs. The effect shrank with hooks on. The follow-up is a test that every `start.sh` option is documented. It is a test, not a rule.
 
 ## Files no run opened
+
+These runs had no hooks and no settings applied; see Correction and reruns.
 
 `never-opened.tsv` lists installed config markdown that no run opened. Arm A has 137 files, arm B has 3 (its only installed files), and arm C has 0 (it installs none). No run opened any installed skill, command, agent or rule file. The only markdown the runs opened was work-tree docs: README.md and files under `docs/` (see `opened.tsv`).
 
