@@ -80,6 +80,10 @@ On X3, two stress cases check that a retry keeps going after repeated failures. 
 - p = 0.085. By addendum 4 the split is treated as chance and the cut stands.
 - The direction held in the new runs. Pooled with the scored runs (P 8 of 13, K 2 of 13) the same test gives p = 0.021. That pooled figure was not pre-registered and decides nothing. It marks X3 as the place to look if a later task shows the cut text mattered. A per-file test on X3 would find which of the cut files does it.
 
+### Decision, 2026-12-05
+
+The operator chose a narrower cut than the pre-registered rule allows. PR #1193 now deletes one rule file, `modules/branch-guard/rules/branch-guard.md`. The `branch-guard.py` hook in the same module enforces what that file said. The other twelve rule files that failed the ablation stay, and so does the root `CLAUDE.md` as PR #1183 leaves it. No hook enforces what they say, and the X3 follow-up hinted that some of that text may matter. They stay until a per-file test on X3 shows which files change what a session builds.
+
 ### What the three results say together
 
 - On six tasks in five repos, with and without hooks, no text set cleared the 1.0 bar.
