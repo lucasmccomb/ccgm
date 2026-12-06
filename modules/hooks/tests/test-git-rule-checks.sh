@@ -163,6 +163,20 @@ expect 2 "$R" "git add . && git commit -m '#1: x' -m '$TRAILER'" "&& chain trail
 expect 2 "$R" "echo hi; git commit -m '#1: x' -m '$TRAILER'" "; chain trailer denied"
 expect 2 "$CLEAN" "git -C $R commit -m '#1: x' -m '$TRAILER'" "-C commit trailer denied"
 expect 0 "$R" "git commit -m '#1: x' -m 'Co-Authored-By: Jane Doe <jane@example.com>' --allow-empty" "human co-author allowed"
+expect 0 "$R" "git commit -m '#1: x' -m 'Co-Authored-By: Jane Doe <jane@smallmedia.com>' --allow-empty" "human co-author at smallmedia.com allowed"
+expect 0 "$R" "git commit -m '#1: x' -m 'Co-Authored-By: Ai Chen <ai.chen@example.com>' --allow-empty" "co-author named Ai allowed"
+expect 0 "$R" "git commit -m '#1: x' -m 'Co-Authored-By: Claude Martin <claude.martin@example.com>' --allow-empty" "co-author named Claude Martin allowed"
+expect 0 "$R" "git commit -m '#1: x' -m 'Co-Authored-By: Gemini Ruiz <g.ruiz@example.com>' --allow-empty" "co-author named Gemini Ruiz allowed"
+expect 0 "$R" "git commit -m '#1: tests are generated with the claude code CLI' --allow-empty" "subject saying generated with the claude code CLI allowed"
+expect 2 "$R" "git commit -m '#1: x' -m 'Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>'" "Claude Sonnet 5.5 trailer denied"
+expect 2 "$R" "git commit -m '#1: x' -m 'Co-Authored-By: Claude Code <noreply@anthropic.com>'" "Claude Code trailer denied"
+expect 2 "$R" "git commit -m '#1: x' -m 'Co-authored-by: Copilot <copilot@github.com>'" "Copilot at github.com denied"
+expect 2 "$R" "git commit -m '#1: x' -m 'Co-Authored-By: Pat Lee <pat@anthropic.com>'" "vendor email domain denied"
+expect 2 "$R" "git commit -m '#1: x' -m '🤖 Generated with [Claude Code](https://claude.com/claude-code)'" "robot Generated with line denied"
+expect 2 "$R" "git commit -m '#1: x' --trailer 'Co-Authored-By: Claude <noreply@anthropic.com>'" "--trailer Claude denied"
+expect 2 "$R" "git commit -m '#1: x' --trailer='Co-authored-by: Copilot <copilot@github.com>'" "--trailer= Copilot denied"
+expect 2 "$R" "git commit -m '#1: x' --trailer 'Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>'" "--trailer Claude Sonnet denied"
+expect 0 "$R" "git commit -m '#1: x' --trailer 'Co-Authored-By: Jane Doe <jane@example.com>' --allow-empty" "--trailer human allowed"
 expect 0 "$R" "git commit -m '#1: plain message' --allow-empty" "plain message allowed"
 expect 0 "$R" "git commit --amend --allow-empty --no-edit" "editor-less amend allowed"
 expect 0 "$R" "git commit --allow-empty" "editor commit (no message) allowed"
@@ -191,6 +205,29 @@ MSG=$(run_hook_err "$D" "git commit -m '#1: x'")
 assert_contains "$MSG" "a.txt:3" "deny lists file:line"
 assert_contains "$MSG" "ALLOW_DEBUG_TAG" "deny names the bypass"
 assert_contains "$MSG" "modules/hooks/tests/" "deny names the fixture exemption"
+
+# --- debug tag: what the commit records ------------------------------------
+P=$(new_repo paths)
+printf 'one\n' > "$P/clean.txt"; printf 'one\n' > "$P/tagged.txt"
+(cd "$P" && git add . && git commit -q -m "#1: seed")
+printf 'two %s\n' "$TAG" >> "$P/tagged.txt"
+printf 'two\n' >> "$P/clean.txt"
+(cd "$P" && git add tagged.txt)
+expect 0 "$P" "git commit -m '#1: x' clean.txt" "named clean path ignores an unrelated staged tag"
+expect 0 "$P" "git commit -m '#1: x' -o clean.txt" "-o clean path ignores an unrelated staged tag"
+expect 2 "$P" "git commit -m '#1: x' -i clean.txt" "-i clean path still sees the staged tag"
+expect 2 "$P" "git commit -m '#1: x' tagged.txt" "named tagged path denied"
+(cd "$P" && git reset -q tagged.txt)
+expect 2 "$P" "git commit -m '#1: x' tagged.txt" "named tagged path denied with nothing staged"
+expect 2 "$P" "git commit -m '#1: x' -o tagged.txt" "-o tagged path denied with nothing staged"
+expect 2 "$P" "git commit -m '#1: x' -- tagged.txt" "-- tagged path denied"
+expect 2 "$P" "git commit -i tagged.txt -m '#1: x'" "-i tagged path denied"
+expect 0 "$P" "git commit -m '#1: x' clean.txt" "named clean path allowed with a tagged unstaged file"
+expect 0 "$P" "git commit --dry-run -m '#1: x' tagged.txt" "--dry-run with a tagged path not blocked"
+expect 0 "$P" "git commit --dry-run -a -m '#1: x'" "--dry-run -a not blocked"
+(cd "$P" && git add tagged.txt)
+expect 0 "$P" "git commit --dry-run -m '#1: x'" "--dry-run with a staged tag not blocked"
+expect 2 "$P" "git commit -m '#1: x'" "same staged tag denied without --dry-run"
 
 # tag removal, wrong shapes, exemptions
 E=$(new_repo dbg2)
@@ -259,6 +296,27 @@ T=$(new_repo textconv)
 )
 expect 0 "$T" "git commit -m '#1: x'" "commit with a textconv-configured file allowed"
 assert_eq "$([ -e "${TMP}/textconv-ran" ] && echo ran || echo absent)" absent "textconv driver is not executed by the debug-tag check"
+
+# Clean filters: the staged diff runs none; a check of the working tree (-a, or a
+# named path) runs a configured clean filter. That is the accepted limit, pinned here.
+FL=$(new_repo filter)
+(
+    cd "$FL" || exit 1
+    printf '*.fl filter=probe\n' > .gitattributes
+    printf 'v1\n' > f.fl
+    git add . && git commit -q -m "#1: seed"
+    printf '#!/bin/sh\ntouch "%s/filter-ran"\ncat\n' "${TMP}" > "${TMP}/filter.sh"
+    chmod +x "${TMP}/filter.sh"
+    printf 'v2\n' > f.fl
+    git add f.fl
+    printf 'v3\n' > f.fl
+    # Set after the staging above so only the hook's own git calls can run it.
+    git config filter.probe.clean "${TMP}/filter.sh"
+)
+expect 0 "$FL" "git commit -m '#1: x'" "commit with a clean-filter file allowed"
+assert_eq "$([ -e "${TMP}/filter-ran" ] && echo ran || echo absent)" absent "staged-diff check runs no clean filter"
+expect 0 "$FL" "git commit -a -m '#1: x'" "commit -a with a clean-filter file allowed"
+assert_eq "$([ -e "${TMP}/filter-ran" ] && echo ran || echo absent)" ran "known limit: commit -a runs the repo's clean filter"
 
 # --- fail open -------------------------------------------------------------
 NOREPO="${TMP}/not-a-repo"; mkdir -p "$NOREPO"

@@ -32,4 +32,4 @@ The machine-readable form of this ordering lives in
 
 ## Enabling the feature
 
-`hooks/relevance-inject.py` surfaces the safety core plus profile-relevant modules when `CCGM_RELEVANCE_INJECTION=true`; the module README covers the `applicability` field and the profile variables.
+`hooks/relevance-inject.py` surfaces the safety core plus profile-relevant modules when `CCGM_RELEVANCE_INJECTION=true`. Set the profile with `CCGM_RELEVANCE_LANGS` and `CCGM_RELEVANCE_TASKTYPES`; a module's optional `applicability` field (`{"always": true}`, `langs`, `taskTypes`) scopes it to a profile.

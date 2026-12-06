@@ -76,6 +76,53 @@ The runner discovers these automatically, so no registration is needed.
 
 ## module.json Fields
 
+### Top-Level Fields
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `name` | string | yes | Module identifier, matches directory name. Lowercase with hyphens. |
+| `displayName` | string | yes | Human-readable name shown during installation. |
+| `description` | string | yes | One-line description of what the module provides. |
+| `category` | string | yes | Module category (see categories below). |
+| `scope` | string[] | yes | Where the module can be installed: `"global"`, `"project"`, or both. |
+| `dependencies` | string[] | yes | Module names that must be installed first. Use `[]` for no dependencies. |
+| `status` | string | no | Gates whether the module is offered. Omit for a stable module; set to `"beta"` or `"deprecated"` otherwise. Recognized by the installer's module menu and by the preset-coverage test (a `beta`/`deprecated` module is auto-excluded from the "every stable module belongs in a preset" check). |
+| `files` | object | yes | Map of source paths to file descriptors (see below). |
+| `tags` | string[] | yes | Searchable tags for discovery. |
+| `configPrompts` | object[] | yes | Configuration questions asked during installation. Use `[]` for none. |
+
+### Categories
+
+| Category | Description |
+|----------|-------------|
+| `core` | Foundational modules that most users will want |
+| `commands` | Slash command collections |
+| `workflow` | Development workflow automation |
+| `patterns` | Coding patterns, standards, and anti-patterns |
+| `tech-specific` | Rules for specific technologies (Cloudflare, Supabase, etc.) |
+
+### File Descriptor Fields
+
+Each entry in the `files` object maps a source path (relative to the module directory) to a descriptor:
+
+| Field | Type | Required | Behavior-bearing | Description |
+|-------|------|----------|:----------------:|-------------|
+| `target` | string | yes | yes | Destination path relative to the install root (`~/.claude/` or `.claude/`). This alone determines where the file lands. |
+| `template` | boolean | yes | yes | Whether the file contains `__PLACEHOLDER__` template variables to expand at install time. |
+| `merge` | boolean | no | yes | If `true`, the file is merged into the target rather than replacing it (used for settings partials). The installer derives copy/link/merge from this flag plus `--link` mode, not from `type`. |
+| `type` | string | yes | no (advisory) | A label describing the kind of file: `rule`, `command`, `agent`, `skill`, `skill-reference`, `hook`, `lib`, `script`, `config`, `doc`, or `content`. Documentation only; see below. |
+
+### Config Prompts
+
+Each entry in `configPrompts` defines a question asked during installation:
+
+| Field | Type | Required | Description |
+|-------|------|----------|-------------|
+| `key` | string | yes | The template variable name (e.g., `__LOG_REPO__`) or a config key. |
+| `prompt` | string | yes | The question shown to the user. |
+| `default` | string | yes | Default value if the user presses Enter. |
+| `options` | string[] | no | If provided, restricts answers to these values (shown as a select menu). |
+
 ### Functional vs advisory fields
 
 Not every manifest field changes what the installer does. Knowing which is which prevents you from assuming behavior that does not exist:

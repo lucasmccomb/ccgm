@@ -25,6 +25,7 @@ CODE_SPAN = re.compile(r"`[^`\n]*`")
 INLINE_LINK = re.compile(r"\[[^\]\n]*\]\(([^)\n]*)\)")
 REF_DEF = re.compile(r"^\s{0,3}\[[^\]\n]+\]:\s*(\S+)")
 SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+PARENT_PATH = re.compile(r"(?<![\w./~-])((?:\.\./)+[\w.-]+(?:/[\w.-]+)*\.\w+)")
 EMBED = re.compile(r"(?:^|[\s(])@([A-Za-z0-9_.~/-]+)")
 SLOGAN = re.compile(r"\b[A-Z]{2,}(?: [A-Z]+){3,}\b")
 ANNOUNCE = re.compile(r"announce at (?:the )?start", re.I)
@@ -126,6 +127,17 @@ def check_links(root):
     return errs
 
 
+def check_skill_path_refs(root):
+    """Backticked or plain `../x.ext` references in skill files; links are check_links' job."""
+    errs = []
+    for f in skill_files(root):
+        for n, line in prose_lines(f):
+            line = INLINE_LINK.sub("", line)
+            for m in PARENT_PATH.finditer(line):
+                errs.append(f"{rel(root, f)}:{n}: skill file refers to a file outside its skill directory: {m.group(1)}")
+    return errs
+
+
 def check_embeds(root):
     errs = []
     for f in skill_files(root):
@@ -206,6 +218,7 @@ def check_byte_budget(root):
 CHECKS = [
     ("template-vars", check_template_vars),
     ("links", check_links),
+    ("skill-path-refs", check_skill_path_refs),
     ("embeds", check_embeds),
     ("rule-bans", check_rule_bans),
     ("byte-budget", check_byte_budget),
@@ -260,6 +273,10 @@ def self_test():
            lambda r: write(r, "docs/d.md", "[x]: gone.md\n"), "does not exist")
     expect("links skill escape", check_links,
            lambda r: write(r, "modules/m/skills/s/SKILL.md", "[x](../../README.md)\n"), "outside its skill directory")
+    expect("skill path ref backticked", check_skill_path_refs,
+           lambda r: write(r, "modules/m/skills/s/SKILL.md", "See `../../rules/r.md` first.\n"), "outside its skill directory")
+    expect("skill path ref plain", check_skill_path_refs,
+           lambda r: write(r, "modules/m/skills/s/SKILL.md", "Read ../other/file.sh before running.\n"), "outside its skill directory")
     expect("embeds", check_embeds,
            lambda r: write(r, "modules/m/skills/s/references/a.md", "x\n" * 151), "embeds 151 lines")
     expect("rule-bans CRITICAL", check_rule_bans,
