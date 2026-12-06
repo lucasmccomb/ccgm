@@ -10,7 +10,7 @@ CCGM can be installed two ways. They are not equivalent; pick deliberately.
 
 ## The two install paths
 
-The bash installer (`start.sh`) is canonical; the plugin marketplace is an additive projection without the deep `settings.json` merge or global `CLAUDE.md` context (the module README compares them).
+The bash installer (`start.sh`) is canonical; the plugin marketplace is an additive projection without the deep `settings.json` merge or global `CLAUDE.md` context (a plugin's `CLAUDE.md` never loads, and a plugin sets only the `agent` and `subagentStatusLine` settings keys).
 
 **When deep settings or always-on CLAUDE.md context matters, use the bash installer.** The marketplace path is for users who want CCGM's commands, agents, and skills delivered through Claude Code's native plugin manager, with rules available behind an opt-in flag.
 

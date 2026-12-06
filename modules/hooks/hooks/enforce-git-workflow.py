@@ -37,6 +37,7 @@ import shlex
 import stat
 import subprocess
 import sys
+from typing import NamedTuple
 
 sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 import hook_utils  # noqa: E402
@@ -566,14 +567,26 @@ _STASH_HATCH = "ALLOW_GIT_STASH"
 _ATTRIBUTION_HATCH = "ALLOW_AI_ATTRIBUTION"
 _DEBUG_TAG_HATCH = "ALLOW_DEBUG_TAG"
 
-_AI_NAMES = (
-    r"claude|anthropic|chatgpt|gpt[-\s]?\d|openai|gemini|copilot|codex|llm|"
-    r"\bai\b"
+# A Co-Authored-By trailer is AI attribution when its email is on a vendor
+# domain, or when its name is a tool name, alone or followed by a model name
+# ("Claude", "Claude Code", "Claude Sonnet 5.5", "Copilot"). A person who
+# shares a first name with a tool ("Claude Martin") is not matched.
+_AI_EMAIL_DOMAINS = ("anthropic.com", "openai.com")
+_AI_TOOL_NAME_RE = re.compile(
+    r"(?:claude(?:\s+(?:code|(?:opus|sonnet|haiku)(?:[\s.\-]*[\d.x]+)*))?"
+    r"|anthropic|openai|chatgpt|(?:github\s+)?copilot|codex|gpt[-\s]?[\w.\-]+"
+    r"|gemini(?:\s+(?:pro|flash|ultra|nano|cli|code\s+assist|[\d.]+))*"
+    r"|ai|llm)(?:\s*\[bot\])?",
+    re.IGNORECASE,
 )
 _TRAILER_RE = re.compile(
-    rf"^[ \t]*co-authored-by:[^\n]*(?:{_AI_NAMES})", re.IGNORECASE | re.MULTILINE
+    r"^[ \t]*co-authored-by[ \t]*[:=][ \t]*(?P<name>[^<\n]*?)[ \t]*(?:<(?P<email>[^>\n]*)>)?[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
 )
-_GENERATED_RE = re.compile(r"generated\s+with\b[^\n]*claude\s+code", re.IGNORECASE)
+_GENERATED_RE = re.compile(
+    r"^[ \t]*(?:[^\w\s][ \t]*)?generated\s+with\b[^\n]*claude\s+code",
+    re.IGNORECASE | re.MULTILINE,
+)
 _DEBUG_TAG_RE = re.compile(r"\[DEBUG-[0-9a-fA-F]{4}\]")
 # Paths where the tag is on purpose: this module's test fixtures and the
 # debugging rule's own markdown. The deny message names both.
@@ -664,29 +677,57 @@ def _stash_creates(args: list[str]) -> bool:
     return first.startswith("-") or first in ("push", "save")
 
 
-def _commit_options(args: list[str]) -> tuple[list[str], list[str], bool]:
-    """Return (message values, -F file paths, whether -a/--all is set)."""
+class _CommitOptions(NamedTuple):
+    messages: list[str]    # -m values and --trailer values
+    files: list[str]       # -F paths
+    all_flag: bool         # -a / --all
+    paths: list[str]       # pathspecs after the options
+    include: bool          # -i / --include
+    dry_run: bool
+
+
+# Long options that take a value in the next argument when no `=` is given.
+_LONG_WITH_VALUE = frozenset({
+    "--message", "--file", "--author", "--date", "--reuse-message", "--reedit-message",
+    "--fixup", "--squash", "--template", "--cleanup", "--trailer", "--pathspec-from-file",
+})
+
+
+def _commit_options(args: list[str]) -> _CommitOptions:
     messages: list[str] = []
     files: list[str] = []
-    all_flag = False
+    paths: list[str] = []
+    all_flag = include = dry_run = False
     i = 0
     while i < len(args):
         t = args[i]
         i += 1
-        if t.startswith("<<") or t == "--":
-            break  # heredoc operand or pathspec start, not an option
+        if t.startswith("<<"):
+            break  # heredoc operand, not an option
+        if t == "--":
+            paths += args[i:]
+            break
         if t.startswith("--"):
             name, eq, val = t.partition("=")
             if name == "--all":
                 all_flag = True
-            elif name in ("--message", "--file"):
+            elif name == "--include":
+                include = True
+            elif name == "--dry-run":
+                dry_run = True
+            elif name in _LONG_WITH_VALUE:
                 if not eq and i < len(args):
                     val, i = args[i], i + 1
-                (messages if name == "--message" else files).append(val)
+                if name in ("--message", "--trailer"):
+                    messages.append(val)
+                elif name == "--file":
+                    files.append(val)
         elif t.startswith("-") and len(t) > 1:
             for k, letter in enumerate(t[1:]):
                 if letter == "a":
                     all_flag = True
+                elif letter == "i":
+                    include = True
                 elif letter in "mFcCt":  # takes a value: rest of cluster or next arg
                     val = t[2 + k:]
                     if not val and i < len(args):
@@ -696,7 +737,9 @@ def _commit_options(args: list[str]) -> tuple[list[str], list[str], bool]:
                     elif letter == "F":
                         files.append(val)
                     break
-    return messages, files, all_flag
+        else:
+            paths.append(t)
+    return _CommitOptions(messages, files, all_flag, paths, include, dry_run)
 
 
 _MESSAGE_FILE_MAX = 1_000_000
@@ -716,13 +759,23 @@ def _read_message_file(path: str, repo: str | None) -> str:
         return ""
 
 
+def _ai_trailer(m: re.Match) -> bool:
+    email = (m.group("email") or "").rsplit("@", 1)
+    domain = email[1].lower() if len(email) == 2 else ""
+    if any(domain == d or domain.endswith("." + d) for d in _AI_EMAIL_DOMAINS):
+        return True
+    return bool(_AI_TOOL_NAME_RE.fullmatch(m.group("name").strip()))
+
+
 def _attribution_line(texts: list[str]) -> str | None:
     """First AI-attribution line in the message texts, else None."""
     for text in texts:
-        m = _TRAILER_RE.search(text) or _GENERATED_RE.search(text)
+        for m in _TRAILER_RE.finditer(text):
+            if _ai_trailer(m):
+                return m.group(0).strip()
+        m = _GENERATED_RE.search(text)
         if m:
-            start = text.rfind("\n", 0, m.start()) + 1
-            return text[start:].split("\n", 1)[0].strip()
+            return text[m.start():].split("\n", 1)[0].strip()
     return None
 
 
@@ -732,26 +785,41 @@ def _debug_tag_exempt(path: str) -> bool:
     )
 
 
-def _debug_tag_hits(all_flag: bool, repo: str | None) -> list[str] | None:
-    """`file:line: text` per added line holding a debug tag; None on git error."""
-    # --no-textconv and fsmonitor=false: the check must not run repo-configured programs.
+def _debug_tag_hits(opts: _CommitOptions, repo: str | None) -> list[str] | None:
+    """`file:line: text` per added line holding a debug tag in what this commit
+    will record; None on git error. `git commit <path>` records those paths as
+    they are in the working tree; with -i, the staged changes too. A dry run
+    records nothing."""
+    if opts.dry_run:
+        return []
+    # --no-textconv and fsmonitor=false keep the diff from running a textconv
+    # driver or fsmonitor hook. Comparing a working-tree file (-a, <path>) still
+    # runs a configured clean filter; the staged diff runs no program.
     base = ["-c", "core.fsmonitor=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "-U0"]
-    out = _git_out(base + (["HEAD"] if all_flag else ["--cached"]), repo)
-    if out is None:
-        return None
+    if opts.paths:
+        diffs = [base + ["HEAD", "--", *opts.paths]]
+        if opts.include:
+            diffs.append(base + ["--cached"])
+    else:
+        diffs = [base + (["HEAD"] if opts.all_flag else ["--cached"])]
     hits: list[str] = []
-    path, line_no = "", 0
-    for raw in out.split("\n"):
-        if raw.startswith("+++ "):
-            path = raw[4:].strip().strip('"')
-            path = path[2:] if path.startswith("b/") else path
-        elif raw.startswith("@@"):
-            m = re.search(r"\+(\d+)", raw)
-            line_no = int(m.group(1)) if m else 0
-        elif raw.startswith("+") and not raw.startswith("+++"):
-            if _DEBUG_TAG_RE.search(raw) and not _debug_tag_exempt(path):
-                hits.append(f"{path}:{line_no}: {raw[1:].strip()[:100]}")
-            line_no += 1
+    for cmd in diffs:
+        out = _git_out(cmd, repo)
+        if out is None:
+            return None
+        path, line_no = "", 0
+        for raw in out.split("\n"):
+            if raw.startswith("+++ "):
+                path = raw[4:].strip().strip('"')
+                path = path[2:] if path.startswith("b/") else path
+            elif raw.startswith("@@"):
+                m = re.search(r"\+(\d+)", raw)
+                line_no = int(m.group(1)) if m else 0
+            elif raw.startswith("+") and not raw.startswith("+++"):
+                hit = f"{path}:{line_no}: {raw[1:].strip()[:100]}"
+                if _DEBUG_TAG_RE.search(raw) and not _debug_tag_exempt(path) and hit not in hits:
+                    hits.append(hit)
+                line_no += 1
     return hits
 
 
@@ -779,11 +847,11 @@ def _check_commit_segment(segment: str, cwd: str | None) -> None:
     if not attr or attr[0] != "commit":
         return
     _, args, repo, attr_hatch = attr
-    messages, files, all_flag = _commit_options(args)
+    opts = _commit_options(args)
 
     if not attr_hatch and not _env_hatch(_ATTRIBUTION_HATCH):
-        texts = list(messages)
-        texts += [_read_message_file(f, repo) for f in files]
+        texts = list(opts.messages)
+        texts += [_read_message_file(f, repo) for f in opts.files]
         if "<<" in segment:  # heredoc body (unquoted `-F - <<EOF` form)
             texts.append(segment[segment.index("<<"):])
         line = _attribution_line(texts)
@@ -797,7 +865,7 @@ def _check_commit_segment(segment: str, cwd: str | None) -> None:
 
     tag = _parse_git_segment(segment, cwd, _DEBUG_TAG_HATCH)
     if tag and not tag[3] and not _env_hatch(_DEBUG_TAG_HATCH):
-        hits = _debug_tag_hits(all_flag, repo)
+        hits = _debug_tag_hits(opts, repo)
         if hits:
             deny(
                 "Blocked: this commit adds temporary debug output tagged "
