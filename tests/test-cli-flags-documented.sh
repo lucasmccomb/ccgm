@@ -8,10 +8,12 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 START="$REPO_ROOT/start.sh"
 
-# Case arms look like `--link)` or `--help|-h)`. Keep the long names.
-options=$(grep -E '^[[:space:]]+--[a-z][a-z0-9-]*(\|[^)]*)?\)[[:space:]]*$' "$START" \
-  | sed -e 's/^[[:space:]]*//' -e 's/)[[:space:]]*$//' \
-  | tr '|' '\n' | grep -E '^--' | sort -u)
+# Case arms look like `--link)`, `--help|-h)`, `--x) shift ;;`, `--x) # note`,
+# `--x=*)` or `"--x")`, on one line or several. Keep the long names.
+arm="^[[:space:]]+[\"']?--[A-Za-z][A-Za-z0-9=*?\"'|-]*\)"
+options=$(grep -E "$arm" "$START" \
+  | sed -e 's/^[[:space:]]*//' -e 's/).*$//' \
+  | tr '|' '\n' | tr -d "\"'" | sed -e 's/=.*$//' | grep -E '^--' | sort -u)
 
 if [ -z "$options" ]; then
   echo "FAIL: found no long options in the start.sh argument parser."
