@@ -50,7 +50,7 @@ Before the first edit in any repo:
 git fetch origin && git checkout -b <type>/<short-desc> origin/main
 ```
 
-with `<type>` one of `feature | fix | chore | docs`. Uncommitted work on main is destroyed the next time main is synced. With the branch-guard module installed, a PreToolUse hook enforces this (see `branch-guard.md`).
+with `<type>` one of `feature | fix | chore | docs`. Uncommitted work on main is destroyed the next time main is synced. With the branch-guard module installed, a PreToolUse hook enforces this.
 
 ## Worktrees
 

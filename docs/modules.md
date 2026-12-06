@@ -27,7 +27,7 @@ These modules form the foundation. The **standard** preset includes all of them.
 |--------|--------|-------------|--------------|-------|----------|--------|--------|-------|
 | [ask-context](../modules/ask-context/README.md) | stable | Hard PreToolUse gate on AskUserQuestion that blocks questions whose decision context is invisible to the user. | settings | 1 | 0 | 0 | 0 | 1 |
 | [autonomy](../modules/autonomy/README.md) | stable | Configure Claude as a fully autonomous Staff-level engineer who executes tasks end-to-end without asking unnecessary questions. | - | 2 | 0 | 0 | 0 | 0 |
-| [branch-guard](../modules/branch-guard/README.md) | stable | Hard PreToolUse gate that blocks Edit/Write/NotebookEdit and mutating git commands (commit, add, stage, apply) while HEAD is on the repo's default branch. | settings | 1 | 0 | 0 | 0 | 1 |
+| [branch-guard](../modules/branch-guard/README.md) | stable | Hard PreToolUse gate that blocks Edit/Write/NotebookEdit and mutating git commands (commit, add, stage, apply) while HEAD is on the repo's default branch. | settings | 0 | 0 | 0 | 0 | 1 |
 | [git-workflow](../modules/git-workflow/README.md) | stable | Git workflow rules: sync before history changes, rebase by default, post-merge cleanup, PR template detection, no AI attribution in commits. | - | 1 | 0 | 0 | 0 | 0 |
 | [global-claude-md](../modules/global-claude-md/README.md) | stable | Slim global CLAUDE.md that serves as the root configuration reference. | - | 0 | 0 | 0 | 0 | 0 |
 | [hooks](../modules/hooks/README.md) | stable | Python hooks that enforce git workflow rules: issue-first workflow, commit message format, branch protection, and auto-approval for file operations. | settings | 0 | 0 | 0 | 0 | 15 |
