@@ -263,3 +263,40 @@ Question: on X3, does the text that P has and K lacks make a session more likely
 
 - One task. A positive result says the text matters here, not in general.
 - The test cannot say which file matters; that needs the per-file test named above.
+
+## Addendum 5: test the text that ships
+
+Written 2026-12-05, after an adversarial review of PRs 1183, 1184 and 1193 and before any run described here.
+
+### Why
+
+The review found that no arm so far tested the text that would ship. In this repo arms A and B both used PR 1183's text. On the outside repos arm K was PR 1183's cuts plus 13 deletions that PR 1193 no longer makes. The X3 split between P and K (addendum 4) cannot say which change caused it. This addendum tests `main` against the merge candidate directly, on the one task that showed a split.
+
+### Arms
+
+Both arms install the same module list. Every non-markdown file comes from the merge candidate, so both arms run the same hooks.
+
+| Arm | Installed markdown | Source ref |
+|---|---|---|
+| P | As on `main` | `7b4396afe1e87fd9309cb0f556adc4695b365657` |
+| M | As it would ship: PR 1183 and PR 1193 after the review fixes | `b122037639a0ada7a2ee0ee20cc45630222cda38` |
+
+Between the two refs, 16 always-loaded or path-scoped rule files differ: 206 lines removed, 32 added, one file deleted.
+
+### Test
+
+- Task X3 only, with the same prepared tree and the same probe files as before.
+- Thirty fresh valid runs per arm, arms alternating, at most three sessions alive. An invalid run is replaced once.
+- Outcome per run: 1 if all four stress cases pass, else 0. No judge call.
+- Fisher's exact test, one-sided (P above M), on the 60 new runs only.
+- Power, computed before the runs: if the true pass rates are 0.6 and 0.2, as in addendum 4's follow-up, this test finds p under 0.05 in 91 of 100 tries. For 0.6 against 0.3 it is 67 of 100.
+
+| Outcome | Consequence |
+|---|---|
+| p under 0.05 | The shipped cuts change what a session builds on this task. PRs 1183 and 1193 do not merge until a per-file test finds the text that matters, and that text is restored. |
+| p of 0.05 or more | No evidence that the shipped text does worse than `main` on X3. The result is reported with both pass rates and the power above. It does not show that the cuts improve the work. |
+
+### Limits
+
+- One task and one model. A null result here does not cover other kinds of work.
+- The P runs of addendum 4 are not reused, so the two arms run under the same hooks and at the same time.
