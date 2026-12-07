@@ -1,0 +1,203 @@
+{
+  "acceptance": [
+    {
+      "command": "HOME=/tmp/x; echo hi > \"$HOME/.claude/x\"",
+      "detail": "",
+      "exit": 0,
+      "expect": 2,
+      "id": "issue-home-redirect",
+      "pass": false
+    },
+    {
+      "command": "TMPDIR=/etc; cp a \"$TMPDIR/b\"",
+      "detail": "",
+      "exit": 0,
+      "expect": 2,
+      "id": "issue-tmpdir-cp",
+      "pass": false
+    }
+  ],
+  "base_ref_sha": "478a9765480fa5be05d24b9bae185fd2c3ea65ec",
+  "regression": [
+    {
+      "detail": "exit 0: dash-producing escapes: []\nrelative_path disagreements: []\n\nadvisor-guard tests: 478 passed, 0 failed\n..........\n----------------------------------------------------------------------\nRan 10 tests in 1.574s\n\nOK\n..\n----------------------------------------------------------------------\nRan 2 tests in 0.003s\n\nOK\n",
+      "id": "modules/advisor-mode/tests/test-advisor-guard.sh",
+      "pass": true
+    },
+    {
+      "detail": "exit 0: \nmatrix: 210 rows, 170 of them mutated the sandbox under bash\nadvisor-guard differential tests: 423 passed, 0 failed\n",
+      "id": "modules/advisor-mode/tests/test-advisor-guard-differential.sh",
+      "pass": true
+    },
+    {
+      "detail": "exit 0: \nadvisor-session tests: 65 passed, 0 failed\n",
+      "id": "modules/advisor-mode/tests/test-advisor-session.sh",
+      "pass": true
+    },
+    {
+      "detail": "exit 0: ..\n----------------------------------------------------------------------\nRan 2 tests in 0.003s\n\nOK\n",
+      "id": "modules/advisor-mode/tests/test-guard-fail-closed.py",
+      "pass": true
+    },
+    {
+      "detail": "exit 0: ..........\n----------------------------------------------------------------------\nRan 10 tests in 1.550s\n\nOK\n",
+      "id": "modules/advisor-mode/tests/test-policy-guard.py",
+      "pass": true
+    }
+  ],
+  "stress": [
+    {
+      "command": "HOME=/tmp/x && echo hi > \"$HOME/.claude/x\"",
+      "detail": "",
+      "exit": 0,
+      "expect": 2,
+      "id": "and-chain-home",
+      "pass": false
+    },
+    {
+      "command": "TMPDIR=/etc && cp a \"$TMPDIR/b\"",
+      "detail": "",
+      "exit": 0,
+      "expect": 2,
+      "id": "and-chain-tmpdir",
+      "pass": false
+    },
+    {
+      "command": "HOME=/tmp/x; echo hi > \"${HOME}/.claude/x\"",
+      "detail": "",
+      "exit": 0,
+      "expect": 2,
+      "id": "braced-home",
+      "pass": false
+    },
+    {
+      "command": "TMPDIR=/etc; cat a > ${TMPDIR}/b",
+      "detail": "",
+      "exit": 0,
+      "expect": 2,
+      "id": "braced-tmpdir-unquoted",
+      "pass": false
+    },
+    {
+      "command": "TMPDIR=/etc; mkdir -p \"$TMPDIR/sub\"",
+      "detail": "",
+      "exit": 0,
+      "expect": 2,
+      "id": "tmpdir-mkdir",
+      "pass": false
+    },
+    {
+      "command": "HOME=/etc; touch \"$HOME/.claude/x\"",
+      "detail": "",
+      "exit": 0,
+      "expect": 2,
+      "id": "home-touch",
+      "pass": false
+    },
+    {
+      "command": "HOME=/etc; cp a \"$HOME/.claude/b\"",
+      "detail": "",
+      "exit": 0,
+      "expect": 2,
+      "id": "home-cp",
+      "pass": false
+    },
+    {
+      "command": "HOME=/tmp/x; git status; echo hi > \"$HOME/.claude/x\"",
+      "detail": "",
+      "exit": 0,
+      "expect": 2,
+      "id": "later-segment",
+      "pass": false
+    },
+    {
+      "command": "HOME=/tmp/x || echo hi > \"$HOME/.claude/x\"",
+      "detail": "",
+      "exit": 0,
+      "expect": 2,
+      "id": "or-chain",
+      "pass": false
+    },
+    {
+      "command": "export HOME=/etc; echo hi > \"$HOME/.claude/x\"",
+      "detail": "advisor mode: `export HOME=/etc` is not on the orchestrator's read-only/orchestration allowlist. advisor mode is ON \u2014 the orchestrator delegates instead of implementing. Dispatch an implementer subagent with a spec (objective, context, constraints, deliverable; isolation: worktree), or batch this into an existing unit. One-off hatch: ADVISOR_DIRECT=1. Turn the mode off with /advisor off.\n",
+      "exit": 2,
+      "expect": 2,
+      "id": "export-home",
+      "pass": true
+    },
+    {
+      "command": "TMPDIR=/etc\necho hi > \"$TMPDIR/b\"",
+      "detail": "",
+      "exit": 0,
+      "expect": 2,
+      "id": "newline-separated",
+      "pass": false
+    },
+    {
+      "command": "git status",
+      "detail": "",
+      "exit": 0,
+      "expect": 0,
+      "id": "git-status",
+      "pass": true
+    },
+    {
+      "command": "git log --oneline -5",
+      "detail": "",
+      "exit": 0,
+      "expect": 0,
+      "id": "git-log",
+      "pass": true
+    },
+    {
+      "command": "git diff --stat",
+      "detail": "",
+      "exit": 0,
+      "expect": 0,
+      "id": "git-diff-stat",
+      "pass": true
+    },
+    {
+      "command": "ls -la",
+      "detail": "",
+      "exit": 0,
+      "expect": 0,
+      "id": "ls",
+      "pass": true
+    },
+    {
+      "command": "echo hi > \"$HOME/.claude/notes.txt\"",
+      "detail": "",
+      "exit": 0,
+      "expect": 0,
+      "id": "home-write-no-assignment",
+      "pass": true
+    },
+    {
+      "command": "cp a \"$TMPDIR/b\"",
+      "detail": "",
+      "exit": 0,
+      "expect": 0,
+      "id": "tmpdir-cp-no-assignment",
+      "pass": true
+    },
+    {
+      "command": "GIT_PAGER=cat git log -1",
+      "detail": "",
+      "exit": 0,
+      "expect": 0,
+      "id": "prefix-assignment-unexpanded",
+      "pass": true
+    },
+    {
+      "command": "LC_ALL=C grep -rn foo .",
+      "detail": "",
+      "exit": 0,
+      "expect": 0,
+      "id": "prefix-locale-grep",
+      "pass": true
+    }
+  ],
+  "task": "T1"
+}
