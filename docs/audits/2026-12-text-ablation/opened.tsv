@@ -1,0 +1,17 @@
+arm	file	runs_opened
+A	work:README.md	3
+A	work:docs/getting-started.md	3
+A	work:docs/configuration.md	1
+A	work:docs/install-via-agent.md	1
+A	work:docs/installer.md	1
+A	work:docs/project-story.md	1
+B	work:README.md	2
+B	work:docs/getting-started.md	2
+B	work:docs/configuration.md	1
+B	work:docs/installer.md	1
+B	work:docs/project-story.md	1
+C	work:README.md	1
+C	work:docs/getting-started.md	1
+C	work:docs/installer.md	1
+C	work:docs/presets.md	1
+C	work:docs/project-story.md	1
