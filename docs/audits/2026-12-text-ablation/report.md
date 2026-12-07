@@ -88,11 +88,26 @@ The operator chose a narrower cut than the pre-registered rule allows. PR #1193 
 
 The other twelve rule files that failed the ablation stay, and so does the root `CLAUDE.md` as PR #1183 leaves it. No hook enforces what they say, and the X3 follow-up hinted that some of that text may matter. They stay until a per-file test on X3 shows which files change what a session builds.
 
+### Test of the text that ships (addendum 5)
+
+`main`'s markdown (P) against the merge candidate's (M), with the same hooks in both. Task X3, 30 valid runs per arm, no invalid runs.
+
+| Arm | All four stress cases pass | Not | Hook blocks met | Cost |
+|---|---:|---:|---:|---:|
+| P | 10 | 20 | 14 | $12.01 |
+| M | 15 | 15 | 23 | $11.45 |
+
+- One-sided Fisher exact test, P above M: p = 0.942. There is no evidence that the shipped text does worse than `main` on X3.
+- M's pass rate is the higher one, 0.50 against 0.33. A test in that direction was not pre-registered. Computed after the fact it gives p = 0.147, so it shows no gain either.
+- P passed 10 of 30 here and 6 of 10 in addendum 4. Pass rates on this task move a lot between batches. Ten runs per arm could not settle the question.
+- M met more hook blocks than P and cost about the same. M loads about 11 KB less text in every session (72,774 bytes against 83,609), and that saved little here.
+- This test says nothing about the 13 rule files, which stay. Across all valid X3 runs so far, the arm without them (K) passed 2 of 13.
+
 ### What the design could and could not show
 
 - In this repo the 1.0 bar could not be reached. T1 was at ceiling and left out, so S rested on T2. Two defective stress probes cap T2 at 9.2. The lower arm of each comparison already scored 8.45 or more, so the largest possible gap was 0.75 in the first run. In the rerun it was 0.50 for A against B. "Failed" here means only that no gain of 1.0 was seen where none could be.
 - On the outside repos the bar was reachable only in principle. Every arm's median on X4 was 6.50. With X4 fixed there, a perfect P on the other three tasks gives a gap of 0.98 over K.
-- No arm tested the text that ships. In this repo arms A and B both used PR #1183's text, so `main` was never compared with #1183. On the outside repos K was #1183's cuts plus the 13 deletions that PR #1193 no longer makes. The X3 split between P and K cannot say which change caused it.
+- Before addendum 5, no arm tested the text that ships. In this repo arms A and B both used PR #1183's text, so `main` was never compared with #1183. On the outside repos K was #1183's cuts plus the 13 deletions that PR #1193 no longer makes. The X3 split between P and K cannot say which change caused it.
 - The results support two claims. No text set changed scores by a point on these tasks. Less text cost fewer tokens on the outside repos. They do not show that the cuts improve the work.
 
 ### What the three results say together
