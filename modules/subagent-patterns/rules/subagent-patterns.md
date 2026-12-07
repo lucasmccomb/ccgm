@@ -21,7 +21,7 @@ Each task should be completable in one pass without clarifying questions, indepe
 
 ## Dispatch
 
-For parallel research, one agent per area. For parallel implementation, one agent per independent file set, with any shared dependency built first and the dependents launched after. Parallel implementers get `isolation: "worktree"` so their builds and commits never collide; the worktree is created per unit and removed when the unit's PR merges, with `/worktree-sweep` as the backstop, because a worktree an agent built in does not auto-remove and forgotten ones fill the disk. The `git-worktrees` skill has the lifecycle and the safe-removal rules.
+For parallel research, one agent per area. For parallel implementation, one agent per independent file set, with any shared dependency built first and the dependents launched after. Parallel implementers get `isolation: "worktree"` so their builds and commits never collide; the `git-worktrees` skill has the lifecycle and the safe-removal rules.
 
 ## Two-Stage Review
 
@@ -30,7 +30,7 @@ The lead reviews subagent results in two passes, Stage 1 gating Stage 2. Explici
 - **Stage 1, spec compliance**: every deliverable present, every constraint respected, no creep into files or helpers the spec did not name. On failure, re-dispatch the implementer with specific feedback; do not proceed.
 - **Stage 2, code quality**: project patterns, unhandled edge cases, appropriate simplicity. Runs only after Stage 1 returns DONE, or DONE_WITH_CONCERNS the caller accepted.
 
-Three templates live under `~/.claude/agents/`: `implementer` (does the work inside the spec), `spec-compliance-reviewer` (Stage 1, treats DONE as a claim and re-reads the diff), `code-quality-reviewer` (Stage 2, refuses to run if Stage 1 did not pass). Cross-provider review needs `--cross-provider` or an explicit request.
+Three templates live under `~/.claude/agents/`: `implementer`, `spec-compliance-reviewer` (Stage 1), and `code-quality-reviewer` (Stage 2). Cross-provider review needs `--cross-provider` or an explicit request.
 
 ## Coordination
 

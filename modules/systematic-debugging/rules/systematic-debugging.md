@@ -19,7 +19,7 @@ List 3 to 5 ranked candidate causes with the evidence for each. Look for the str
 
 ## Phase 4: Implementation
 
-Write a failing test that reproduces the bug where possible, implement the single fix at the root cause, confirm the test and the existing suite pass, and document the root cause in the commit message. Tag temporary debug output `[DEBUG-xxxx]` (four hex digits) and grep it out before commit; redact secrets and credentials from logs and traces. If the diagnosis took more than two attempts or the cause was surprising, record the pattern (see `self-improving.md`).
+Write a failing test that reproduces the bug where possible, implement the single fix at the root cause, confirm the test and the existing suite pass, and document the root cause in the commit message. Tag debug output `[DEBUG-xxxx]` (x = hex); `enforce-git-workflow.py` blocks committing it. Redact secrets and credentials from logs and traces. If the diagnosis took more than two attempts or the cause was surprising, record the pattern (see `self-improving.md`).
 
 ## Three-Strike Rule
 

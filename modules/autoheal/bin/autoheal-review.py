@@ -439,6 +439,32 @@ def _fail(led, row: dict, message: str, **fields) -> dict:
     return out
 
 
+BYTE_BUDGET = "tests/rule-byte-budget.tsv"
+
+
+def _stage_byte_budget(wt: str, target: str) -> None:
+    """Autoheal is the sanctioned way for a rule to grow, so move the target's row in the
+    rule byte budget to the file's new size and stage it with the rule. No row, no change."""
+    path = os.path.join(wt, BYTE_BUDGET)
+    if not os.path.exists(path):
+        return
+    with open(path, encoding="utf-8") as fh:
+        lines = fh.read().split("\n")
+    size = os.path.getsize(os.path.join(wt, target))
+    found = False
+    for i, line in enumerate(lines):
+        if line.split("\t")[0] == target and not line.startswith("#"):
+            lines[i] = f"{target}\t{size}"
+            found = True
+    if not found:
+        return
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("\n".join(lines))
+    rc, out = run(["git", "add", "--", BYTE_BUDGET], wt)
+    if rc != 0:
+        raise Failure(f"git add failed: {_tail(out)}")
+
+
 def _apply_rule(led, row: dict, insert_text: str | None, applied_by: str = "review") -> dict:
     root = source_repo()
     rc, out = run(["git", "-C", root, "fetch", "origin", "main"], root)
@@ -473,6 +499,7 @@ def _apply_rule(led, row: dict, insert_text: str | None, applied_by: str = "revi
             rc, out = run(["git", "add", "--", row["target"]], wt)
             if rc != 0:
                 raise Failure(f"git add failed: {_tail(out)}")
+            _stage_byte_budget(wt, row["target"])
 
         try:
             pr_url, commit_sha = _open_pr(root, branch, prepare, _commit_subject(row), _body(row))

@@ -1,10 +1,8 @@
 # Fix-First Review Output
 
-**Iron Law:** MECHANICAL FIXES ARE APPLIED BY THE REVIEWER. TASTE CALLS ARE BATCHED INTO ONE QUESTION.
+The reviewer applies mechanical fixes and batches taste calls into one question.
 
 Violating the letter of this rule is violating the spirit of this rule. A review that returns a checklist of 30 nits and asks the author to process each one has failed. A review that silently rewrites the intent of the code has also failed. Fix-First formalizes the line between them.
-
-**Announce at start:** "I'm using the Fix-First review format. Mechanical findings auto-applied; taste calls batched."
 
 ## Scope
 

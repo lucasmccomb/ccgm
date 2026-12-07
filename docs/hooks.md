@@ -43,11 +43,16 @@ The most critical hook. Enforces branch protection and commit message formatting
 - Commits without the `#N:` issue prefix format (e.g., `#42: add login form`)
 - Pushes to protected branches
 - `reset --hard`, `clean -f`, `checkout .`/`-- <path>`, `restore` and `branch -D`, only when they would destroy unsaved work: a dirty tree, untracked files, or a branch no remote has
+- Stash creation: `git stash`, `git stash push`, `git stash save`, and `git stash` with flags. `list`, `show`, `pop`, `apply`, `drop` and `branch` stay allowed. Make a WIP commit instead
+- A `git commit` whose message (from `-m`, `-F`, or a heredoc) has a `Co-Authored-By:` trailer naming Claude, Anthropic or an AI model, or a "Generated with ... Claude Code" line. An editor commit (no message on the command line) is allowed
+- A `git commit` that adds a line holding a `[DEBUG-xxxx]` tag (four hex digits), in staged content or, with `-a`/`-am`, in tracked changes. The deny message lists file and line. Files under `modules/hooks/tests/` and markdown under `modules/systematic-debugging/` are exempt
+- Each of these three checks allows the command when git fails or the command cannot be parsed
 
 **Escape hatches**:
 - `sync:` prefix in commit messages bypasses format check (for non-issue commits like syncing docs)
 - `ALLOW_MAIN_COMMIT=1` environment variable disables all checks (emergency use)
 - `ALLOW_DESTRUCTIVE_GIT=1` bypasses the destructive-command check only
+- `ALLOW_GIT_STASH=1`, `ALLOW_AI_ATTRIBUTION=1` and `ALLOW_DEBUG_TAG=1` each bypass one check (stash, attribution, debug tag). Set as an environment variable or as an inline prefix: `ALLOW_GIT_STASH=1 git stash`
 - Repos listed in `DIRECT_TO_MAIN_REPOS` skip all checks (configured during install with your username)
 
 **Custom protected branches**: During installation, you can specify additional branch names to protect. These are stored in `~/.claude/git-flow-protected-branches.json`.
