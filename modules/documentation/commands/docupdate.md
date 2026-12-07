@@ -32,6 +32,8 @@ bash ~/.claude/lib/docupdate-discover.sh
 
 This outputs structured `=== SECTION ===` blocks: PROJECT, DOC_FILES, DOC_DIRS, ONBOARDING, STRUCTURE, SCRIPTS.
 
+If the repo has `lib/gen-docs.py`, run it once (`python3 lib/gen-docs.py`). It rewrites the generated blocks in the README and the catalog docs (module, command and preset tables and counts) from the manifests. Do not audit or hand-edit text between `<!-- ccgm:generated ... -->` markers in later phases; leave those blocks to the generator.
+
 Build a **repo manifest** from the output - a mental model of:
 - Project type (npm, Cargo, Python, Ruby, Go, monorepo, etc.)
 - All documentation files and their purposes

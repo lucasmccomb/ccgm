@@ -39,6 +39,9 @@ jobs:
       - name: Check doc counts + preset coverage
         run: bash tests/test-doc-counts.sh
 
+      - name: Agent-text lints (links, embeds, rule bans, byte budget) and self-test
+        run: bash tests/test-agent-text.sh
+
       - name: Validate command/skill/agent frontmatter YAML
         run: bash tests/test-frontmatter-yaml.sh
 
@@ -47,6 +50,12 @@ jobs:
 
       - name: Prompt sections in sync (composer --check)
         run: python3 lib/compose-sections.py --check
+
+      - name: Catalog docs generator self-test
+        run: bash tests/test-gen-docs.sh
+
+      - name: Catalog docs in sync (generator --check)
+        run: python3 lib/gen-docs.py --check
 
       - name: Plugin marketplace in sync (generator --check)
         run: python3 modules/plugin-marketplace/lib/gen_marketplace.py --check
@@ -259,6 +268,9 @@ jobs:
       - name: Check doc counts + preset coverage
         run: bash tests/test-doc-counts.sh
 
+      - name: Agent-text lints (links, embeds, rule bans, byte budget) and self-test
+        run: bash tests/test-agent-text.sh
+
       - name: Validate command/skill/agent frontmatter YAML
         run: bash tests/test-frontmatter-yaml.sh
 
@@ -267,6 +279,12 @@ jobs:
 
       - name: Prompt sections in sync (composer --check)
         run: python3 lib/compose-sections.py --check
+
+      - name: Catalog docs generator self-test
+        run: bash tests/test-gen-docs.sh
+
+      - name: Catalog docs in sync (generator --check)
+        run: python3 lib/gen-docs.py --check
 
       - name: Plugin marketplace in sync (generator --check)
         run: python3 modules/plugin-marketplace/lib/gen_marketplace.py --check

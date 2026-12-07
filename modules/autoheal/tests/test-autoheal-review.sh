@@ -17,6 +17,8 @@
 #   t7  issue proposal: gh issue create, row applied with the URL
 #   t8  reject: suppressed 90 days; snooze: 14 days; aggregator honours both
 #   t9  apply refuses a row that is not ready
+#   t10 byte budget: apply moves the target's budget row to its new size in the
+#       same commit; a target with no row leaves the budget file alone
 #
 # Run: bash modules/autoheal/tests/test-autoheal-review.sh
 
@@ -61,6 +63,8 @@ touch "${SRC}/start.sh"
 printf '# Git Workflow\n\n## Shell Quoting\n\nKeep commands simple.\n\n## Branches\n\nBranch first.\n' \
     > "${SRC}/modules/git-workflow/rules/git-workflow.md"
 printf '#!/usr/bin/env bash\nexit 0\n' > "${SRC}/tests/test-no-personal-data.sh"
+printf 'modules/git-workflow/rules/git-workflow.md\t%s\n' \
+    "$(wc -c < "${SRC}/modules/git-workflow/rules/git-workflow.md" | tr -d ' ')" > "${SRC}/tests/rule-byte-budget.tsv"
 printf '#!/usr/bin/env bash\nexit 0\n' > "${SRC}/tests/test-modules.sh"
 git -C "${SRC}" add -A
 git -C "${SRC}" commit -q -m "fixture"
@@ -260,6 +264,26 @@ assert_eq "$(git -C "${ORIGIN}" branch --list 'autoheal/aaaaaaaaaaaa' | grep -c 
 assert_eq "$(src_state)" "${before}" "t3: source working tree, worktree list and branches unchanged"
 assert_eq "$(git -C "${SRC}" worktree list | wc -l | tr -d ' ')" "1" "t3: no worktree left"
 
+# --- t3b: the budget row follows the rule's new size ------------------------------
+RULE_PATH="modules/git-workflow/rules/git-workflow.md"
+BUDGET_PATH="tests/rule-byte-budget.tsv"
+new_size="$(git -C "${ORIGIN}" cat-file -s "refs/snapshots/aaaaaaaaaaaa:${RULE_PATH}")"
+old_size="$(git -C "${SRC}" cat-file -s "origin/main:${RULE_PATH}")"
+assert_eq "$([ "${new_size}" -gt "${old_size}" ] && echo grew)" "grew" "t3b: the insert grew the rule"
+assert_eq "$(git -C "${ORIGIN}" show "refs/snapshots/aaaaaaaaaaaa:${BUDGET_PATH}")" "${RULE_PATH}	${new_size}" "t3b: the budget row equals the rule's new size"
+assert_eq "$(git -C "${ORIGIN}" diff-tree --no-commit-id --name-only -r refs/snapshots/aaaaaaaaaaaa | sort | tr '\n' ' ')" "${RULE_PATH} ${BUDGET_PATH} " "t3b: one commit holds the rule and its budget row"
+rm -rf "${TMP}/snap" && mkdir "${TMP}/snap"
+git -C "${ORIGIN}" archive refs/snapshots/aaaaaaaaaaaa | tar -x -C "${TMP}/snap"
+res="$(python3 - "${REPO_ROOT}/tests/test-agent-text.py" "${TMP}/snap" <<'PY'
+import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location("agent_text", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+print(mod.check_byte_budget(pathlib.Path(sys.argv[2])) or "ok")
+PY
+)"
+assert_eq "${res}" "ok" "t3b: check_byte_budget passes on the applied tree"
+
 # --- t4: merge refused, then retry -------------------------------------------
 seed
 before="$(src_state)"
@@ -372,6 +396,16 @@ review reject aaaaaaaaaaaa --reason x >/dev/null
 out="$(review apply aaaaaaaaaaaa)"; rc=$?
 assert_eq "${rc}" "1" "t9: apply refuses a rejected row"
 assert_eq "$(wc -c < "${GHLOG}" | tr -d ' ')" "0" "t9: and calls nothing"
+
+# --- t10: a target with no budget row leaves the budget file alone ------------------
+printf '# no rows\n' > "${SRC}/${BUDGET_PATH}"
+git -C "${SRC}" commit -q -am "fixture: drop the budget row"
+git -C "${SRC}" push -q origin main
+git -C "${SRC}" fetch -q origin
+seed
+out="$(review apply aaaaaaaaaaaa)"; rc=$?
+assert_eq "${rc}" "0" "t10: apply without a budget row exits 0"
+assert_eq "$(git -C "${ORIGIN}" diff-tree --no-commit-id --name-only -r refs/snapshots/aaaaaaaaaaaa | tr '\n' ' ')" "${RULE_PATH} " "t10: only the rule is in the commit"
 
 echo ""
 echo "test-autoheal-review.sh: ${PASS} passed, ${FAIL} failed"

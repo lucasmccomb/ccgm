@@ -22,7 +22,7 @@ Patterns where Claude has repeatedly gone wrong. Each is a problem and the rule 
 
 ## 5. Git Multi-Clone Repos
 
-Two models exist: the workspace model (`~/code/{repo}-workspaces/{repo}-wX/{repo}-wX-cY/`, agent identity `agent-wX-cY`) and the flat clone model (`~/code/{repo}-repos/{repo}-N/`, agent `agent-N`). See `~/.claude/multi-agent-system.md`. Branch with `git checkout -b {branch} origin/main`, check sibling clones' branches before claiming an issue, and read `.env.clone` for agent identity, port offset, and workspace and clone numbers.
+`~/.claude/multi-agent-system.md` describes the workspace and flat clone models. Branch with `git checkout -b {branch} origin/main`, check sibling clones' branches before claiming an issue, and read `.env.clone` for agent identity, port offset, and workspace and clone numbers.
 
 ## 6. Cloudflare Pages vs Workers
 
@@ -32,7 +32,7 @@ Pages and Workers are different products: Pages for static sites and SPAs (Git-i
 
 **Problem**: `wrangler pages deploy <new-project-name>` creates a direct-upload Pages project that never auto-deploys from GitHub, and Cloudflare cannot retrofit Git integration; the only fix is deleting and recreating the project, migrating domains, env vars, and bindings.
 
-**Rule**: create Pages projects with Git integration at inception, via `POST /accounts/{account_id}/pages/projects` with `source.type: "github"` or the dashboard's Connect-to-Git flow, never via `wrangler pages deploy <new-name>`. The one precondition is the Cloudflare GitHub App installed on the GitHub account; ask the user for that rather than falling back to direct upload. Verify with `GET /accounts/{account_id}/pages/projects/{name}` and confirm `source.type == "github"`. The `cloudflare` rule has the full procedure and the remediation steps.
+**Rule**: create Pages projects with Git integration at inception, via `POST /accounts/{account_id}/pages/projects` with `source.type: "github"` or the dashboard's Connect-to-Git flow, never via `wrangler pages deploy <new-name>`. The one precondition is the Cloudflare GitHub App installed on the GitHub account; ask the user for that rather than falling back to direct upload. The `cloudflare` rule has the full procedure and the remediation steps.
 
 ## Adding New Mistakes
 
