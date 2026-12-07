@@ -143,6 +143,7 @@ For a quick install with a preset:
 /path/to/ccgm/start.sh --scope project  # Run from the project root; target is the current working directory
 ./start.sh --link             # Symlink instead of copy (for CCGM developers)
 ./start.sh --add <module>     # Add one module to an existing install (inherits scope + link mode)
+./start.sh --help             # Print the options and examples
 ```
 
 ### Update / Uninstall

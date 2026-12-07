@@ -4,7 +4,6 @@ modules/agent-native/rules/agent-native.md	7405
 modules/ask-context/rules/ask-context.md	2733
 modules/autonomy/rules/autonomy.md	3154
 modules/autonomy/rules/confusion-protocol.md	2269
-modules/branch-guard/rules/branch-guard.md	1139
 modules/capability-router/rules/capability-map.md	1132
 modules/cloud-dispatch/rules/cloud-dispatch.md	751
 modules/code-quality/rules/change-philosophy.md	3392
@@ -16,7 +15,7 @@ modules/code-quality/rules/menu-gen-test.md	4162
 modules/code-quality/rules/receiving-code-review.md	2802
 modules/code-quality/rules/spec-is-the-artifact.md	4824
 modules/common-mistakes/rules/common-mistakes.md	3791
-modules/git-workflow/rules/git-workflow.md	3137
+modules/git-workflow/rules/git-workflow.md	3364
 modules/github-protocols/rules/github-protocols.md	1170
 modules/identity/rules/human-context.md	1622
 modules/identity/rules/soul.md	1782
