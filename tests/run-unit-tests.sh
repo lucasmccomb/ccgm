@@ -23,9 +23,11 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 
 # Python's user site follows HOME, and some tests swap HOME. Pin the user site
-# now so a user-site pytest stays importable everywhere below.
+# for the pytest calls below. It is not exported to the rest: a PYTHONPATH in
+# the environment makes the advisor-mode guard tests deny their fixtures.
 USER_SITE="$(python3 -m site --user-site 2>/dev/null || true)"
-if [ -d "$USER_SITE" ]; then export PYTHONPATH="$USER_SITE${PYTHONPATH:+:$PYTHONPATH}"; fi
+PYPATH="${PYTHONPATH:-}"
+if [ -d "$USER_SITE" ]; then PYPATH="$USER_SITE${PYTHONPATH:+:$PYTHONPATH}"; fi
 
 discover() {
   local roots="" r
@@ -82,7 +84,7 @@ for f in "${FILES[@]}"; do
   esac
 done
 
-if [ "${#PYDIRS[@]}" -gt 0 ] && ! python3 -c "import pytest" 2>/dev/null; then
+if [ "${#PYDIRS[@]}" -gt 0 ] && ! env PYTHONPATH="$PYPATH" python3 -c "import pytest" 2>/dev/null; then
   FAIL=$((FAIL + 1))
   FAILED+=("pytest missing")
   echo "  FAIL: ${#PYDIRS[@]} folders hold test_*.py files but pytest is not importable."
@@ -93,7 +95,7 @@ elif [ "${#PYDIRS[@]}" -gt 0 ]; then
     for f in "${FILES[@]}"; do
       [ "$(dirname "$f")" = "$d" ] && case "$f" in */test_*.py) pyfiles+=("$f") ;; esac
     done
-    run_unit "pytest $d" python3 -m pytest "${pyfiles[@]}" -q --no-header
+    run_unit "pytest $d" env PYTHONPATH="$PYPATH" python3 -m pytest "${pyfiles[@]}" -q --no-header
   done
 fi
 
