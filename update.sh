@@ -304,7 +304,7 @@ _note_prune_flag() {
   local arg
   for arg in "$@"; do
     if [ "$arg" = "--prune" ]; then
-      ui_info "Note: --prune does nothing yet; pruning arrives with Epic 2."
+      ui_info "Note: --prune does nothing yet; module pruning is not built."
       return 0
     fi
   done
