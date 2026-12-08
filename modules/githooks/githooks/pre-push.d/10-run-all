@@ -1,0 +1,9 @@
+#!/bin/sh
+# Pre-push gate: run the repo's whole test suite. Active only in a repo that
+# has tests/run-all.sh. A failing suite blocks the push and skips e2e.
+top="$(git rev-parse --show-toplevel)" || exit 0
+cd "$top" || exit 0
+[ -f tests/run-all.sh ] || exit 0
+bash tests/run-all.sh || exit 1
+[ -f tests/e2e/run.sh ] || exit 0
+bash tests/e2e/run.sh --fast

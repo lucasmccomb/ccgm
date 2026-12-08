@@ -527,6 +527,18 @@
     },
     {
       "category": "workflow",
+      "description": "ccgm-githooks writes pre-commit, commit-msg and pre-push dispatchers into a repo. Each runs the scripts in <hook>.d/ in name order and stops at the first failure. Modules ship drop-ins under githooks/<hook>.d/. The shipped pre-push drop-in runs tests/run-all.sh, then tests/e2e/run.sh --fast, in a repo that has tests/run-all.sh. Repos that set core.hooksPath (husky) get the one line to add, and are changed only with --write.",
+      "name": "githooks",
+      "source": "./githooks",
+      "tags": [
+        "git",
+        "hooks",
+        "pre-push",
+        "tests"
+      ]
+    },
+    {
+      "category": "workflow",
       "description": "GitHub repository management protocols: issue-first workflow, PR conventions, label taxonomy, code review standards.",
       "name": "github-protocols",
       "source": "./github-protocols",

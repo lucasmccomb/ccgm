@@ -1,6 +1,6 @@
 # Module Catalog
 
-CCGM contains <!-- ccgm:generated module-count -->82<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
+CCGM contains <!-- ccgm:generated module-count -->83<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
 
 The tables below are generated from the manifests by `python3 lib/gen-docs.py`. Do not edit them by hand. Each module name links to the module's README, which holds its full behavior and setup. For commands and skills, see the [Commands Reference](commands.md). For preset membership, see [Presets](presets.md).
 
@@ -85,6 +85,7 @@ Development workflow patterns and coordination systems.
 | [document-review](../modules/document-review/README.md) | stable | Seven-lens plan-quality gate. | skill-authoring, subagent-patterns | 0 | 0 | 1 | 7 | 0 |
 | [dreaming](../modules/dreaming/README.md) | beta | Nightly, cost-capped dreaming service that mines Claude Code session transcripts for cross-session failure patterns and optimistically auto-integrates evidence-tagged memory-store changes… | hooks, self-improving, session-history | 0 | 5 | 1 | 0 | 1 |
 | [git-worktrees](../modules/git-worktrees/README.md) | stable | Git worktrees as the default isolation for parallel sub-agent delegation on one machine, with a safe janitor that enforces teardown so worktrees never silently fill the disk. | - | 0 | 3 | 1 | 0 | 0 |
+| [githooks](../modules/githooks/README.md) | stable | ccgm-githooks writes pre-commit, commit-msg and pre-push dispatchers into a repo. | - | 0 | 0 | 0 | 0 | 0 |
 | [github-protocols](../modules/github-protocols/README.md) | stable | GitHub repository management protocols: issue-first workflow, PR conventions, label taxonomy, code review standards. | - | 1 | 0 | 0 | 0 | 0 |
 | [launch](../modules/launch/README.md) | stable | A /launch skill that takes a one-page spec and reaches a deployed Cloudflare Pages site without further human input — except a one-time Cloudflare GitHub App install, which the skill stops to ask… | cloudflare, git-workflow, docs-for-agents | 0 | 0 | 1 | 0 | 0 |
 | [multi-agent](../modules/multi-agent/README.md) | stable | Multi-clone architecture for parallel agent work with issue claiming, port allocation, and the /mawf workflow command. | startup-dashboard, hooks | 1 | 3 | 0 | 0 | 0 |

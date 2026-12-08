@@ -362,8 +362,16 @@ if command -v gitleaks > /dev/null 2>&1; then
   # The injection fixture has a proper fake GitHub PAT in safe.txt
   GL_OUTPUT="$TESTRUN_TMPDIR/test4-gl.jsonl"
 
+  # Scan a copy in a neutral temp folder (#992). Scanned in place, gitleaks
+  # reports 0 findings whenever the checkout path runs under a .claude/
+  # folder (agent worktrees live in .claude/worktrees/), so the result
+  # depended on where the repo was checked out.
+  GL_FIXTURE="$TESTRUN_TMPDIR/gitleaks-fixture"
+  mkdir -p "$GL_FIXTURE"
+  cp -R "$INJECTION_DIR/." "$GL_FIXTURE/"
+
   set +e
-  bash "$SPINE_DIR/wrap-gitleaks.sh" "$INJECTION_DIR" > "$GL_OUTPUT" 2>/dev/null
+  bash "$SPINE_DIR/wrap-gitleaks.sh" "$GL_FIXTURE" > "$GL_OUTPUT" 2>/dev/null
   GL_EXIT=$?
   set -e
 

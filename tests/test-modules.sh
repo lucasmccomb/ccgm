@@ -1079,12 +1079,10 @@ fi
 echo ""
 
 # --- Test: every tests/test-*.sh suite is wired into CI, in every job ---
-# tests/run-all.sh discovers suites by globbing "$SCRIPT_DIR"/test-*.sh, but
-# .github/workflows/test.yml enumerates each suite by hand as its own step,
-# once per job. The two lists drift silently (issue #935): a suite can exist
-# on disk, run green under run-all.sh, and never once gate a PR because no
-# one added its step to the workflow -- or added it to one job and not the
-# other, which is the same bug in miniature.
+# CI calls `bash tests/run-all.sh` in every job, and run-all.sh finds suites by
+# path (issue #935: hand-listed workflow steps drifted from the suites on disk).
+# This guard checks both halves: each job calls the runner, and the runner
+# lists every tests/test-*.sh.
 echo "--- Checking CI enumeration coverage (test.yml) ---"
 WORKFLOW_FILE="$REPO_ROOT/.github/workflows/test.yml"
 if [ ! -f "$WORKFLOW_FILE" ]; then
@@ -1109,7 +1107,7 @@ else
     # step lists rather than treating the file as one flat blob, so a suite
     # wired into ubuntu but not macos is caught -- not silently passed by a
     # whole-file grep. The trailing-comment tolerance matters: without it,
-    # a routine "test-macos: # runs on macOS" edit drops a job boundary and
+    # a routine "module-tests: # runs on every OS" edit drops a job boundary and
     # merges two jobs' ranges into one, silently disabling the per-job
     # check it is supposed to run (see the job-count assertion below).
     ranges=""
@@ -1146,40 +1144,34 @@ else
     # class of regression into a red test instead of manufactured
     # confidence. Raise MIN_EXPECTED_CI_JOBS if a legitimate third job is
     # ever added; do not hardcode an exact-equals that would break on that.
-    MIN_EXPECTED_CI_JOBS=2
+    MIN_EXPECTED_CI_JOBS=1
     if [ "$job_count" -lt "$MIN_EXPECTED_CI_JOBS" ]; then
       fail "test.yml: expected >= $MIN_EXPECTED_CI_JOBS CI job(s) under 'jobs:', found $job_count (detected:${job_names:- none}) -- job-boundary parsing may be broken (e.g. a trailing comment or unexpected indent on a job key line)"
     else
       pass "test.yml: found $job_count job definition(s) under 'jobs:' (${job_names# })"
 
+      # Each job calls the one runner; the runner's --list names every suite.
+      while IFS= read -r range; do
+        [ -z "$range" ] && continue
+        start="${range%%:*}"
+        end="${range##*:}"
+        job_label=$(sed -n "${start}p" "$WORKFLOW_FILE" | sed 's/^[[:space:]]*//; s/:.*$//')
+        job_slice=$(sed -n "${start},${end}p" "$WORKFLOW_FILE")
+        if grep -qF "tests/run-all.sh" <<< "$job_slice"; then
+          pass "$job_label: calls tests/run-all.sh"
+        else
+          fail "$job_label: does not call tests/run-all.sh (add 'run: bash tests/run-all.sh' to .github/workflows/test.yml)"
+        fi
+      done < <(printf '%s' "$ranges")
+
+      run_all_list=$(bash "$SCRIPT_DIR/run-all.sh" --list 2>&1 || true)
       for suite_path in "$SCRIPT_DIR"/test-*.sh; do
         [ -f "$suite_path" ] || continue
         suite_name=$(basename "$suite_path")
-        missing_in=""
-
-        while IFS= read -r range; do
-          [ -z "$range" ] && continue
-          start="${range%%:*}"
-          end="${range##*:}"
-          job_label=$(sed -n "${start}p" "$WORKFLOW_FILE" | sed 's/^[[:space:]]*//; s/:.*$//')
-          # Capture the job's slice first, then match against the variable
-          # with a herestring instead of piping sed straight into
-          # `grep -qF`. Same SIGPIPE hazard as #943: `grep -q` can exit on
-          # its first match before `sed` finishes writing the range, and
-          # under pipefail that turns a real match into a false "missing"
-          # report - here, for every job after the first suite line found.
-          job_slice=$(sed -n "${start},${end}p" "$WORKFLOW_FILE")
-          if grep -qF "tests/$suite_name" <<< "$job_slice"; then
-            :
-          else
-            missing_in="$missing_in $job_label"
-          fi
-        done < <(printf '%s' "$ranges")
-
-        if [ -z "$missing_in" ]; then
-          pass "$suite_name: wired into all $job_count CI job(s)"
+        if grep -qF "tests/$suite_name" <<< "$run_all_list"; then
+          pass "$suite_name: named by run-all.sh --list"
         else
-          fail "$suite_name: missing from CI job(s):$missing_in (add 'run: bash tests/$suite_name' to .github/workflows/test.yml)"
+          fail "$suite_name: missing from run-all.sh --list"
         fi
       done
     fi
