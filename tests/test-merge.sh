@@ -396,6 +396,32 @@ else
 fi
 echo ""
 
+# --- Test 7: Stray top-level defaultMode is removed ---
+echo "--- Test 7: Top-level defaultMode removed on merge ---"
+
+# Claude Code reads the mode only from permissions.defaultMode and ignores a
+# top-level copy; a reinstall must clean the stray key up.
+cat > "$TMPDIR/target7.json" << 'JSON'
+{"defaultMode": "bypassPermissions", "permissions": {"defaultMode": "auto"}}
+JSON
+cat > "$TMPDIR/partial7.json" << 'JSON'
+{"permissions": {"defaultMode": "bypassPermissions"}}
+JSON
+
+merge_settings "$TMPDIR/target7.json" "$TMPDIR/partial7.json"
+
+if jq -e 'has("defaultMode") | not' "$TMPDIR/target7.json" >/dev/null; then
+  pass "Top-level defaultMode removed"
+else
+  fail "Top-level defaultMode survived the merge"
+fi
+if [ "$(jq -r '.permissions.defaultMode' "$TMPDIR/target7.json")" = "bypassPermissions" ]; then
+  pass "permissions.defaultMode set from the partial"
+else
+  fail "permissions.defaultMode not set from the partial"
+fi
+echo ""
+
 # --- Summary ---
 echo "==================================="
 echo "  Results: $PASS passed, $FAIL failed"

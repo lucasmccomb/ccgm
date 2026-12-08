@@ -27,7 +27,7 @@ Claude Code supports a local override file for settings:
 # ~/.claude/settings.local.json
 {
   "permissions": {
-    "defaultMode": "dontAsk"
+    "defaultMode": "auto"
   }
 }
 ```
@@ -63,7 +63,7 @@ During installation, CCGM expands placeholder tokens in configuration files. The
 | `__HOME__` | Your home directory path (e.g., `/Users/jane`) | `settings.json` - path patterns in allow/deny lists |
 | `__USERNAME__` | GitHub username (e.g., `janedoe`) | LaunchAgent plist filenames for the `autoheal`/`dreaming` daily jobs (`com.__USERNAME__.ccgm.{autoheal,dreaming}.daily.plist`) |
 | `__CODE_DIR__` | Code workspace directory (e.g., `~/code`) | `settings.json` - path patterns, port registry |
-| `__DEFAULT_MODE__` | Permission mode: `ask` or `dontAsk` | `settings.json` - `defaultMode` field |
+| `__DEFAULT_MODE__` | Permission mode: `default`, `acceptEdits`, `plan`, `auto`, `dontAsk` or `bypassPermissions`; default `bypassPermissions` | `settings.json` - `permissions.defaultMode` field. The installer removes any top-level `defaultMode`, which Claude Code ignores |
 | `__TIMEZONE__` | Your timezone (e.g., `America/New_York`) | Collected during install and stored in `.ccgm.env` as `CCGM_TIMEZONE`; the substitution mechanism supports it but no shipped module file currently contains the token |
 
 Values are collected during installation and stored in `~/.claude/.ccgm.env`. They are applied via `sed` substitution when files are copied.
@@ -77,7 +77,7 @@ Values are collected during installation and stored in `~/.claude/.ccgm.env`. Th
 CCGM_USERNAME=janedoe
 CCGM_CODE_DIR=/Users/jane/code
 CCGM_TIMEZONE=America/New_York
-CCGM_DEFAULT_MODE=ask
+CCGM_DEFAULT_MODE=bypassPermissions
 CCGM_AUTO_UPDATE_CHECK=true
 ```
 
@@ -114,7 +114,7 @@ Some modules ask questions during installation that affect their behavior:
 
 | Module | Prompt | Options | Effect |
 |--------|--------|---------|--------|
-| **settings** | Permission mode | `ask` / `dontAsk` | Controls whether Claude asks before running tools or auto-approves |
+| **settings** | Bypass permissions mode | `yes` / `no` (then `auto` / `default`) | Sets `permissions.defaultMode`; yes writes `bypassPermissions` |
 | **hooks** | Protected branches | Custom list | Additional branch names to protect from direct commits |
 | **hooks** | Auto update check | yes / no | Whether to check for CCGM updates once daily |
 | **brand-naming** | Add MCP server | yes / no | Whether to register Instant Domain Search MCP server via `claude mcp add --scope user` |

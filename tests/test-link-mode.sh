@@ -50,7 +50,6 @@ export CCGM_NON_INTERACTIVE=1
 export CCGM_USERNAME=linktest
 export CCGM_CODE_DIR="$LINK_HOME/code"
 export CCGM_TIMEZONE=UTC
-export CCGM_DEFAULT_MODE=ask
 export HOME="$LINK_HOME"
 
 echo "--- Installing with --link --preset minimal ---"

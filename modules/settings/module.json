@@ -1,7 +1,7 @@
 {
   "name": "settings",
   "displayName": "Settings & Permissions",
-  "description": "Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. Defaults to 'ask' mode for safety.",
+  "description": "Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. Defaults to bypassPermissions mode (CCGM's God mode); the installer asks.",
   "category": "core",
   "scope": ["global"],
   "dependencies": [],
@@ -16,10 +16,10 @@
   "tags": ["settings", "permissions", "security"],
   "configPrompts": [
     {
-      "key": "defaultMode",
-      "prompt": "Default permission mode? (ask = prompt for unknown commands, dontAsk = auto-approve all)",
-      "default": "ask",
-      "options": ["ask", "dontAsk"]
+      "key": "bypassPermissions",
+      "prompt": "Run Claude Code in bypass permissions mode by default? (CCGM's God mode)",
+      "default": "yes",
+      "options": ["yes", "no"]
     }
   ]
 }

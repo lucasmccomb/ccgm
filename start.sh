@@ -974,6 +974,16 @@ main() {
     fi
   done
 
+  # --- Settings module: map the bypass answer to permissions.defaultMode ---
+  if [ "$(_get_module_config "settings__bypassPermissions" "yes")" = "no" ]; then
+    local alt_mode
+    alt_mode=$(ui_choose --default "auto" "Permission mode instead? (auto = a classifier approves safe actions, default = prompt for anything not allowed)" "auto" "default")
+    ui_success "Set: $alt_mode"
+    _set_module_config "settings__defaultMode" "$alt_mode"
+  else
+    _set_module_config "settings__defaultMode" "bypassPermissions"
+  fi
+
   # --- Identity module: follow-up personalization prompts ---
   local personalize_identity
   personalize_identity=$(_get_module_config "identity__personalizeIdentity" "no")
@@ -1120,7 +1130,7 @@ main() {
   # Write .ccgm.env
   local env_file="${global_dir}/.ccgm.env"
   local default_mode
-  default_mode=$(_get_module_config "settings__defaultMode" "ask")
+  default_mode=$(normalize_default_mode "$(_get_module_config "settings__defaultMode" "bypassPermissions")")
   local auto_update_raw
   auto_update_raw=$(_get_module_config "hooks__autoUpdateCheck" "yes")
   local auto_update_check="false"
@@ -1141,7 +1151,7 @@ main() {
   while [ $cfg_idx -lt ${#MODULE_CONFIG_KEYS[@]} ]; do
     local cfg_key="${MODULE_CONFIG_KEYS[$cfg_idx]}"
     case "$cfg_key" in
-      *__defaultMode__*|*__autoUpdateCheck__*) cfg_idx=$((cfg_idx + 1)); continue ;;
+      *__defaultMode|*__bypassPermissions|*__autoUpdateCheck) cfg_idx=$((cfg_idx + 1)); continue ;;
     esac
     env_entries+=("CCGM_MODULE_${cfg_key}=${MODULE_CONFIG_VALS[$cfg_idx]}")
     cfg_idx=$((cfg_idx + 1))

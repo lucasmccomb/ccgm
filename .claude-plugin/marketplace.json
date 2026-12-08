@@ -883,7 +883,7 @@
     },
     {
       "category": "core",
-      "description": "Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. Defaults to 'ask' mode for safety.",
+      "description": "Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. Defaults to bypassPermissions mode (CCGM's God mode); the installer asks.",
       "name": "settings",
       "source": "./settings",
       "tags": [

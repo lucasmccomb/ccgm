@@ -225,7 +225,6 @@ export CCGM_NON_INTERACTIVE=1
 export CCGM_USERNAME=testuser
 export CCGM_CODE_DIR="$E2E_HOME/code"
 export CCGM_TIMEZONE=UTC
-export CCGM_DEFAULT_MODE=ask
 export HOME="$E2E_HOME"
 
 set +e

@@ -119,7 +119,9 @@ merge_settings() {
         $b
       end;
 
-    deep_merge(.[0]; .[1])
+    # defaultMode belongs under permissions; Claude Code ignores a top-level
+    # copy, so a stray one is removed on every merge.
+    deep_merge(.[0]; .[1]) | del(.defaultMode)
   ' "$target" "$partial" 2>/dev/null)
 
   if [ -z "$merged" ]; then
