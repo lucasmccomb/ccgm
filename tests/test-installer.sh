@@ -958,6 +958,30 @@ else
 fi
 echo ""
 
+echo "--- Test 12a: update.sh --prune prints a note that it does nothing yet ---"
+
+# Run update.sh end to end from a copy with no .git, so it prints the note (if
+# asked) and stops at the git check, with no fetch and no network.
+PRUNE_ROOT="$TMPDIR/test12a-root"
+mkdir -p "$PRUNE_ROOT" "$TMPDIR/test12a-home"
+cp "$REPO_ROOT/update.sh" "$PRUNE_ROOT/update.sh"
+ln -sfn "$REPO_ROOT/lib" "$PRUNE_ROOT/lib"
+set +e
+prune_with=$(HOME="$TMPDIR/test12a-home" CCGM_NON_INTERACTIVE=1 /bin/bash "$PRUNE_ROOT/update.sh" --prune 2>&1 < /dev/null)
+prune_without=$(HOME="$TMPDIR/test12a-home" CCGM_NON_INTERACTIVE=1 /bin/bash "$PRUNE_ROOT/update.sh" 2>&1 < /dev/null)
+set -e
+if grep -q -- "--prune does nothing yet" <<< "$prune_with"; then
+  pass "update.sh --prune prints the not-implemented note"
+else
+  fail "update.sh --prune prints the not-implemented note: $prune_with"
+fi
+if grep -q -- "does nothing yet" <<< "$prune_without"; then
+  fail "update.sh without --prune must not print the note: $prune_without"
+else
+  pass "update.sh without --prune does not print the note"
+fi
+echo ""
+
 # ============================================================
 # Test 12: update.sh's _install_missing under real /bin/bash (#931
 # nameref regression)

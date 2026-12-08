@@ -1,0 +1,36 @@
+{
+  "version": "1.0.0",
+  "installedAt": "2026-01-01T00:00:00Z",
+  "preset": "custom",
+  "scope": "global",
+  "linkMode": true,
+  "ccgmRoot": "__CCGM_ROOT__",
+  "modules": [
+    "fixture-guard",
+    "fixture-log",
+    "fixture-sync"
+  ],
+  "files": [
+    "__HOME__/.claude/hooks/fixture-alpha.py",
+    "__HOME__/.claude/hooks/fixture-beta.py",
+    "__HOME__/.claude/hooks/fixture-gamma.py",
+    "__HOME__/.claude/hooks/fixture-delta.py",
+    "__HOME__/.claude/hooks/fixture-epsilon.py",
+    "__HOME__/.claude/hooks/fixture-zeta.py"
+  ],
+  "mergedFiles": [
+    {
+      "target": "__HOME__/.claude/settings.json",
+      "partial": "__HOME__/.claude/.ccgm-merged/d97f1794ba93eb68fd0609d100bd635fab6860d50f08942110000a7f75f70b61.json"
+    },
+    {
+      "target": "__HOME__/.claude/settings.json",
+      "partial": "__HOME__/.claude/.ccgm-merged/90477ccc71ce9ab73b51b2becffd01b12b2ba297fcd2690ade0192492d0b10a3.json"
+    },
+    {
+      "target": "__HOME__/.claude/settings.json",
+      "partial": "__HOME__/.claude/.ccgm-merged/d41f3c3078a4bb3cec629cb59ec65dc809566432262d6a080f53a0d2629c23bb.json"
+    }
+  ],
+  "backups": []
+}

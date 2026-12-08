@@ -12,6 +12,11 @@ Triggers when:
 - The cwd's git remote points at a repo named "ccgm" (any owner)
 - The canonical clone exists at $CCGM_CANONICAL_DIR (default ~/code/ccgm)
 
+Switch: CCGM_SYNC_CANONICAL=off, in the environment or in ~/.claude/.ccgm.env
+(environment wins), makes a triggering merge print one line and change
+nothing. A long run sets it so merged PRs reach the live install only through
+tools/run/wave-gate.sh.
+
 Behavior:
 - Runs `git fetch origin main && git pull --ff-only origin main` in the
   canonical clone
@@ -37,11 +42,35 @@ import sys
 CANONICAL_DIR_ENV = "CCGM_CANONICAL_DIR"
 DEFAULT_CANONICAL_DIR = os.path.expanduser("~/code/ccgm")
 CCGM_REPO_NAME = "ccgm"
+SWITCH_ENV = "CCGM_SYNC_CANONICAL"
 
 # The helper ships beside this hook in the canonical clone (hooks/ and lib/ are
 # siblings), so resolve through the symlink instead of relying on ~/.claude/lib
 # already containing a file this very change adds.
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "lib"))
+
+
+def sync_switched_off() -> bool:
+    """True when CCGM_SYNC_CANONICAL is "off": environment first, then .ccgm.env.
+
+    The file is read as a shell would: `export`, quotes and trailing comments
+    are accepted and the last matching line wins.
+    """
+    value = os.environ.get(SWITCH_ENV)
+    if value is None or not value.strip():
+        value = None
+        try:
+            with open(os.path.join(os.path.expanduser("~"), ".claude", ".ccgm.env")) as fh:
+                for line in fh:
+                    line = line.split("#", 1)[0].strip()
+                    if line.startswith("export "):
+                        line = line[len("export "):].strip()
+                    key, sep, raw = line.partition("=")
+                    if sep and key.strip() == SWITCH_ENV:
+                        value = raw.strip().strip("'\"")
+        except OSError:
+            return False
+    return (value or "").strip().lower() == "off"
 
 
 def get_origin_url(cwd: str) -> str | None:
@@ -172,6 +201,13 @@ def main() -> None:
 
     cwd = payload.get("cwd") or os.getcwd()
     if not is_ccgm_repo(cwd):
+        sys.exit(0)
+
+    if sync_switched_off():
+        sys.stderr.write(
+            f"sync-ccgm-canonical: skipped, {SWITCH_ENV}=off "
+            "(the canonical clone moves only through tools/run/wave-gate.sh)\n"
+        )
         sys.exit(0)
 
     canonical_dir = os.environ.get(CANONICAL_DIR_ENV, DEFAULT_CANONICAL_DIR)

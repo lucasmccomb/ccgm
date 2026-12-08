@@ -1,0 +1,10 @@
+# Case L1: Live /etp run
+
+Status: not-built (stub). Built by Epic 26.
+
+- What it does: Runs the new /etp on the three-unit fixture plan under headless Claude Code. Spend cap: $15.
+- Seeded fault that must fail it: Defined by Epic 26.
+- Mode: `--full`.
+
+`run.sh` exits 0 on pass, 77 while the case is not built, and any other code on failure.
+`fault.sh` applies the seeded fault inside `$E2E_STATE`; `tests/e2e/run.sh --prove` then runs `run.sh` with the same `$E2E_STATE` and expects it to fail.

@@ -8,21 +8,25 @@ Subcommands:
                         overlap (ambiguous routing candidates).
     resolver-eval       Run a routing eval suite: does each intent resolve
                         to the expected skill by keyword-overlap scoring?
+    checks              Run the pluggable checks: one per file in the
+                        module's checks/ folder (see checks/README.md).
 
 Usage:
     ccgm-doctor check-resolvable [--claude-dir PATH] [--json]
     ccgm-doctor dry [--claude-dir PATH] [--threshold N] [--json]
     ccgm-doctor resolver-eval [--claude-dir PATH] [--suite PATH] [--top-k N] [--json]
+    ccgm-doctor checks [--claude-dir PATH] [--check NAME] [--json]
 
 Exit codes:
     0   no issues
     1   issues found
-    2   environment error (e.g., --claude-dir does not exist)
+    2   environment error (e.g., --claude-dir does not exist, unknown --check)
 """
 
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import sys
 from pathlib import Path
@@ -31,6 +35,9 @@ _HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(_HERE.parent / "lib"))
 
 import doctor  # noqa: E402
+
+# Found next to the CLI, so a new check is a new file and never a CLI edit.
+CHECKS_DIR = _HERE.parent / "checks"
 
 
 def _format_findings(findings: list[dict], scope_label: str) -> None:
@@ -141,6 +148,59 @@ def _cmd_resolver_check(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def _check_files() -> dict[str, Path]:
+    if not CHECKS_DIR.is_dir():
+        return {}
+    return {
+        p.stem: p for p in sorted(CHECKS_DIR.glob("*.py")) if not p.name.startswith("_")
+    }
+
+
+def _run_check(name: str, path: Path, claude_dir: Path) -> list[dict]:
+    """Load one check file and run it. A failure to load or run is a finding."""
+    try:
+        spec = importlib.util.spec_from_file_location(f"ccgm_doctor_check_{name}", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        findings = module.run(claude_dir)
+        if not isinstance(findings, list):
+            raise TypeError(f"run() returned {type(findings).__name__}, not a list")
+        return findings
+    except Exception as e:  # one broken check must not stop the others
+        return [{
+            "check": name,
+            "severity": "error",
+            "path": str(path),
+            "detail": f"check failed to run: {type(e).__name__}: {e}",
+        }]
+
+
+def _cmd_checks(args: argparse.Namespace) -> int:
+    home = _resolve_claude_dir(args.claude_dir)
+    if home is None:
+        return 2
+
+    checks = _check_files()
+    if args.check is not None:
+        if args.check not in checks:
+            known = ", ".join(checks) or "none"
+            print(f"error: unknown check: {args.check} (known: {known})", file=sys.stderr)
+            return 2
+        checks = {args.check: checks[args.check]}
+
+    findings: list[dict] = []
+    for name, path in checks.items():
+        findings.extend(_run_check(name, path, home))
+
+    if args.json:
+        json.dump(findings, sys.stdout, indent=2)
+        sys.stdout.write("\n")
+    else:
+        _format_findings(findings, f"{home} ({len(checks)} check(s))")
+
+    return 1 if findings else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="ccgm-doctor",
@@ -212,6 +272,27 @@ def main() -> int:
         help="Emit results as a JSON array instead of a human-readable report.",
     )
     rev.set_defaults(func=_cmd_resolver_check)
+
+    chs = subs.add_parser(
+        "checks",
+        help="Run the pluggable checks in the module's checks/ folder.",
+    )
+    chs.add_argument(
+        "--claude-dir",
+        default="~/.claude",
+        help="Path to the Claude Code install dir (default: ~/.claude)",
+    )
+    chs.add_argument(
+        "--check",
+        metavar="NAME",
+        help="Run only the check in checks/NAME.py.",
+    )
+    chs.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit findings as a JSON array instead of a human-readable report.",
+    )
+    chs.set_defaults(func=_cmd_checks)
 
     args = parser.parse_args()
     return args.func(args)
