@@ -27,11 +27,14 @@ CHECKS=(
   "bash tests/test-no-personal-data.sh --self-test"
 )
 
-if [ "${1:-}" = "--list" ]; then
-  bash "$SCRIPT_DIR/run-unit-tests.sh" --list
-  for c in "${CHECKS[@]}"; do echo "check: $c"; done
-  exit 0
-fi
+case "${1:-}" in
+  "") ;;
+  --list)
+    bash "$SCRIPT_DIR/run-unit-tests.sh" --list
+    for c in "${CHECKS[@]}"; do echo "check: $c"; done
+    exit 0 ;;
+  *) echo "usage: run-all.sh [--list]" >&2; exit 2 ;;
+esac
 
 PASS=0
 FAIL=0

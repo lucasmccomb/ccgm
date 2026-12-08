@@ -38,10 +38,11 @@ discover() {
     grep -E '(^|/)tests/' | LC_ALL=C sort
 }
 
-if [ "${1:-}" = "--list" ]; then
-  discover
-  exit 0
-fi
+case "${1:-}" in
+  "") ;;
+  --list) discover; exit 0 ;;
+  *) echo "usage: run-unit-tests.sh [--list]" >&2; exit 2 ;;
+esac
 
 LOG="$(mktemp "${TMPDIR:-/tmp}/ccgm-unit.XXXXXX")"
 trap 'rm -f "$LOG"' EXIT
