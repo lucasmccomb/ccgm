@@ -37,6 +37,10 @@ python3 modules/plugin-marketplace/lib/validate_marketplace.py
 claude plugin validate .claude-plugin/marketplace.json --strict
 ```
 
+## Plugin name override
+
+A plugin is named for its module directory. Set `"pluginName"` in `module.json` to give it another name. `claude plugin validate --strict` rejects names that read as Anthropic's own, such as any name containing "claude". `global-claude-md` ships as plugin `global-config` for this reason. The catalog `source` still uses the directory name.
+
 ## Installing CCGM as a marketplace (end user)
 
 ```bash

@@ -98,6 +98,17 @@ def _module_manifests() -> "list[tuple[str, dict]]":
     return out
 
 
+def plugin_name(dirname: str, manifest: dict) -> str:
+    """Public plugin name: module.json `pluginName` if set, else the module dir.
+
+    `claude plugin validate --strict` rejects names that read as Anthropic's own
+    (e.g. anything containing "claude"), so a module may override its plugin
+    name. The source path in the catalog always uses the directory name.
+    """
+    override = manifest.get("pluginName")
+    return override if isinstance(override, str) and override else dirname
+
+
 def _file_types(manifest: dict) -> "set[str]":
     files = manifest.get("files")
     if not isinstance(files, dict):
@@ -158,7 +169,7 @@ def build_plugin_manifest(name: str, manifest: dict) -> dict:
     """
     plugin: dict = {
         "$schema": PLUGIN_SCHEMA,
-        "name": name,
+        "name": plugin_name(name, manifest),
         "description": manifest.get("description", ""),
         "author": dict(MARKETPLACE_OWNER),
         "license": "MIT",
@@ -201,7 +212,7 @@ def build_marketplace(manifests: "list[tuple[str, dict]]") -> dict:
     plugins: "list[dict]" = []
     for name, manifest in manifests:
         entry: dict = {
-            "name": name,
+            "name": plugin_name(name, manifest),
             # pluginRoot is "./modules", so source is just the module dir name.
             "source": f"./{name}",
             "description": manifest.get("description", ""),
