@@ -1,0 +1,12 @@
+modules/autonomy/rules/autonomy.md
+modules/code-quality/rules/change-philosophy.md
+modules/code-quality/rules/code-quality.md
+modules/code-quality/rules/completeness.md
+modules/code-quality/rules/latent-vs-deterministic.md
+modules/common-mistakes/rules/common-mistakes.md
+modules/git-workflow/rules/git-workflow.md
+modules/self-improving/rules/self-improving.md
+modules/systematic-debugging/rules/systematic-debugging.md
+modules/test-driven-development/rules/test-driven-development.md
+modules/verification/rules/verification.md
+modules/writing-system/rules/writing-system.md
