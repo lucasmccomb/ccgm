@@ -4,7 +4,7 @@
 # Usage: bash tests/e2e/run.sh --fast|--full|--prove
 #   --fast   runs the cases whose owners.json mode is "fast" (no model calls)
 #   --full   runs every case, live-model cases included
-#   --prove  for every case, runs fault.sh and then run.sh with the same
+#   --prove  for every fast case (full-mode live cases are skipped), runs fault.sh and then run.sh with the same
 #            E2E_STATE; the case must fail
 #
 # A case is a folder <id>/ under the cases folder holding run.sh, fault.sh and
@@ -15,7 +15,7 @@
 # tests/e2e/owners.json).
 #
 # Output: one line per case, "<id>: <status>", with status one of pass, fail,
-# not-built, deferred, proved, not-proved. Exit 0 when no case failed, 1 when
+# not-built, deferred, skipped, proved, not-proved. Exit 0 when no case failed, 1 when
 # one did, 2 on a usage or structure error.
 
 set -u
@@ -103,6 +103,11 @@ while read -r id case_mode merged deferred; do
   count=$((count + 1))
   if [ "$deferred" = "1" ]; then
     report "$id" deferred
+    continue
+  fi
+  if [ "$mode" = "prove" ] && [ "$case_mode" = "full" ]; then
+    # Full cases need a live runner; --prove never starts one.
+    report "$id" skipped "full-mode case needs a live runner"
     continue
   fi
 

@@ -958,6 +958,16 @@ else
 fi
 echo ""
 
+echo "--- Test 12a: update.sh --prune prints a note that it does nothing yet ---"
+
+prune_out=$(HOME="$TMPDIR/test12a-home" /bin/bash -c \
+  "source '$REPO_ROOT/update.sh'; _note_prune_flag --prune; echo ---; _note_prune_flag --other" 2>&1 || true)
+if grep -q -- "--prune does nothing yet" <<< "${prune_out%%---*}" && ! grep -q -- "does nothing yet" <<< "${prune_out##*---}"; then
+  pass "update.sh notes --prune is not implemented yet, and only for --prune"
+else
+  fail "update.sh --prune note missing or printed for other flags: $prune_out"
+fi
+
 # ============================================================
 # Test 12: update.sh's _install_missing under real /bin/bash (#931
 # nameref regression)

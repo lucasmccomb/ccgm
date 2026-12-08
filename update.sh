@@ -297,9 +297,25 @@ _migrate_legacy_mcp_json() {
 }
 
 # ============================================================
+# --prune is accepted and does nothing until Epic 2 (module pruning) lands.
+# tools/run/wave-gate.sh already passes it; say so instead of ignoring it.
+# ============================================================
+_note_prune_flag() {
+  local arg
+  for arg in "$@"; do
+    if [ "$arg" = "--prune" ]; then
+      ui_info "Note: --prune does nothing yet; pruning arrives with Epic 2."
+      return 0
+    fi
+  done
+}
+
+# ============================================================
 # Main
 # ============================================================
 main() {
+  _note_prune_flag "$@"
+
   # Step 0: Migrate legacy MCP config if present (idempotent; skips on empty)
   _migrate_legacy_mcp_json
 

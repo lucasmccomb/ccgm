@@ -84,6 +84,25 @@ if [ "$rc" -eq 0 ]; then pass "no switch: hook exits 0"; else fail "no switch: h
 if [ "$after" = "$want" ]; then pass "no switch: canonical clone fast-forwarded to origin/main"; else fail "no switch: canonical clone fast-forwarded (head $after, want $want)"; fi
 if grep -q "CCGM_SYNC_CANONICAL" "$WORK/on.out"; then fail "no switch: hook does not mention the switch"; else pass "no switch: hook does not mention the switch"; fi
 
+# --- Switch off in ~/.claude/.ccgm.env (temp HOME), no environment variable --------
+F="$WORK/envfile"
+build_fixture "$F"
+before="$(git -C "$F/canon" rev-parse HEAD)"
+printf '# run switch\nexport CCGM_SYNC_CANONICAL="off"  # set by the run kit\n' > "$HOME/.claude/.ccgm.env"
+payload "$F/ws" | CCGM_CANONICAL_DIR="$F/canon" python3 "$HOOK" > "$WORK/envfile.out" 2>&1; rc=$?
+after="$(git -C "$F/canon" rev-parse HEAD)"
+if [ "$rc" -eq 0 ]; then pass ".ccgm.env off: hook exits 0"; else fail ".ccgm.env off: hook exits 0 (rc=$rc)"; fi
+if [ "$before" = "$after" ]; then pass ".ccgm.env off: canonical clone head did not move"; else fail ".ccgm.env off: canonical clone head moved ($before -> $after)"; fi
+lines="$(grep -c . "$WORK/envfile.out")"
+if [ "$lines" = "1" ] && grep -q "CCGM_SYNC_CANONICAL" "$WORK/envfile.out"; then pass ".ccgm.env off: one line naming the switch"; else fail ".ccgm.env off: one line naming the switch (got $lines)"; cat "$WORK/envfile.out"; fi
+
+# The environment wins over the file: a non-off value in the environment syncs.
+want="$(git -C "$F/ws" rev-parse HEAD)"
+payload "$F/ws" | CCGM_SYNC_CANONICAL=on CCGM_CANONICAL_DIR="$F/canon" python3 "$HOOK" > "$WORK/envwins.out" 2>&1; rc=$?
+after="$(git -C "$F/canon" rev-parse HEAD)"
+if [ "$rc" -eq 0 ] && [ "$after" = "$want" ]; then pass "environment value on beats .ccgm.env off"; else fail "environment value on beats .ccgm.env off (rc=$rc, head $after, want $want)"; fi
+rm -f "$HOME/.claude/.ccgm.env"
+
 echo ""
 echo "test-sync-canonical-switch.sh: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

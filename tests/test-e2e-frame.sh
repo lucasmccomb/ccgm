@@ -20,11 +20,12 @@
 #     epic is in merged_epics.
 #   A case whose epic is in deferred_epics, or that carries a "deferred" key,
 #     reports deferred and never fails the run.
-#   --prove runs fault.sh, then run.sh with the same E2E_STATE. A case whose
+#   --prove skips full-mode cases (they need a live runner). For the rest it
+#     runs fault.sh, then run.sh with the same E2E_STATE. A case whose
 #     run.sh still exits 0 reports not-proved, and the run exits non-zero
 #     naming it. A case that then fails reports proved.
 #   Each case gets one output line naming its id and status word:
-#     pass, fail, not-built, deferred, proved, not-proved.
+#     pass, fail, not-built, deferred, skipped, proved, not-proved.
 #
 # Run: bash tests/test-e2e-frame.sh
 
@@ -236,6 +237,16 @@ run_frame "$W" "$WORK/o10" --prove; rc=$?
 if [ "$rc" -ne 0 ]; then pass "--prove exits non-zero when a fault does not fail its case"; else fail "--prove exits non-zero when a fault does not fail its case (rc=0)"; fi
 if line_has "$WORK/o10" G2 not-proved; then pass "--prove names G2 as not-proved"; else fail "--prove names G2 as not-proved"; fi
 if line_has "$WORK/o10" G1 not-proved; then fail "--prove wrongly names G1 as not-proved"; else pass "--prove does not blame G1"; fi
+
+# 3f2. --prove skips a full-mode case: its fault.sh and run.sh never run.
+W="$WORK/w-prove-full"; mkdir -p "$W/cases"
+MARKF="$WORK/prove-full-ran"
+mkcase "$W/cases" V1 "touch '$MARKF'; exit 0" "touch '$MARKF'; exit 0"
+mkcase "$W/cases" V2 "$PASS_RUN" "$GOOD_FAULT"
+echo '{"merged_epics": [48], "deferred_epics": [], "cases": {"V1": {"epic": 48, "mode": "full"}, "V2": {"epic": 48, "mode": "fast"}}}' > "$W/owners.json"
+run_frame "$W" "$WORK/o8b" --prove; rc=$?
+if [ "$rc" -eq 0 ] && [ ! -e "$MARKF" ] && line_has "$WORK/o8b" V1 skipped; then pass "--prove skips a full-mode case and reports it skipped"; else fail "--prove skips a full-mode case (rc=$rc, ran=$([ -e "$MARKF" ] && echo yes || echo no))"; cat "$WORK/o8b"; fi
+if line_has "$WORK/o8b" V2 proved; then pass "--prove still proves fast cases beside a skipped full case"; else fail "--prove still proves fast cases"; fi
 
 # 3g. Malformed worlds are named.
 W="$WORK/w-bad"; mkdir -p "$W/cases"

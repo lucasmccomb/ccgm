@@ -8,7 +8,7 @@
 #   2. tags the canonical clone's HEAD pre-wave-<N>
 #   3. fast-forwards the clone to origin/main (stops if it cannot)
 #   4. runs the clone's update.sh --prune, non-interactive
-#   5. runs ccgm-doctor checks
+#   5. runs ccgm-doctor check-resolvable, then ccgm-doctor checks
 # Any failed step stops the gate with a non-zero exit.
 #
 # A re-run for the same <N> keeps the existing backup and tag, which hold the
@@ -64,6 +64,7 @@ CCGM_NON_INTERACTIVE=1 bash "$CLONE/update.sh" --prune < /dev/null || die "updat
 
 DOCTOR="$HOME/.claude/bin/ccgm-doctor"
 [ -x "$DOCTOR" ] || DOCTOR=ccgm-doctor
+"$DOCTOR" check-resolvable || die "ccgm-doctor check-resolvable failed"
 "$DOCTOR" checks || die "ccgm-doctor checks failed"
 
 echo "wave-gate: wave $N gate passed"

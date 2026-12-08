@@ -10,7 +10,8 @@
 #   - fast-forwards the clone to origin/main; a clone that cannot
 #     fast-forward stops the gate with a non-zero exit before update.sh runs
 #   - runs update.sh with its prune option, after the fast-forward
-#   - runs ccgm-doctor after update.sh; a failing doctor fails the gate
+#   - runs ccgm-doctor check-resolvable, then checks, after update.sh; a
+#     failing check-resolvable fails the gate and checks does not run
 #
 # update.sh and ccgm-doctor are stubs (on PATH, in the fixture clone and in
 # $HOME/.claude/bin) that log each run to $STUB_LOG.
@@ -55,6 +56,7 @@ if printf '%s' "$update_line" | grep -q "head=$NEW_HEAD"; then pass "update.sh r
 
 doctor_line="$(grep -n '^ccgm-doctor ' "$STUB_LOG" | head -1)"
 if [ -n "$doctor_line" ]; then pass "ccgm-doctor ran"; else fail "ccgm-doctor ran"; fi
+if grep -q '^ccgm-doctor args=check-resolvable ' "$STUB_LOG"; then pass "ccgm-doctor check-resolvable ran"; else fail "ccgm-doctor check-resolvable ran"; fi
 u_n="${update_line%%:*}"; d_n="${doctor_line%%:*}"
 if [ -n "$u_n" ] && [ -n "$d_n" ] && [ "$d_n" -gt "$u_n" ]; then pass "ccgm-doctor ran after update.sh"; else fail "ccgm-doctor ran after update.sh"; fi
 
@@ -67,6 +69,8 @@ fx_canonical
 fx_advance_origin
 STUB_RC_DOCTOR=1 bash "$GATE" 2 > "$FX/gate.out" 2>&1; rc=$?
 if [ "$rc" -ne 0 ]; then pass "a failing ccgm-doctor makes wave-gate.sh exit non-zero"; else fail "a failing ccgm-doctor makes wave-gate.sh exit non-zero (rc=0)"; fi
+if grep -q 'check-resolvable failed' "$FX/gate.out"; then pass "the failure names ccgm-doctor check-resolvable"; else fail "the failure names ccgm-doctor check-resolvable"; fi
+if ! grep -q '^ccgm-doctor args=checks ' "$STUB_LOG"; then pass "ccgm-doctor checks did not run after check-resolvable failed"; else fail "ccgm-doctor checks did not run after check-resolvable failed"; fi
 rm -rf "$FX"; trap - EXIT
 
 # --- A failing update.sh fails the gate ----------------------------------------
