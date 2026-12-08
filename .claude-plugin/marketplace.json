@@ -553,7 +553,7 @@
     {
       "category": "core",
       "description": "Slim global CLAUDE.md that serves as the root configuration reference. Points to rules, commands, hooks, and settings without duplicating their content.",
-      "name": "global-claude-md",
+      "name": "global-config",
       "source": "./global-claude-md",
       "tags": [
         "claude-md",

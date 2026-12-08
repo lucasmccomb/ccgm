@@ -40,6 +40,41 @@ def _module_names() -> "list[str]":
     ]
 
 
+def _manifest(name: str) -> dict:
+    return json.loads(
+        (REPO_ROOT / "modules" / name / "module.json").read_text(encoding="utf-8")
+    )
+
+
+def test_plugin_name_defaults_to_module_dir():
+    assert gen.plugin_name("autonomy", {"name": "autonomy"}) == "autonomy"
+
+
+def test_plugin_name_honors_override():
+    assert gen.plugin_name("foo", {"pluginName": "bar"}) == "bar"
+
+
+def test_marketplace_entry_uses_override_name_but_dir_source():
+    market = gen.build_marketplace([("foo", {"pluginName": "bar", "description": "d"})])
+    entry = market["plugins"][0]
+    assert entry["name"] == "bar"
+    assert entry["source"] == "./foo"
+
+
+def test_plugin_manifest_uses_override_name():
+    assert gen.build_plugin_manifest("foo", {"pluginName": "bar"})["name"] == "bar"
+
+
+def test_no_plugin_name_reads_as_anthropic_own():
+    """`claude plugin validate --strict` warns on these; CI has no claude CLI."""
+    for n in _module_names():
+        pname = gen.plugin_name(n, _manifest(n))
+        assert "claude" not in pname and "anthropic" not in pname, (
+            f"plugin name '{pname}' (module {n}) would fail claude plugin validate "
+            "--strict; set pluginName in its module.json"
+        )
+
+
 def test_generator_check_is_clean():
     """Committed marketplace files must be in sync with module.json."""
     changed = gen.generate(check=True)
@@ -73,7 +108,7 @@ def test_every_module_has_plugin_manifest():
         manifest = REPO_ROOT / "modules" / name / ".claude-plugin" / "plugin.json"
         assert manifest.is_file(), f"{name} is missing .claude-plugin/plugin.json"
         data = json.loads(manifest.read_text(encoding="utf-8"))
-        assert data["name"] == name
+        assert data["name"] == gen.plugin_name(name, _manifest(name))
 
 
 def test_marketplace_lists_every_module():
@@ -81,7 +116,7 @@ def test_marketplace_lists_every_module():
         (REPO_ROOT / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8")
     )
     listed = {p["name"] for p in market["plugins"]}
-    assert listed == set(_module_names())
+    assert listed == {gen.plugin_name(n, _manifest(n)) for n in _module_names()}
 
 
 def test_rules_bearing_plugins_wire_the_hook():
