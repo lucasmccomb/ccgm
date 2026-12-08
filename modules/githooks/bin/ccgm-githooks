@@ -42,18 +42,21 @@ hooks_dir="$common/hooks"
 # a folder named modules) reads modules/*/githooks. An installed tree reads only
 # its own githooks folder. Never glob an unknown parent: in a copy-mode install
 # that parent is the user's home.
-ROOT_GLOBS=""
+# BIN_DIR is absolute (pwd -P); every root keeps that prefix, and the loop
+# below still skips any root that is not absolute. Arrays, never word splitting:
+# a home path with a space must not split into relative fragments.
 if [ -f "$BIN_DIR/../module.json" ] && [ "$(basename "$(cd "$BIN_DIR/../.." && pwd -P)")" = modules ]; then
-  ROOT_GLOBS="$BIN_DIR/../../*/githooks"
+  ROOTS=("$BIN_DIR"/../../*/githooks)
 else
-  ROOT_GLOBS="$BIN_DIR/../githooks"
+  ROOTS=("$BIN_DIR/../githooks")
 fi
 
 # Print the drop-in files for hook $1, one per line.
 dropins() {
   local f root
-  for root in $ROOT_GLOBS; do
-    for f in "$root"/"$1".d/*; do
+  for root in "${ROOTS[@]}"; do
+    case "$root" in /*) ;; *) continue ;; esac
+    for f in "$root/$1.d/"*; do
       [ -f "$f" ] && echo "$f"
     done
   done
