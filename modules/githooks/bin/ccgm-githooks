@@ -98,6 +98,17 @@ HOOK
 }
 
 hooks_path="$(cd "$top" && git config --get core.hooksPath || true)"
+hooks_scope="$(cd "$top" && git config --show-scope --get core.hooksPath 2>/dev/null || true)"
+hooks_scope="${hooks_scope%%[[:space:]]*}"
+case "$hooks_scope" in
+  "" | local | worktree) ;;
+  *)
+    # A global or system hooks folder is shared by every repo; never edit it.
+    echo "ccgm-githooks: core.hooksPath is set in $hooks_scope config ($hooks_path)." >&2
+    echo "ccgm-githooks: that hooks folder is shared by every repo, so nothing was changed." >&2
+    echo "ccgm-githooks: set core.hooksPath for this repo only, or unset the $hooks_scope value, then run again." >&2
+    exit 1 ;;
+esac
 
 if [ -z "$hooks_path" ]; then
   for h in $HOOKS; do
@@ -125,7 +136,18 @@ for h in $HOOKS; do
     echo "  $line"
     continue
   else
-    if [ -f "$target" ]; then printf '%s\n' "$line" >>"$target"
+    if [ -f "$target" ]; then
+      # Insert before the first top-level exit so the line runs. An indented
+      # exit means a shape this script does not know: refuse to guess.
+      if grep -Eq '^[[:space:]]+exit([[:space:]]|$)' "$target"; then
+        echo "ccgm-githooks: $target has an indented exit; add this line by hand before it:" >&2
+        echo "  $line" >&2
+        exit 1
+      fi
+      tmp="$(mktemp)"
+      awk -v line="$line" '!done && /^exit([ \t]|$)/ { print line; done = 1 } { print } END { if (!done) print line }' "$target" >"$tmp"
+      cat "$tmp" >"$target"
+      rm -f "$tmp"
     else printf '#!/usr/bin/env sh\n%s\n' "$line" >"$target"; chmod +x "$target"; fi
     echo "ccgm-githooks: added the $h.d line to $target"
   fi
