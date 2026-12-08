@@ -22,6 +22,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$REPO_ROOT" || exit 1
 
+# Python's user site follows HOME, and some tests swap HOME. Pin the user site
+# now so a user-site pytest stays importable everywhere below.
+USER_SITE="$(python3 -m site --user-site 2>/dev/null || true)"
+if [ -d "$USER_SITE" ]; then export PYTHONPATH="$USER_SITE${PYTHONPATH:+:$PYTHONPATH}"; fi
+
 discover() {
   local roots="" r
   for r in modules tools lib tests; do

@@ -22,6 +22,10 @@ fail() { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/ccgm-discovery.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
+# Python's user site follows HOME. Capture it before the swap so a user-site
+# pytest stays importable in the nested runs.
+USER_SITE="$(python3 -m site --user-site 2>/dev/null || true)"
+if [ -d "$USER_SITE" ]; then export PYTHONPATH="$USER_SITE${PYTHONPATH:+:$PYTHONPATH}"; fi
 export HOME="$WORK/home"
 mkdir -p "$HOME"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
