@@ -8,7 +8,7 @@ Two deliberate carve-outs:
 - The labeled "Update flow" stub section of SKILL.md is skipped ONLY while Epic 5's
   scripts/diff_since.py does not exist yet. The moment Epic 5 ships the script, the
   extractor covers the whole file automatically.
-- Also asserts BOTH .github/workflows/test.yml jobs still set ORRERY_STRICT=1
+- Also asserts the .github/workflows/test.yml module-tests job (one matrix run per OS) still sets ORRERY_STRICT=1
   (plan section 4): the flag is the only thing making the suite required rather than
   skippable, so it needs a drift gate of its own.
 """
@@ -140,7 +140,7 @@ def test_both_ci_jobs_still_set_orrery_strict():
             jobs[current] = []
         elif current is not None:
             jobs[current].append(line)
-    for job in ("test", "test-macos"):
+    for job in ("module-tests",):
         assert job in jobs, "test.yml job missing: %s" % job
         body = "\n".join(jobs[job])
         assert 'ORRERY_STRICT: "1"' in body, (

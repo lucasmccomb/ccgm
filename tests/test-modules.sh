@@ -1107,7 +1107,7 @@ else
     # step lists rather than treating the file as one flat blob, so a suite
     # wired into ubuntu but not macos is caught -- not silently passed by a
     # whole-file grep. The trailing-comment tolerance matters: without it,
-    # a routine "test-macos: # runs on macOS" edit drops a job boundary and
+    # a routine "module-tests: # runs on every OS" edit drops a job boundary and
     # merges two jobs' ranges into one, silently disabling the per-job
     # check it is supposed to run (see the job-count assertion below).
     ranges=""
@@ -1144,7 +1144,7 @@ else
     # class of regression into a red test instead of manufactured
     # confidence. Raise MIN_EXPECTED_CI_JOBS if a legitimate third job is
     # ever added; do not hardcode an exact-equals that would break on that.
-    MIN_EXPECTED_CI_JOBS=2
+    MIN_EXPECTED_CI_JOBS=1
     if [ "$job_count" -lt "$MIN_EXPECTED_CI_JOBS" ]; then
       fail "test.yml: expected >= $MIN_EXPECTED_CI_JOBS CI job(s) under 'jobs:', found $job_count (detected:${job_names:- none}) -- job-boundary parsing may be broken (e.g. a trailing comment or unexpected indent on a job key line)"
     else

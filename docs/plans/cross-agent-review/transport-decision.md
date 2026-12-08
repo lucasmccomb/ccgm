@@ -22,7 +22,7 @@ The coordinator's child environment retains native login locations but excludes 
 
 Every input is explicitly listed and frozen by content hash. Reviewers cannot fetch further evidence themselves; they request precise missing source or test results. This deliberately limits the first delivery to bounded review units while avoiding general-purpose command or remote-tool access. A model's self-reported restriction is supporting evidence only; actual write denial and inspected effective tool configuration are the mechanical checks.
 
-Deterministic contract tests are committed and run in both `test` and `test-macos` CI jobs. Small real-provider runs, exact command/version records, hashes, timing, native session metadata, and failed attempts remain in private local audit records because they contain machine/session information. A failed smoke is retained as failure and cannot substitute for release evidence. Final authenticated integration checks are recorded against the reviewed implementation before installation and merge; no static document alone marks that gate passed.
+Deterministic contract tests are committed and run in both `module-tests` CI jobs (ubuntu and macOS). Small real-provider runs, exact command/version records, hashes, timing, native session metadata, and failed attempts remain in private local audit records because they contain machine/session information. A failed smoke is retained as failure and cannot substitute for release evidence. Final authenticated integration checks are recorded against the reviewed implementation before installation and merge; no static document alone marks that gate passed.
 
 ## Authenticated integration evidence
 

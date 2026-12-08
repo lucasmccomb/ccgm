@@ -6,16 +6,22 @@ on:
   push:
     branches: [main]
 
-# One job per OS. Each calls tests/run-all.sh, which finds every test by path,
-# so a new, moved or deleted test never needs a workflow edit. Steps here only
-# install what the tests need.
+# One job, named module-tests, on each OS. Branch protection requires the
+# checks "module-tests (ubuntu-latest)" and "module-tests (macos-latest)", so
+# the job id and matrix values keep those names. The job calls tests/run-all.sh,
+# which finds every test by path, so a new, moved or deleted test never needs a
+# workflow edit. Steps here only install what the tests need.
 
 jobs:
-  test:
+  module-tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
     # Pinned: ubuntu-latest is Ubuntu 26.04, which the Orrery toolchain's
     # Playwright 1.60.0 does not support (#1186). Remove the pin once the
     # toolchain moves to a Playwright release that supports 26.04.
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.os == 'ubuntu-latest' && 'ubuntu-24.04' || matrix.os }}
     env:
       # Tests that init real git repos need an identity; a fresh runner has none.
       GIT_AUTHOR_NAME: CCGM CI
@@ -28,81 +34,26 @@ jobs:
       GIT_CONFIG_VALUE_0: main
       # Makes every skippable orrery layer a hard failure (orrery plan section 4).
       ORRERY_STRICT: "1"
-      # A browser E2E test fails (instead of skipping) when the Playwright
-      # toolchain is missing and this is set.
-      CCGM_E2E_REQUIRED: "1"
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install jq
+      - name: Require browser E2E tests (Linux)
+        # A browser E2E test fails (instead of skipping) when the Playwright
+        # toolchain is missing and this is set.
+        if: runner.os == 'Linux'
+        run: echo "CCGM_E2E_REQUIRED=1" >> "$GITHUB_ENV"
+
+      - name: Install jq (Linux)
+        if: runner.os == 'Linux'
         run: sudo apt-get install -y jq
 
-      - name: Install pytest and pyyaml in a venv
-        # System python3 on hosted runners is PEP 668 externally managed.
-        run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/python3" -m pip install --quiet pytest pyyaml
-          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
-
-      - name: Stage the hooks lib
-        # enforce-git-workflow.py imports hook_utils from ~/.claude/lib (an
-        # installed-environment assumption of the hook tests).
-        run: |
-          mkdir -p "$HOME/.claude/lib"
-          cp modules/hooks/lib/*.py "$HOME/.claude/lib/"
-
-      - name: Orrery - setup Node 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: 22
-
-      - name: Orrery - read pinned playwright version
-        id: orrery-pw
-        run: echo "version=$(python3 -c "import json; print(json.load(open('modules/orrery/skills/orrery/scripts/toolchain/package-lock.json'))['packages']['node_modules/playwright']['version'])")" >> "$GITHUB_OUTPUT"
-
-      - name: Orrery - cache npm store (keyed by lockfile hash)
-        uses: actions/cache@v4
-        with:
-          path: ~/.npm
-          key: ${{ runner.os }}-orrery-npm-${{ hashFiles('modules/orrery/skills/orrery/scripts/toolchain/package-lock.json') }}
-
-      - name: Orrery - cache playwright browsers (keyed by playwright version)
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/ms-playwright
-          key: ${{ runner.os }}-orrery-playwright-${{ steps.orrery-pw.outputs.version }}
-
-      - name: Orrery - install playwright chromium (via pinned toolchain)
-        # Retry once on a transient download failure; a second failure fails the step.
-        run: |
-          bash modules/orrery/skills/orrery/scripts/likec4.sh playwright install chromium --with-deps \
-            || bash modules/orrery/skills/orrery/scripts/likec4.sh playwright install chromium --with-deps
-
-      - name: Run every test
-        run: bash tests/run-all.sh
-
-  test-macos:
-    runs-on: macos-latest
-    env:
-      # Tests that init real git repos need an identity; a fresh runner has none.
-      GIT_AUTHOR_NAME: CCGM CI
-      GIT_AUTHOR_EMAIL: ci@ccgm.invalid
-      GIT_COMMITTER_NAME: CCGM CI
-      GIT_COMMITTER_EMAIL: ci@ccgm.invalid
-      # Some suites assume a repo starts on main, as on a dev machine.
-      GIT_CONFIG_COUNT: "1"
-      GIT_CONFIG_KEY_0: init.defaultBranch
-      GIT_CONFIG_VALUE_0: main
-      # Makes every skippable orrery layer a hard failure (orrery plan section 4).
-      ORRERY_STRICT: "1"
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install jq
+      - name: Install jq (macOS)
+        if: runner.os == 'macOS'
         run: brew install jq
 
-      - name: Install a current bash
+      - name: Install a current bash (macOS)
         # macOS ships bash 3.2; the autoheal tests use bash 4+ syntax.
+        if: runner.os == 'macOS'
         run: |
           brew install bash
           echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
@@ -142,8 +93,15 @@ jobs:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-orrery-playwright-${{ steps.orrery-pw.outputs.version }}
 
-      - name: Orrery - install playwright chromium (via pinned toolchain)
+      - name: Orrery - install playwright chromium (Linux)
         # Retry once on a transient download failure; a second failure fails the step.
+        if: runner.os == 'Linux'
+        run: |
+          bash modules/orrery/skills/orrery/scripts/likec4.sh playwright install chromium --with-deps \
+            || bash modules/orrery/skills/orrery/scripts/likec4.sh playwright install chromium --with-deps
+
+      - name: Orrery - install playwright chromium (macOS)
+        if: runner.os == 'macOS'
         run: |
           bash modules/orrery/skills/orrery/scripts/likec4.sh playwright install chromium \
             || bash modules/orrery/skills/orrery/scripts/likec4.sh playwright install chromium

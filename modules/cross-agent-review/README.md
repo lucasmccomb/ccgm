@@ -66,7 +66,7 @@ bash tests/test-no-personal-data.sh
 bash tests/test-installer.sh
 ```
 
-Deterministic tests invoke fake native envelopes in isolated temporary directories, covering routing, exact identity schemas on both launch paths, safe mismatch diagnostics, invalid output, immutable hashes, authentication selection, limits, interruption, reversible installation, and deterministic workflow gates. They run in the `test` and `test-macos` CI jobs. Tiny authenticated provider tasks and mechanical capability probes are separate release evidence; fixtures do not establish actual agent behavior.
+Deterministic tests invoke fake native envelopes in isolated temporary directories, covering routing, exact identity schemas on both launch paths, safe mismatch diagnostics, invalid output, immutable hashes, authentication selection, limits, interruption, reversible installation, and deterministic workflow gates. They run in both required `module-tests` CI jobs. Tiny authenticated provider tasks and mechanical capability probes are separate release evidence; fixtures do not establish actual agent behavior.
 
 ## Manual installation
 
