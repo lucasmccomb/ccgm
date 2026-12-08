@@ -58,7 +58,6 @@ export CCGM_NON_INTERACTIVE=1
 export CCGM_USERNAME=testuser
 export CCGM_CODE_DIR="$TEST1_HOME/code"
 export CCGM_TIMEZONE=UTC
-export CCGM_DEFAULT_MODE=ask
 export HOME="$TEST1_HOME"
 
 # Run installer with minimal preset
@@ -183,6 +182,19 @@ if [ -f "$TEST2_HOME/.claude/settings.json" ]; then
   else
     fail "settings.json is invalid JSON"
   fi
+
+  # The bypass question defaults to yes: the mode lands under permissions only.
+  perm_mode=$(jq -r '.permissions.defaultMode // empty' "$TEST2_HOME/.claude/settings.json")
+  if [ "$perm_mode" = "bypassPermissions" ]; then
+    pass "permissions.defaultMode is bypassPermissions"
+  else
+    fail "permissions.defaultMode is '$perm_mode' (expected bypassPermissions)"
+  fi
+  if jq -e 'has("defaultMode") | not' "$TEST2_HOME/.claude/settings.json" >/dev/null; then
+    pass "No top-level defaultMode in settings.json"
+  else
+    fail "settings.json has a top-level defaultMode"
+  fi
 else
   fail "settings.json missing"
 fi
@@ -265,8 +277,8 @@ if [ -f "$env_file" ]; then
     fail ".ccgm.env missing or wrong CCGM_TIMEZONE"
   fi
 
-  if grep -q "^CCGM_DEFAULT_MODE=ask$" "$env_file"; then
-    pass ".ccgm.env has CCGM_DEFAULT_MODE=ask"
+  if grep -q "^CCGM_DEFAULT_MODE=bypassPermissions$" "$env_file"; then
+    pass ".ccgm.env has CCGM_DEFAULT_MODE=bypassPermissions"
   else
     fail ".ccgm.env missing or wrong CCGM_DEFAULT_MODE"
   fi
@@ -693,7 +705,6 @@ export HOME="$TEST10_HOME"
 export CCGM_CODE_DIR="$TEST10_HOME/code"
 export CCGM_USERNAME=testuser
 export CCGM_TIMEZONE=UTC
-export CCGM_DEFAULT_MODE=ask
 
 scratch_root="$TMPDIR/test10-root"
 mkdir -p "$scratch_root/presets"

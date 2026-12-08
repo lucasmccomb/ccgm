@@ -59,7 +59,7 @@ CCGM_USERNAME=testuser
 CCGM_CODE_DIR=/home/testuser/projects
 CCGM_LOG_REPO=testuser-agent-logs
 CCGM_TIMEZONE=America/New_York
-CCGM_DEFAULT_MODE=ask
+CCGM_DEFAULT_MODE=auto
 ENV
 
 expand_templates "$TMPDIR/test-template.md" "$TMPDIR/.ccgm.env"
@@ -96,8 +96,8 @@ else
   fail "__TIMEZONE__ not replaced correctly"
 fi
 
-if echo "$content" | grep -q "Default mode: ask" && ! echo "$content" | grep -q "__DEFAULT_MODE__"; then
-  pass "__DEFAULT_MODE__ replaced with ask"
+if echo "$content" | grep -q "Default mode: auto" && ! echo "$content" | grep -q "__DEFAULT_MODE__"; then
+  pass "__DEFAULT_MODE__ replaced with auto"
 else
   fail "__DEFAULT_MODE__ not replaced correctly"
 fi
@@ -204,16 +204,39 @@ else
   fi
 fi
 
-# __DEFAULT_MODE__ should fall back to 'ask'
-if echo "$defaults_content" | grep -q "Mode: ask"; then
-  pass "__DEFAULT_MODE__ falls back to 'ask'"
+# __DEFAULT_MODE__ should fall back to 'bypassPermissions'
+if echo "$defaults_content" | grep -q "Mode: bypassPermissions$"; then
+  pass "__DEFAULT_MODE__ falls back to 'bypassPermissions'"
 else
-  if echo "$defaults_content" | grep -q "__DEFAULT_MODE__"; then
-    fail "__DEFAULT_MODE__ unexpanded even with fallback"
-  else
-    pass "__DEFAULT_MODE__ replaced with some fallback"
-  fi
+  fail "__DEFAULT_MODE__ did not fall back to bypassPermissions: $(grep '^Mode:' "$TMPDIR/defaults-template.md")"
 fi
+echo ""
+
+# --- Test 5b: Invalid permission mode is replaced, valid ones pass through ---
+echo "--- Test 5b: Permission mode validation ---"
+
+# 'ask' was CCGM's old fallback; Claude Code rejects it as a defaultMode.
+printf 'Mode: __DEFAULT_MODE__\n' > "$TMPDIR/invalid-mode.md"
+printf 'CCGM_DEFAULT_MODE=ask\n' > "$TMPDIR/invalid-mode.env"
+invalid_stderr=$(expand_templates "$TMPDIR/invalid-mode.md" "$TMPDIR/invalid-mode.env" 2>&1 >/dev/null)
+if grep -q "^Mode: bypassPermissions$" "$TMPDIR/invalid-mode.md"; then
+  pass "Invalid mode 'ask' is replaced with bypassPermissions"
+else
+  fail "Invalid mode 'ask' not replaced: $(cat "$TMPDIR/invalid-mode.md")"
+fi
+if echo "$invalid_stderr" | grep -q "not a valid permission mode"; then
+  pass "Invalid mode warns on stderr"
+else
+  fail "Invalid mode did not warn on stderr"
+fi
+
+for mode in default acceptEdits plan auto dontAsk bypassPermissions; do
+  if [ "$(normalize_default_mode "$mode" 2>/dev/null)" = "$mode" ]; then
+    pass "normalize_default_mode keeps valid mode '$mode'"
+  else
+    fail "normalize_default_mode changed valid mode '$mode'"
+  fi
+done
 echo ""
 
 # --- Test 6: Per-module CCGM_MODULE_* placeholder expansion ---

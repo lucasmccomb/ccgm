@@ -311,7 +311,7 @@ Config files use placeholders that are expanded during installation:
 | Variable | Description | Used By |
 |----------|-------------|---------|
 | `__CODE_DIR__` | Code workspace directory | settings |
-| `__DEFAULT_MODE__` | Permission mode (ask/dontAsk) | settings |
+| `__DEFAULT_MODE__` | Permission mode: `default`, `acceptEdits`, `plan`, `auto`, `dontAsk` or `bypassPermissions` (install default `bypassPermissions`) | settings |
 | `__HOME__` | Home directory path | settings |
 | `__TIMEZONE__` | Your timezone | - |
 | `__USERNAME__` | GitHub username | hooks |

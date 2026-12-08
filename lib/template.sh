@@ -24,6 +24,24 @@ sed_inplace() {
   fi
 }
 
+# --- Permission mode validation ---
+# Usage: mode=$(normalize_default_mode "$value")
+# Echoes the value when it is a valid Claude Code permissions.defaultMode.
+# Otherwise (empty, or a value Claude Code rejects such as the old "ask")
+# warns on stderr and echoes bypassPermissions, CCGM's default.
+CCGM_VALID_DEFAULT_MODES="default acceptEdits plan auto dontAsk bypassPermissions"
+normalize_default_mode() {
+  local value="$1" mode
+  for mode in $CCGM_VALID_DEFAULT_MODES; do
+    if [ "$value" = "$mode" ]; then
+      echo "$value"
+      return 0
+    fi
+  done
+  [ -n "$value" ] && echo "WARNING: '$value' is not a valid permission mode (valid: $CCGM_VALID_DEFAULT_MODES); using bypassPermissions" >&2
+  echo "bypassPermissions"
+}
+
 # --- Expand templates in a single file ---
 # Usage: expand_templates "/path/to/file" "/path/to/.ccgm.env"
 # Modifies the file in-place
@@ -76,7 +94,7 @@ expand_templates() {
   # Use sensible defaults for unset values
   home_val="${home_val:-$HOME}"
   code_dir_val="${code_dir_val:-$HOME/code}"
-  default_mode_val="${default_mode_val:-ask}"
+  default_mode_val="$(normalize_default_mode "$default_mode_val")"
 
   # Escape sed-special characters in replacement values to prevent injection
   # Pipe (|) is our delimiter, ampersand (&) references the match, backslash (\) is escape

@@ -125,7 +125,7 @@ fi
 # 6. Dangerous broad shell-escape / privilege-escalation prefixes are NOT
 #    auto-allowed (#665). sudo/su/doas escalate privilege; eval/exec smuggle
 #    denied commands past the prefix matcher (e.g. eval "rm -rf /" defeats the
-#    Bash(rm -rf:*) deny). They must fall through to defaultMode (ask).
+#    Bash(rm -rf:*) deny). They must fall through to permissions.defaultMode.
 assert_allow_absent "Bash(sudo:*)" "no auto-allow: sudo"
 assert_allow_absent "Bash(su:*)"   "no auto-allow: su"
 assert_allow_absent "Bash(doas:*)" "no auto-allow: doas"
@@ -138,7 +138,7 @@ assert_allow_absent "Bash(exec:*)" "no auto-allow: exec"
 #     `builtin eval "..."`, `env rm -rf x`, `xargs rm -rf`, `nohup rm -rf x`,
 #     `timeout 5 rm -rf x`, `watch rm -rf x`, `nice rm -rf x`, `time rm -rf x`,
 #     `parallel rm -rf ::: x`, `caffeinate rm -rf x`. They must fall through to
-#     defaultMode (ask).
+#     permissions.defaultMode.
 assert_allow_absent "Bash(command:*)"    "no auto-allow: command"
 assert_allow_absent "Bash(source:*)"     "no auto-allow: source"
 assert_allow_absent "Bash(.:*)"          "no auto-allow: . (POSIX source)"
