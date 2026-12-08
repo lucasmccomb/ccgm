@@ -38,11 +38,24 @@ top="$(git rev-parse --show-toplevel)" || { echo "ccgm-githooks: not in a git re
 common="$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd -P)"
 hooks_dir="$common/hooks"
 
+# Drop-in roots are explicit. A source checkout (module.json beside bin/, inside
+# a folder named modules) reads modules/*/githooks. An installed tree reads only
+# its own githooks folder. Never glob an unknown parent: in a copy-mode install
+# that parent is the user's home.
+ROOT_GLOBS=""
+if [ -f "$BIN_DIR/../module.json" ] && [ "$(basename "$(cd "$BIN_DIR/../.." && pwd -P)")" = modules ]; then
+  ROOT_GLOBS="$BIN_DIR/../../*/githooks"
+else
+  ROOT_GLOBS="$BIN_DIR/../githooks"
+fi
+
 # Print the drop-in files for hook $1, one per line.
 dropins() {
-  local f
-  for f in "$BIN_DIR"/../../*/githooks/"$1".d/* "$BIN_DIR"/../githooks/"$1".d/*; do
-    [ -f "$f" ] && echo "$f"
+  local f root
+  for root in $ROOT_GLOBS; do
+    for f in "$root"/"$1".d/*; do
+      [ -f "$f" ] && echo "$f"
+    done
   done
 }
 
