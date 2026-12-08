@@ -128,7 +128,7 @@ The tables are generated from each file's frontmatter `description` (first sente
 | Name | Description |
 |------|-------------|
 | `/ccgm-sync` | Sync local Claude Code config changes back to the CCGM repo |
-| `/cws-submit` | - |
+| `/cws-submit` | Walk through submitting a Chrome extension to the Chrome Web Store |
 | `/user-test` | Browser-Based User Testing Simulation |
 
 ### compound-knowledge
