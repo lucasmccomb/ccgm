@@ -35,7 +35,10 @@ discover() {
   # shellcheck disable=SC2086
   find $roots \( -name node_modules -o -name fixtures \) -prune -o -type f \
     \( -name 'test-*.sh' -o -name 'test_*.sh' -o -name 'test-*.py' -o -name 'test_*.py' \) -print |
-    grep -E '(^|/)tests/' | LC_ALL=C sort
+    grep -E '(^|/)tests/' |
+    # test-orrery.sh re-runs the orrery unit and e2e files that discovery finds
+    # on its own. ORRERY_STRICT=1 in the CI job env keeps the strict mode.
+    grep -v '^modules/orrery/tests/test-orrery\.sh$' | LC_ALL=C sort
 }
 
 case "${1:-}" in
