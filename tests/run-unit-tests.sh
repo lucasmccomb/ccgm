@@ -1,84 +1,104 @@
 #!/usr/bin/env bash
 #
-# run-unit-tests.sh — run per-module unit tests across the CCGM repo.
+# run-unit-tests.sh - discover and run every test in the CCGM repo.
 #
-# Discovers and runs:
-#   - Python tests (modules/*/tests/test_*.py) via `python3 -m pytest`
-#     (handles both unittest.TestCase and pytest assertion-style tests)
-#   - Shell tests (modules/*/tests/test-*.sh) via `bash`
+# A test is a file named test-*.sh, test_*.sh, test-*.py or test_*.py that sits
+# in a tests/ folder under modules/, tools/, lib/ or tests/ (any depth).
+# Folders named fixtures and node_modules are skipped.
 #
-# Exits 0 if all suites pass, 1 otherwise.
+#   *.sh        run with bash
+#   test-*.py   run with python3 (the file carries its own runner)
+#   test_*.py   run with pytest, one pytest call per folder
 #
-# Top-level integration/structural tests (tests/test-*.sh) are run by
-# tests/run-all.sh instead; this runner stays focused on module unit tests.
+# Exits 1 when any test fails, or when test_*.py files exist and pytest is not
+# importable (a missing pytest must never read as a pass).
+#
+#   bash tests/run-unit-tests.sh          run everything
+#   bash tests/run-unit-tests.sh --list   print each test path, run nothing
 
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$REPO_ROOT" || exit 1
 
-cd "$REPO_ROOT"
+discover() {
+  local roots="" r
+  for r in modules tools lib tests; do
+    [ -d "$r" ] && roots="$roots $r"
+  done
+  # shellcheck disable=SC2086
+  find $roots \( -name node_modules -o -name fixtures \) -prune -o -type f \
+    \( -name 'test-*.sh' -o -name 'test_*.sh' -o -name 'test-*.py' -o -name 'test_*.py' \) -print |
+    grep -E '(^|/)tests/' | LC_ALL=C sort
+}
 
-PY_STATUS=0
-SH_STATUS=0
-SH_COUNT=0
-SH_FAILED=()
+if [ "${1:-}" = "--list" ]; then
+  discover
+  exit 0
+fi
 
-echo "=== CCGM Unit Tests ==="
+LOG="$(mktemp "${TMPDIR:-/tmp}/ccgm-unit.XXXXXX")"
+trap 'rm -f "$LOG"' EXIT
+PASS=0
+FAIL=0
+FAILED=()
+
+# run_unit <label> <command...>: run, keep output only when it fails.
+run_unit() {
+  local label="$1"
+  shift
+  if "$@" >"$LOG" 2>&1; then
+    PASS=$((PASS + 1))
+    echo "  PASS: $label"
+  else
+    FAIL=$((FAIL + 1))
+    FAILED+=("$label")
+    echo "  FAIL: $label"
+    sed 's/^/    | /' "$LOG"
+  fi
+}
+
+FILES=()
+while IFS= read -r f; do FILES+=("$f"); done < <(discover)
+
+echo "=== CCGM tests (${#FILES[@]} files) ==="
+
+# pytest files, grouped by folder so same-named files in two folders never clash.
+PYDIRS=()
+for f in "${FILES[@]}"; do
+  case "$f" in
+    */test_*.py) d="$(dirname "$f")"
+      case " ${PYDIRS[*]-} " in *" $d "*) ;; *) PYDIRS+=("$d") ;; esac ;;
+  esac
+done
+
+if [ "${#PYDIRS[@]}" -gt 0 ] && ! python3 -c "import pytest" 2>/dev/null; then
+  FAIL=$((FAIL + 1))
+  FAILED+=("pytest missing")
+  echo "  FAIL: ${#PYDIRS[@]} folders hold test_*.py files but pytest is not importable."
+  echo "        Install it with: python3 -m pip install pytest"
+elif [ "${#PYDIRS[@]}" -gt 0 ]; then
+  for d in "${PYDIRS[@]}"; do
+    pyfiles=()
+    for f in "${FILES[@]}"; do
+      [ "$(dirname "$f")" = "$d" ] && case "$f" in */test_*.py) pyfiles+=("$f") ;; esac
+    done
+    run_unit "pytest $d" python3 -m pytest "${pyfiles[@]}" -q --no-header
+  done
+fi
+
+for f in "${FILES[@]}"; do
+  case "$f" in
+    *.sh) run_unit "$f" bash "$f" ;;
+    */test-*.py) run_unit "$f" python3 "$f" ;;
+  esac
+done
+
 echo ""
-
-# --- Python tests via pytest ---
-echo "--- Python (pytest) ---"
-if ! python3 -c "import pytest" 2>/dev/null; then
-    echo "  SKIP: pytest not importable. Install with: python3 -m pip install pytest"
-    PY_STATUS=0
-else
-    # pytest discovers modules/*/tests/test_*.py automatically.
-    if python3 -m pytest modules/ -q --no-header 2>&1; then
-        PY_STATUS=0
-    else
-        PY_STATUS=1
-    fi
-fi
-echo ""
-
-# --- Shell tests ---
-echo "--- Shell (bash) ---"
-while IFS= read -r -d '' test_script; do
-    SH_COUNT=$((SH_COUNT + 1))
-    rel=${test_script#"$REPO_ROOT/"}
-    if bash "$test_script" >/tmp/ccgm-test-$$.log 2>&1; then
-        echo "  PASS: $rel"
-    else
-        echo "  FAIL: $rel"
-        sed 's/^/    | /' /tmp/ccgm-test-$$.log
-        SH_FAILED+=("$rel")
-        SH_STATUS=1
-    fi
-    rm -f /tmp/ccgm-test-$$.log
-done < <(find modules -path '*/tests/test-*.sh' -type f -print0 2>/dev/null)
-
-if [ "$SH_COUNT" -eq 0 ]; then
-    echo "  (no shell unit tests found)"
-fi
-echo ""
-
-# --- Summary ---
-echo "=== Summary ==="
-if [ "$PY_STATUS" -eq 0 ]; then
-    echo "  Python: OK"
-else
-    echo "  Python: FAILED (see output above)"
-fi
-
-if [ "$SH_STATUS" -eq 0 ]; then
-    echo "  Shell:  $SH_COUNT suites, all passed"
-else
-    echo "  Shell:  $SH_COUNT suites, ${#SH_FAILED[@]} failed"
-    for f in "${SH_FAILED[@]}"; do echo "    - $f"; done
-fi
-
-if [ "$PY_STATUS" -ne 0 ] || [ "$SH_STATUS" -ne 0 ]; then
-    exit 1
+echo "=== Unit summary: $PASS passed, $FAIL failed ==="
+if [ "$FAIL" -gt 0 ]; then
+  for t in "${FAILED[@]}"; do echo "  - $t"; done
+  exit 1
 fi
 exit 0

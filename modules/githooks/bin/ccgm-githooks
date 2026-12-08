@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+#
+# ccgm-githooks - install git-hook dispatchers into the repo in the cwd.
+#
+#   ccgm-githooks install [--write]
+#
+# Each dispatcher (pre-commit, commit-msg, pre-push) runs the executables in
+# <hooks dir>/<name>.d/ in name order and stops at the first failure. The
+# installer copies the drop-ins that CCGM modules ship under
+# modules/*/githooks/<name>.d/ (or githooks/<name>.d/ in an installed tree).
+#
+# A repo with core.hooksPath set (husky and similar) owns its hooks. There the
+# command prints the one line to add and changes nothing, until --write adds
+# that line to the repo's hook files. It never sets core.hooksPath, locally or
+# globally.
+
+set -eu
+
+HOOKS="pre-commit commit-msg pre-push"
+MARK="ccgm-githooks"
+
+usage() { echo "usage: ccgm-githooks install [--write]" >&2; exit 2; }
+
+[ "${1:-}" = "install" ] || usage
+WRITE=0
+case "${2:-}" in "") ;; --write) WRITE=1 ;; *) usage ;; esac
+[ "$#" -le 2 ] || usage
+
+# Resolve this script through symlinks to find the tree that holds it.
+self="$0"
+while [ -L "$self" ]; do
+  link="$(readlink "$self")"
+  case "$link" in /*) self="$link" ;; *) self="$(dirname "$self")/$link" ;; esac
+done
+BIN_DIR="$(cd "$(dirname "$self")" && pwd -P)"
+
+top="$(git rev-parse --show-toplevel)" || { echo "ccgm-githooks: not in a git repo" >&2; exit 1; }
+common="$(cd "$top" && cd "$(git rev-parse --git-common-dir)" && pwd -P)"
+hooks_dir="$common/hooks"
+
+# Print the drop-in files for hook $1, one per line.
+dropins() {
+  local f
+  for f in "$BIN_DIR"/../../*/githooks/"$1".d/* "$BIN_DIR"/../githooks/"$1".d/*; do
+    [ -f "$f" ] && echo "$f"
+  done
+}
+
+copy_dropins() { # hook
+  local f d="$hooks_dir/$1.d"
+  dropins "$1" | while IFS= read -r f; do
+    mkdir -p "$d"
+    cp "$f" "$d/$(basename "$f")"
+    chmod +x "$d/$(basename "$f")"
+  done
+}
+
+write_dispatcher() { # hook
+  local h="$1" p="$hooks_dir/$1"
+  if [ -f "$p" ] && ! grep -q "$MARK" "$p"; then
+    echo "ccgm-githooks: $p exists and is not ours; leaving it alone" >&2
+    return 0
+  fi
+  mkdir -p "$hooks_dir"
+  cat >"$p" <<HOOK
+#!/bin/sh
+# $MARK dispatcher for $h: runs $h.d/* in name order, stops at the first failure.
+dir="\$(dirname "\$0")/$h.d"
+[ -d "\$dir" ] || exit 0
+in="\$(mktemp)"
+trap 'rm -f "\$in"' EXIT
+# pre-push reads ref lines on stdin; keep them for every drop-in.
+if [ "$h" = pre-push ]; then cat >"\$in"; fi
+LC_ALL=C
+for f in "\$dir"/*; do
+  [ -f "\$f" ] && [ -x "\$f" ] || continue
+  "\$f" "\$@" <"\$in" || exit \$?
+done
+exit 0
+HOOK
+  chmod +x "$p"
+}
+
+hooks_path="$(cd "$top" && git config --get core.hooksPath || true)"
+
+if [ -z "$hooks_path" ]; then
+  for h in $HOOKS; do
+    write_dispatcher "$h"
+    copy_dropins "$h"
+  done
+  echo "ccgm-githooks: installed $HOOKS into $hooks_dir"
+  exit 0
+fi
+
+# core.hooksPath is set: the repo's own tool runs the hooks.
+case "$hooks_path" in /*) hp="$hooks_path" ;; *) hp="$top/$hooks_path" ;; esac
+case "$(basename "$hp")" in _) hook_files_dir="$(dirname "$hp")" ;; *) hook_files_dir="$hp" ;; esac
+
+echo "ccgm-githooks: core.hooksPath is $hooks_path; its hooks belong to the repo."
+for h in $HOOKS; do
+  [ -n "$(dropins "$h")" ] || continue
+  line="[ ! -x \"\$(git rev-parse --git-common-dir)/hooks/$h\" ] || sh \"\$(git rev-parse --git-common-dir)/hooks/$h\" \"\$@\" # $MARK"
+  target="$hook_files_dir/$h"
+  if [ -f "$target" ] && grep -q "$MARK" "$target"; then
+    echo "ccgm-githooks: $target already runs $h.d"
+    [ "$WRITE" -eq 1 ] || continue
+  elif [ "$WRITE" -eq 0 ]; then
+    echo "Add this line to $target so the $h.d drop-ins run:"
+    echo "  $line"
+    continue
+  else
+    if [ -f "$target" ]; then printf '%s\n' "$line" >>"$target"
+    else printf '#!/usr/bin/env sh\n%s\n' "$line" >"$target"; chmod +x "$target"; fi
+    echo "ccgm-githooks: added the $h.d line to $target"
+  fi
+  write_dispatcher "$h"
+  copy_dropins "$h"
+done
+[ "$WRITE" -eq 1 ] || echo "Run 'ccgm-githooks install --write' to make these edits."
+exit 0

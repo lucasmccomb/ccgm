@@ -8,7 +8,7 @@ Two deliberate carve-outs:
 - The labeled "Update flow" stub section of SKILL.md is skipped ONLY while Epic 5's
   scripts/diff_since.py does not exist yet. The moment Epic 5 ships the script, the
   extractor covers the whole file automatically.
-- Also asserts BOTH .github/workflows/test.yml orrery steps still set ORRERY_STRICT=1
+- Also asserts BOTH .github/workflows/test.yml jobs still set ORRERY_STRICT=1
   (plan section 4): the flag is the only thing making the suite required rather than
   skippable, so it needs a drift gate of its own.
 """
@@ -143,8 +143,8 @@ def test_both_ci_jobs_still_set_orrery_strict():
     for job in ("test", "test-macos"):
         assert job in jobs, "test.yml job missing: %s" % job
         body = "\n".join(jobs[job])
-        assert "ORRERY_STRICT=1 bash modules/orrery/tests/test-orrery.sh" in body, (
-            "the %s job no longer runs the orrery suite with ORRERY_STRICT=1 - "
+        assert 'ORRERY_STRICT: "1"' in body, (
+            "the %s job no longer sets ORRERY_STRICT=1 for the orrery suite - "
             "without the flag every skippable layer silently passes (plan section 4)"
             % job
         )

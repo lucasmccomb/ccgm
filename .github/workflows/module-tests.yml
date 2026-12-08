@@ -1,11 +1,9 @@
 name: Module tests (dreaming + self-improving)
 
-# Composite-eligibility plan.md §8.3 / §8.4: a required, blocking PR check that
-# runs the dreaming + self-improving pytest suites AND the offline chain smokes
-# in BOTH modes -- the certainty oracle for every surface this plan touches.
-# Runs on ubuntu-latest AND macos-latest (repo memory: macOS is ground truth;
-# green-locally != green-on-runner). Kept POSIX-clean (no grep-pipeline logic;
-# the enabled-mode smoke does its parsing in python).
+# Same one-command job as test.yml, on both OSes (macOS is ground truth; green
+# locally is not green on the runner). The dreaming and self-improving suites,
+# the offline chain smokes and the eligibility chain run through tests/run-all.sh
+# by discovery. A required, blocking PR check for the composite-eligibility plan.
 
 on:
   pull_request:
@@ -20,66 +18,44 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    # Measured runtime ~1-3 min per leg (first PR run: 38s ubuntu / 1m1s
-    # macOS); the four commands are bounded at ~5-10 min worst case. 30 gives
-    # 3-4x headroom while stopping a hung chain smoke from burning the
-    # runner's default 6h ceiling.
     timeout-minutes: 30
     env:
-      # The chain smokes drive dream-daily.sh -> optimistic-integrate ->
-      # ccgm-learnings-sync commit, and some pytest tests init real git repos,
-      # without an explicit identity. A fresh hosted runner has none and git's
-      # auto-derived fallback fails with "empty ident name ... not allowed".
-      # Git env vars are the highest-priority identity source, so setting them
-      # here fixes every such call site without editing test files.
+      # The chain smokes and some pytest tests init real git repos; a fresh
+      # hosted runner has no identity.
       GIT_AUTHOR_NAME: CCGM CI
       GIT_AUTHOR_EMAIL: ci@ccgm.invalid
       GIT_COMMITTER_NAME: CCGM CI
       GIT_COMMITTER_EMAIL: ci@ccgm.invalid
+      # Some suites assume a repo starts on main, as on a dev machine.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: init.defaultBranch
+      GIT_CONFIG_VALUE_0: main
     steps:
       - uses: actions/checkout@v4
-
-      - name: Cross-agent review deterministic contracts and CLI fixtures
-        run: python3 -m unittest discover -s modules/cross-agent-review/tests -v
 
       - name: Install jq (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get install -y jq
 
-      - name: Install jq (macOS)
+      - name: Install jq and a current bash (macOS)
         if: runner.os == 'macOS'
-        run: brew install jq
-
-      - name: "(a) pytest: dreaming + self-improving suites"
         run: |
-          set -e
-          # System python3 on hosted runners is PEP 668 "externally managed" --
-          # a venv sidesteps that entirely instead of gambling on
-          # --break-system-packages across runner images.
-          python3 -m venv /tmp/ccgm-module-test-venv
-          . /tmp/ccgm-module-test-venv/bin/activate
-          # pyyaml backs test_module_tests_workflow.py's lint fallback when
-          # actionlint is not pre-installed on the runner.
-          python3 -m pip install --quiet pytest pyyaml
-          python3 -m pytest modules/dreaming/tests/ modules/self-improving/tests/ -q
+          brew install jq bash
+          echo "$(brew --prefix)/bin" >> "$GITHUB_PATH"
 
-      - name: "(b) disabled-mode chain smoke (legacy path)"
+      - name: Install pytest and pyyaml in a venv
+        # System python3 on hosted runners is PEP 668 externally managed.
         run: |
-          set -e
-          CCGM_DREAMING_DIR="$(mktemp -d)" CCGM_LEARNINGS_DIR="$(mktemp -d)" \
-            bash modules/dreaming/bin/dream-daily.sh \
-              --offline modules/dreaming/tests/fixtures/offline-responses \
-              --force-day 2026-01-02
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/python3" -m pip install --quiet pytest pyyaml
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
 
-      - name: "(c) enabled-mode chain smoke (composite proven, §8.3 preconditions)"
-        run: bash modules/dreaming/tests/test-eligibility-enabled-chain.sh
-
-      - name: "(d) offline eval harness"
-        # A temp dreaming dir: an offline run must never write a live
-        # ~/.claude/dreaming/evals (#1098; the harness also refuses by default).
+      - name: Stage the hooks lib
+        # enforce-git-workflow.py imports hook_utils from ~/.claude/lib (an
+        # installed-environment assumption of the hook tests).
         run: |
-          CCGM_DREAMING_DIR="$(mktemp -d)" CCGM_LEARNINGS_DIR="$(mktemp -d)" \
-            bash modules/dreaming/bin/dream-eval.sh --offline modules/dreaming/tests/fixtures/offline-responses
+          mkdir -p "$HOME/.claude/lib"
+          cp modules/hooks/lib/*.py "$HOME/.claude/lib/"
 
-      - name: "(e) reconcile idempotency (sidecar report)"
-        run: bash modules/dreaming/tests/test-dream-reconcile.sh
+      - name: Run every test
+        run: bash tests/run-all.sh
