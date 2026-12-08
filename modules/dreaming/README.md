@@ -117,9 +117,10 @@ An **opt-in composite eligibility gate** in front of the optimistic engine's
   -- the adversarial poisoning analysis of the gate when enabled (threat model,
   per-signal forgeability table, attack walkthroughs, residual-risk register),
   every code-behavior claim cited to a passing test.
-- `.github/workflows/module-tests.yml` -- a required, blocking PR check
-  (ubuntu + macOS) running the `dreaming` + `self-improving` pytest suites, the
-  disabled- and enabled-mode offline chain smokes, and the offline eval harness.
+- `.github/workflows/test.yml` -- the PR check (ubuntu + macOS) that runs
+  `bash tests/run-all.sh`. Discovery picks up the `dreaming` and
+  `self-improving` suites, the enabled-mode chain test, and
+  `modules/dreaming/tests/test-cli-smokes.sh` (self-check, disabled-mode smoke, offline eval).
 
 `optimistic_integration.eligibility.enabled` is `false` by default; the
 operator opts in via `memory-setup.sh` (offered only once optimistic mode

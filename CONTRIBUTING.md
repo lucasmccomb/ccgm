@@ -155,7 +155,7 @@ Rule files (`rules/*.md`) are the most common file type. Follow these convention
 
 ## Module unit-test CI
 
-`.github/workflows/module-tests.yml` runs module suites on both `ubuntu-latest` and `macos-latest`; macOS is ground truth, so green locally is not green on the runner.
+`.github/workflows/test.yml` runs `bash tests/run-all.sh`, every test in the repo, on both `ubuntu-latest` and `macos-latest`; macOS is ground truth, so green locally is not green on the runner.
 
 ## Commit Message Format
 
