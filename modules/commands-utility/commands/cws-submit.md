@@ -1,3 +1,7 @@
+---
+description: Walk through submitting a Chrome extension to the Chrome Web Store
+---
+
 Walk me through submitting a Chrome extension to the Chrome Web Store.
 
 ## Context

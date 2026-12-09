@@ -532,5 +532,18 @@ class TestRunResolverEvals(unittest.TestCase):
         self.assertIsInstance(r["top_candidates"], list)
 
 
+class TestRepoModuleCommands(unittest.TestCase):
+    def test_every_module_command_has_description(self) -> None:
+        # Source of truth for what installs into ~/.claude/commands. A file with
+        # no frontmatter description or heading fails ccgm-doctor check-resolvable.
+        modules = HERE.parents[1]
+        findings = []
+        for commands_dir in sorted(modules.glob("*/commands")):
+            findings += doctor.check_command_descriptions(commands_dir)
+        self.assertEqual(
+            findings, [], "\n".join(f"{f['path']}: {f['detail']}" for f in findings)
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
