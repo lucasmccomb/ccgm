@@ -91,7 +91,8 @@ class Fixture:
         git(self.pusher, "push", "-q", "origin", "main")
 
     def run_hook(self):
-        env = {**os.environ, "HOME": self.home, "CCGM_CANONICAL_DIR": self.canonical}
+        env = {k: v for k, v in os.environ.items() if k != "CCGM_SYNC_CANONICAL"}
+        env.update(HOME=self.home, CCGM_CANONICAL_DIR=self.canonical)
         return subprocess.run(
             [sys.executable, _HOOK_PATH],
             input=json.dumps({"tool_name": "Bash", "cwd": self.cwd,
