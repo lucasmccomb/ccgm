@@ -85,13 +85,19 @@ class TestHookRouting(unittest.TestCase):
     """Smoke test the hook's stdin -> behavior routing via subprocess."""
 
     def _run(self, payload: dict, env: dict | None = None):
-        full_env = os.environ.copy()
-        full_env.update(env or {})
-        return subprocess.run(
-            [sys.executable, _HOOK_PATH],
-            input=json.dumps(payload),
-            capture_output=True, text=True, env=full_env, timeout=10,
-        )
+        # Isolate from the developer's machine: a temp HOME hides the real
+        # ~/.claude/.ccgm.env, and the switch is dropped from the inherited
+        # environment. A test that wants the switch passes it in env=.
+        with tempfile.TemporaryDirectory() as home:
+            full_env = os.environ.copy()
+            full_env.pop("CCGM_SYNC_CANONICAL", None)
+            full_env["HOME"] = home
+            full_env.update(env or {})
+            return subprocess.run(
+                [sys.executable, _HOOK_PATH],
+                input=json.dumps(payload),
+                capture_output=True, text=True, env=full_env, timeout=10,
+            )
 
     def test_no_op_on_non_bash_tool(self):
         result = self._run({"tool_name": "Read", "tool_input": {}})
