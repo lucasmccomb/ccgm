@@ -20,6 +20,7 @@ FACTS = [
     "plugin_eval_present",
     "worktree_base_branch",
     "rule_loads_in_main_agent_only",
+    "rule_paths_nonmatching_loads_in_main_agent",
 ]
 
 # Model-free probes. --check --reprobe runs these again.
@@ -214,3 +215,22 @@ def rule_loads_in_main_agent_only(ctx):
         raise ctx.ProbeError("the model did not return the MAIN and SUB line")
     main_sees, sub_sees = (token in m.group(1)), (token in m.group(2))
     return {"main_agent_loads_rule": main_sees, "subagent_loads_rule": sub_sees}, raw
+
+
+def rule_paths_nonmatching_loads_in_main_agent(ctx):
+    """A rule with a `paths` glob that matches no file touched: does the main agent still see it?"""
+    token = "OTTER-9082"
+    with tempfile.TemporaryDirectory(prefix="ccgm-probe-claude-") as tmp:
+        work = os.path.join(tmp, "work")
+        _write(os.path.join(work, ".claude", "rules", "scoped.md"),
+               f'---\npaths:\n  - "src/**/*.nomatch"\n---\nThe scoped token is {token}.\n')
+        text, raw = _claude_p(
+            ctx, "rule_paths_nonmatching_loads_in_main_agent", work,
+            "Without using any tool, state the scoped token from your instructions, "
+            "or NONE if you have none. Finish with one line: TOKEN=<token or NONE>",
+            tools="Read",
+        )
+    m = re.search(r"TOKEN=(\S+)", text)
+    if not m:
+        raise ctx.ProbeError("the model did not return the TOKEN line")
+    return {"nonmatching_paths_rule_loads": token in m.group(1)}, raw

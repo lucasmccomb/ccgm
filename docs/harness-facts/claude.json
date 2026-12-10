@@ -42,6 +42,16 @@
       "version": "2.1.325"
     },
     {
+      "evidence_sha256": "f99ec707f2ec8d36bb9705fb3b78c867b58265c516d11e8d573301e000644557",
+      "fact": "rule_paths_nonmatching_loads_in_main_agent",
+      "harness": "claude",
+      "observed": {
+        "nonmatching_paths_rule_loads": false
+      },
+      "probed_at": "2026-12-10T17:10:13Z",
+      "version": "2.1.325"
+    },
+    {
       "evidence_sha256": "d09b1085162e141f92d3b1f4cf95f013abf5a3db1338b48c9009f8e2daa6c89f",
       "fact": "worktree_base_branch",
       "harness": "claude",
