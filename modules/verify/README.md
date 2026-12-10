@@ -39,9 +39,18 @@ A criterion passes when its command exits with `expect_exit`. A `kind: negative`
 Two optional fields serve projects with installed dependencies:
 
 - `setup`: a command that `run` and `red-proof` run in the fresh worktree before the criteria, such as `npm ci` or `uv sync --frozen`. A committed lockfile keeps it reproducible. Its output goes in `logs/setup.log`, hashed in the receipt, and the checker requires its exit to be 0.
-- `allowed_config_changes`: repo-relative runner-config files whose dependency tables the branch may change. Two formats are parsed and compared with those tables removed. In `package.json` these are `dependencies`, `devDependencies`, `peerDependencies` and `optionalDependencies`. In `pyproject.toml` they are `[project].dependencies`, `[project.optional-dependencies]` and `[tool.poetry.dependencies]`. Any other difference, such as a changed `scripts.test`, is still weakening. Any other listed file must stay byte-identical, and lint warns about it.
+- `allowed_config_changes`: repo-relative runner-config files whose dependency tables the branch may change. See "Allowed config changes" below.
 
 Both come from the spec at the launch base only. A branch that adds them to its own spec only changes the protected spec file.
+
+### Allowed config changes
+
+A listed `package.json` or `pyproject.toml` is parsed at base and HEAD and compared with its dependency tables removed. Any other listed file must stay byte-identical, and lint warns about it.
+
+- **Dependency tables.** In `package.json` these are `dependencies`, `devDependencies`, `peerDependencies` and `optionalDependencies`. In `pyproject.toml` they are `[project].dependencies`, `[project.optional-dependencies]` and `[tool.poetry.dependencies]`.
+- **Everything else is weakening.** A change outside those tables, such as `scripts.test` or `[tool.pytest.ini_options]`, counts.
+- **Entries must come from a registry.** An added or changed npm entry must be a version, range or tag. `file:`, `link:`, `workspace:`, git, a URL, an `npm:` alias and `user/repo` all count as weakening. A Python entry must be a PEP 508 name and version, never a direct reference (`name @ url`). Poetry `path`, `git` and `url` tables are out too.
+- **Test runners are off limits.** Any added, removed or changed entry for jest, vitest, mocha, ava, karma, pytest, nose or tox counts as weakening. So does one for their plugins, such as `pytest-*`, `jest-*`, `@jest/*`, `@vitest/*` and `ts-jest`.
 
 ### Flags that name files
 
@@ -50,7 +59,7 @@ How lint reads a flag value depends on the program it belongs to:
 - **A test runner** (`pytest`, `python -m pytest`, `jest`, `vitest`, `mocha`, `ava`, `karma`, also behind `npx`, `pnpm`, `yarn`, `uv run` and the like): a `-c`, `--config-file`, `--rootdir` or `--confcutdir` path must exist at HEAD, or lint and launch fail. A `-p` module protects its `.py` file and package directory and may be an installed plugin.
 - **A shell** (`sh`, `bash`, `zsh`, `dash`, `ksh`): a `-c` value is protected as a path and parsed as a nested script; one with spaces or shell characters need not exist. Its other flags go to the script it runs and read as a runner's do.
 - **Any other program** (`grep -c`, `cut -c`, `head -c`, `python -c`, `./wrap -c`): the value is protected as a path but need not exist. A `-c` value is also parsed as a nested script, since the program may hand it to a shell.
-- **A shell anywhere in the command**, as in `find . -exec bash -ec '...'` or `bash -lc '...'`: the script after its `-c` is parsed as a nested script. The `-c` may be combined with other one-letter options.
+- **A shell anywhere in the command**, as in `find . -exec bash -ec '...'` or `bash -o posix +x -c '...'`: lint reads the shell's options, skipping `-o`, `-O`, `+o` and `+O` with their arguments and every other `+` option. Any option cluster holding `c` marks the next word that is not an option as the script. When the options cannot be read, such as a `--long` option, every later word counts as both a possible script and a path.
 
 ## What `run` refuses
 
@@ -58,7 +67,7 @@ How lint reads a flag value depends on the program it belongs to:
 
 - **Uncommitted changes to tracked files.** Anything `git status --porcelain --untracked-files=no` lists. Untracked and ignored files, such as `node_modules/` or `.venv/`, are fine: the fresh worktree never sees them.
 - **Hidden index entries.** A tracked file flagged skip-worktree or assume-unchanged, as `git ls-files -v` shows. Either flag hides a local edit from `git status`.
-- **A filter attribute.** `git check-attr filter` reports a filter for any file at HEAD, from a `.gitattributes` at any depth, `.git/info/attributes` or a macro. A smudge filter would rewrite the fresh worktree on checkout. `red-proof` refuses the same way at the base.
+- **A filter.** Either of two checks refuses. `git config --includes` shows a `filter.<name>.smudge`, `.clean` or `.process` key in any config the kit's git calls can see. Or `git check-attr filter` reports a filter for any file at HEAD, from a `.gitattributes` at any depth, `.git/info/attributes` or a macro. A smudge filter would rewrite the fresh worktree on checkout. `red-proof` refuses the same way at the base.
 
 Every git call the kit makes, the worktree checkout included, runs under a clean config environment. That means `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, no `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`, and `core.attributesFile=/dev/null`. It also uses `--no-replace-objects`, `GIT_NO_REPLACE_OBJECTS=1` and `core.hooksPath=/dev/null`. Every diff runs with `--no-ext-diff` and `--no-textconv`. So replace refs, hooks, external diff programs, textconv drivers and attribute files outside the repo cannot change what runs or what the weakening scan sees.
 

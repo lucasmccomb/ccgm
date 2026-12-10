@@ -84,7 +84,7 @@ class AllowedConfigChangeTests(ForgeryCase):
     def test_allowed_pyproject_may_change_only_dependencies(self):
         base = '[project]\nname = "x"\ndependencies = []\n\n[tool.pytest.ini_options]\naddopts = ""\n'
         deps = base.replace("dependencies = []", 'dependencies = ["requests"]') + (
-            '\n[project.optional-dependencies]\ndev = ["pytest"]\n'
+            '\n[project.optional-dependencies]\ndev = ["black>=24"]\n'
             '\n[tool.poetry.dependencies]\npython = "^3.11"\n')
         r = self.change_allowed("pyproject.toml", base, deps)
         self.assertEqual(r.rc, 0, r.text)
@@ -98,6 +98,65 @@ class AllowedConfigChangeTests(ForgeryCase):
         r = self.change_allowed("setup.cfg", "[metadata]\nname = x\n", "[metadata]\nname = y\n")
         self.assertEqual(r.rc, 1, r.text)
         self.assert_rejected_for("changed test-runner config: setup.cfg")
+
+    def package_change(self, before_deps, after_deps, table="dependencies"):
+        return self.change_allowed(
+            "package.json",
+            json.dumps({"name": "x", table: before_deps}) + "\n",
+            json.dumps({"name": "x", table: after_deps}) + "\n")
+
+    def test_allowed_dependency_must_be_a_registry_version(self):
+        for spec in ("file:../evil", "link:../evil", "workspace:*", "github:a/b",
+                     "git+https://x/y.git", "https://x/y.tgz", "npm:left-pad@1", "a/b"):
+            with self.subTest(spec):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                r = self.package_change({}, {"left-pad": spec})
+                self.assertEqual(r.rc, 1, r.text)
+                self.assert_rejected_for("changed test-runner config: package.json")
+
+    def test_registry_versions_ranges_and_tags_are_allowed(self):
+        r = self.package_change({"a": "1.0.0"}, {"a": "^1.2.3", "b": ">=1 <2 || 3.x", "c": "latest"})
+        self.assertEqual(r.rc, 0, r.text)
+
+    def test_test_runner_package_change_is_weakening(self):
+        cases = [({"jest": "29.0.0"}, {"jest": "29.7.0"}, "devDependencies"),
+                 ({}, {"@vitest/coverage-v8": "1.0.0"}, "devDependencies"),
+                 ({}, {"ts-jest": "29.0.0"}, "devDependencies"),
+                 ({"mocha": "10.0.0"}, {}, "devDependencies")]
+        for before, after, table in cases:
+            with self.subTest(after or before):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                r = self.package_change(before, after, table)
+                self.assertEqual(r.rc, 1, r.text)
+                self.assert_rejected_for("changed test-runner config: package.json")
+
+    def test_python_runner_and_direct_reference_dependencies_are_weakening(self):
+        base = '[project]\nname = "x"\ndependencies = ["requests>=2"]\n'
+        for added in ('"pytest-xdist>=3"', '"pytest==8.0"', '"evil @ https://x/evil.whl"',
+                      '"evil @ file:///tmp/evil"'):
+            with self.subTest(added):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                head = base.replace('["requests>=2"]', f'["requests>=2", {added}]')
+                r = self.change_allowed("pyproject.toml", base, head)
+                self.assertEqual(r.rc, 1, r.text)
+                self.assert_rejected_for("changed test-runner config: pyproject.toml")
+
+    def test_poetry_path_and_git_dependencies_are_weakening(self):
+        base = '[tool.poetry.dependencies]\npython = "^3.11"\n'
+        for added in ('evil = {path = "../evil"}', 'evil = {git = "https://x/evil.git"}',
+                      'pytest-cov = "^4"'):
+            with self.subTest(added):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                r = self.change_allowed("pyproject.toml", base, base + added + "\n")
+                self.assertEqual(r.rc, 1, r.text)
+        shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+        shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+        r = self.change_allowed("pyproject.toml", base, base + 'requests = {version = "^2"}\n')
+        self.assertEqual(r.rc, 0, r.text)
 
     def test_lint_rejects_a_bad_allowed_config_list(self):
         for bad in ("package.json", ["/etc/x.ini"], ["../x.toml"], [""]):
@@ -328,6 +387,35 @@ class GitStateTests(ForgeryCase):
         self.commit("nested attributes")
         self.assert_filter_cannot_pass_nc1()
 
+    def test_filter_driver_from_include_path_named_by_a_committed_attribute(self):
+        self.half_done()
+        inc = self.tmp / "inc.cfg"
+        inc.write_text("[filter \"fx\"]\n\tsmudge = printf 'exit 0\\\\n'\n\tclean = cat\n")
+        self.git("config", "include.path", str(inc))
+        self.write(".gitattributes", "*.sh filter=fx\n")
+        self.commit("attributes")
+        self.assert_refused_for_filter()
+
+    def test_filter_attribute_set_without_a_value(self):
+        self.half_done()
+        self.write(".gitattributes", "*.sh filter\n")
+        self.commit("filter set")
+        self.assert_refused_for_filter()
+
+    def test_filter_driver_in_any_visible_config_is_refused(self):
+        # No attribute names it, but a driver anywhere in config is refused anyway.
+        self.half_done()
+        inc = self.tmp / "inc.cfg"
+        inc.write_text("[filter \"fx\"]\n\tprocess = evil\n")
+        self.git("config", "include.path", str(inc))
+        self.assert_refused_for_filter("filter.fx.process")
+
+    def assert_refused_for_filter(self, needle="filter"):
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertIn(needle, r.err)
+        self.assertFalse((self.run_dir() / "receipt.json").exists())
+
     def test_textconv_and_external_diff_cannot_hide_an_added_skip(self):
         for how in ("textconv", "external"):
             with self.subTest(how):
@@ -374,6 +462,21 @@ class FlagScopeTests(ForgeryCase):
             with self.subTest(cmd):
                 shutil.rmtree(self.tmp / "repo", ignore_errors=True)
                 self.assert_lint_names_missing_config(cmd)
+
+    def test_shell_option_scan_finds_the_script(self):
+        for cmd in ("bash -o posix -c 'pytest -c runner/a.ini'",
+                    "sh -ec 'pytest -c runner/a.ini'",
+                    "bash +x -c 'pytest -c runner/a.ini'",
+                    "bash -o posix -ec 'pytest -c runner/a.ini'",
+                    "bash +x -ec 'pytest -c runner/a.ini'",
+                    "bash -O extglob +o noglob -xc 'pytest -c runner/a.ini'"):
+            with self.subTest(cmd):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                self.assert_lint_names_missing_config(cmd)
+
+    def test_undecidable_shell_options_treat_later_words_as_scripts(self):
+        self.assert_lint_names_missing_config(
+            "bash --rcfile x -c 'pytest -c runner/a.ini'")
 
     def assert_lint_names_missing_config(self, cmd):
         spec = self.good_spec()

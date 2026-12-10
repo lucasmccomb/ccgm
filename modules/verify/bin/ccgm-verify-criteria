@@ -308,7 +308,6 @@ LAUNCHERS = {"env", "exec", "command", "nice", "time", "timeout", "npx", "pnpx",
              "pnpm", "yarn", "npm", "bun", "uv", "poetry", "pipenv", "hatch"}
 LAUNCHER_VERBS = {"exec", "run", "x", "dlx"}
 SEPARATORS = set("();<>|&")
-SHELL_C = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
 
 
 def split_cmd(cmd):
@@ -395,6 +394,37 @@ def command_paths(spec):
     return found
 
 
+def scan_shell_options(rest, add, nested):
+    """Find the -c script in the words after a shell name.
+
+    -o, -O, +o and +O take an argument; other +options take none. When the
+    options cannot be read (a --long option, or a cluster joining c with o or
+    O), every later word is treated as both a possible script and a path."""
+    j, has_c = 0, False
+    while j < len(rest):
+        t = rest[j]
+        if t in ("-o", "-O", "+o", "+O"):
+            j += 2
+        elif t.startswith("+"):
+            j += 1
+        elif t == "--":
+            j += 1
+            break
+        elif t.startswith("--") or (t.startswith("-") and "c" in t and set("oO") & set(t)):
+            for word in rest[j + 1:]:
+                add(word, "-c", "other")
+                nested.append(word)
+            return
+        elif t.startswith("-") and len(t) > 1:
+            has_c = has_c or "c" in t[1:]
+            j += 1
+        else:
+            break
+    if has_c and j < len(rest):
+        add(rest[j], "-c", "shell")
+        nested.append(rest[j])
+
+
 def scan_segment(words, add, nested):
     """Feed the flag values of one simple command to add(); queue shell -c scripts."""
     kind = program_of(words)
@@ -412,17 +442,11 @@ def scan_segment(words, add, nested):
         if flag == "-c" and kind != "runner":
             nested.append(value)  # a shell script, or maybe one behind an unknown wrapper
     # A shell anywhere in the words (find -exec bash -ec '...', xargs sh -c
-    # '...'), with -c alone or combined with other one-letter options.
+    # '...'): scan its options for a cluster holding c, then take the next
+    # word that is not an option as the script.
     for i, w in enumerate(words):
-        if w.rsplit("/", 1)[-1] not in SHELLS:
-            continue
-        j = i + 1
-        while j + 1 < len(words) and words[j].startswith("-") and words[j] != "--":
-            if SHELL_C.match(words[j]) and words[j] != "-c":
-                add(words[j + 1], "-c", "shell")
-                nested.append(words[j + 1])
-                break
-            j += 1
+        if w.rsplit("/", 1)[-1] in SHELLS:
+            scan_shell_options(words[i + 1:], add, nested)
 
 
 def missing_named_paths(root, rev, spec):
@@ -584,6 +608,86 @@ def without_keys(doc, key_paths):
     return doc
 
 
+# Test-runner packages and their plugins: any added, removed or changed entry
+# for one of these is weakening, whatever its version spec.
+RUNNER_PACKAGE = re.compile(
+    r"^(@(jest|vitest|ava|mocha|karma)/.*|@types/(jest|mocha)"
+    r"|(jest|vitest|mocha|ava|karma|pytest|nose2?|tox)([-_.].*)?"
+    r"|.*[-_](jest|vitest|mocha|ava|karma|pytest))$", re.IGNORECASE)
+# npm: a semver version, range or dist-tag. No ':' or '/', so file:, link:,
+# workspace:, git, github:, URLs, npm: aliases and user/repo are all out.
+NPM_SPEC = re.compile(r"^[0-9A-Za-z.\-+<>=~^*| ]+$")
+# PEP 508: a name, optional extras, optional version specifiers, optional
+# markers. A direct reference ("name @ url") has '@' and never matches.
+PEP508 = re.compile(
+    r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(\[[A-Za-z0-9._,\s-]*\])?\s*"
+    r"(\(?\s*(===|[<>=!~]=?)\s*[A-Za-z0-9.*+!_-]+\s*"
+    r"(,\s*(===|[<>=!~]=?)\s*[A-Za-z0-9.*+!_-]+\s*)*\)?)?\s*(;[^@]*)?$")
+POETRY_KEYS = {"version", "optional", "extras", "python", "markers", "allow-prereleases",
+               "source", "platform"}
+
+
+def py_name(entry):
+    m = PEP508.match(entry) if isinstance(entry, str) and "@" not in entry else None
+    return re.sub(r"[-_.]+", "-", m.group(1)).lower() if m else None
+
+
+def npm_deps_ok(old, new):
+    for table in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+        o, n = old.get(table) or {}, new.get(table) or {}
+        if not isinstance(o, dict) or not isinstance(n, dict):
+            return False
+        for pkg in set(o) | set(n):
+            if o.get(pkg) == n.get(pkg):
+                continue
+            if RUNNER_PACKAGE.match(pkg):
+                return False
+            if pkg in n and not (isinstance(n[pkg], str) and NPM_SPEC.match(n[pkg])):
+                return False
+    return True
+
+
+def poetry_spec_ok(value):
+    if isinstance(value, str):
+        return bool(NPM_SPEC.match(value))
+    if isinstance(value, dict):
+        return set(value) <= POETRY_KEYS and poetry_spec_ok(value.get("version", "*"))
+    if isinstance(value, list):
+        return all(poetry_spec_ok(v) for v in value)
+    return False
+
+
+def python_deps_ok(old, new):
+    def entries(doc):
+        project = doc.get("project") if isinstance(doc.get("project"), dict) else {}
+        lists = [project.get("dependencies") or []]
+        optional = project.get("optional-dependencies") or {}
+        if not isinstance(optional, dict):
+            return None
+        lists += list(optional.values())
+        if not all(isinstance(l, list) for l in lists):
+            return None
+        return {e for l in lists for e in l}
+
+    o, n = entries(old), entries(new)
+    if o is None or n is None:
+        return False
+    for entry in o ^ n:
+        name = py_name(entry)
+        if name is None or RUNNER_PACKAGE.match(name):
+            return False
+    po = ((old.get("tool") or {}).get("poetry") or {}).get("dependencies") or {}
+    pn = ((new.get("tool") or {}).get("poetry") or {}).get("dependencies") or {}
+    if not isinstance(po, dict) or not isinstance(pn, dict):
+        return False
+    for pkg in set(po) | set(pn):
+        if po.get(pkg) == pn.get(pkg):
+            continue
+        if RUNNER_PACKAGE.match(pkg) or (pkg in pn and not poetry_spec_ok(pn[pkg])):
+            return False
+    return True
+
+
 def allowed_change_only(root, base, head, path):
     """True when path changed only where ALLOWED_KEYS lets a dependency change."""
     name = path.rsplit("/", 1)[-1].lower()
@@ -593,7 +697,12 @@ def allowed_change_only(root, base, head, path):
     old, new = parse_config(name, before), parse_config(name, after)
     if old is None or new is None:
         return False
-    return without_keys(old, ALLOWED_KEYS[name]) == without_keys(new, ALLOWED_KEYS[name])
+    if without_keys(old, ALLOWED_KEYS[name]) != without_keys(new, ALLOWED_KEYS[name]):
+        return False
+    try:
+        return npm_deps_ok(old, new) if name == "package.json" else python_deps_ok(old, new)
+    except (AttributeError, TypeError):
+        return False  # a dependency table of an unexpected shape
 
 
 def weakening(root, base, head, protected=(), allowed=()):
@@ -649,8 +758,16 @@ def filtered_paths(root, rev):
                   stdin=names.encode("utf-8", errors="surrogateescape"))
     fields = out.split("\0")
     # -z output is PATH\0ATTRIBUTE\0VALUE\0 triples.
-    return [path for path, _, value in zip(fields[0::3], fields[1::3], fields[2::3])
+    return [(path, value) for path, _, value in zip(fields[0::3], fields[1::3], fields[2::3])
             if path and value not in ("unspecified", "unset")]
+
+
+def filter_drivers(root):
+    """filter.<name>.smudge, .clean and .process keys in any config git_env leaves visible,
+    include.path files included."""
+    out = git("config", "--includes", "--get-regexp", r"^filter\..*\.(smudge|clean|process)$",
+              cwd=root, check=False)
+    return [line.split()[0] for line in (out or "").splitlines() if line.strip()]
 
 
 @contextlib.contextmanager
@@ -659,15 +776,24 @@ def fresh_worktree(root, rev, label):
 
     Refuses (Usage) when a filter driver could rewrite the checkout. Hooks
     and replace refs are off through GIT."""
+    drivers = filter_drivers(root)
+    if drivers:
+        raise Usage("git config defines a filter driver, which could rewrite files on checkout; "
+                    "remove it: " + ", ".join(drivers[:10]))
     filtered = filtered_paths(root, rev)
     if filtered:
         raise Usage("a git filter attribute applies to files at "
                     f"{rev[:12]}, so checking them out could rewrite their content; remove the "
-                    "filter= assignment: " + ", ".join(filtered[:10]))
+                    "filter assignment: " + ", ".join(p for p, _ in filtered[:10]))
+    # A second layer under the two refusals: every driver name an attribute
+    # reports is emptied for the checkout itself.
+    off = [f"-c filter.{name}.{k}=" for _, name in filtered if name != "set"
+           for k in ("smudge", "clean", "process")]
     tmp = Path(tempfile.mkdtemp(prefix=f"ccgm-verify-{label}-"))
     tree = tmp / "tree"
     try:
-        git("worktree", "add", "--detach", "--quiet", str(tree), rev, cwd=root)
+        git(*[w for o in off for w in o.split(" ", 1)],
+            "worktree", "add", "--detach", "--quiet", str(tree), rev, cwd=root)
         yield tree
     finally:
         git("worktree", "remove", "--force", str(tree), cwd=root, check=False)
