@@ -87,23 +87,23 @@ def parse_checklist(text):
                     cur[kind].extend(SPAN_RE.findall(value))
         elif field in ("check", "incidents") and line.strip():
             cur[field] = (cur[field] + " " + line.strip()).strip()
-    for it in items:
-        compile_item(it)
+    for item in items:
+        compile_item(item)
     return items
 
 
-def compile_item(it):
+def compile_item(item):
     try:
-        it["_paths"] = [glob_to_regex(g) for g in it["paths"]]
-        it["_added"] = [re.compile(r) for r in it["added"]]
-        it["_removed"] = [re.compile(r) for r in it["removed"]]
+        item["_paths"] = [glob_to_regex(g) for g in item["paths"]]
+        item["_added"] = [re.compile(r) for r in item["added"]]
+        item["_removed"] = [re.compile(r) for r in item["removed"]]
     except re.error as e:
-        it["error"] = f"invalid regex in trigger: {e}"
+        item["error"] = f"invalid regex in trigger: {e}"
         return
-    if not (it["paths"] or it["added"] or it["removed"]):
-        it["error"] = "trigger has no paths, added, or removed pattern in backticks"
-    if not it["check"]:
-        it["error"] = it.get("error") or "missing Check"
+    if not (item["paths"] or item["added"] or item["removed"]):
+        item["error"] = "trigger has no paths, added, or removed pattern in backticks"
+    if not item["check"]:
+        item["error"] = item.get("error") or "missing Check"
 
 
 def parse_diff(text):
@@ -122,22 +122,22 @@ def parse_diff(text):
     return files
 
 
-def match_item(it, files):
+def match_item(item, files):
     """Return a list of reasons the item fires (empty when it does not)."""
     scoped = {p: d for p, d in files.items()
-              if not it["_paths"] or any(r.match(p) for r in it["_paths"])}
+              if not item["_paths"] or any(r.match(p) for r in item["_paths"])}
     if not scoped:
         return []
-    if not (it["_added"] or it["_removed"]):
+    if not (item["_added"] or item["_removed"]):
         return [{"kind": "path", "file": p} for p in sorted(scoped)]
     reasons = []
     for p in sorted(scoped):
-        for kind, pats in (("added", it["_added"]), ("removed", it["_removed"])):
+        for kind, pats in (("added", item["_added"]), ("removed", item["_removed"])):
             for pat in pats:
-                for ln in scoped[p][kind]:
-                    if pat.search(ln):
+                for line in scoped[p][kind]:
+                    if pat.search(line):
                         reasons.append({"kind": kind, "file": p, "pattern": pat.pattern,
-                                        "line": ln.strip()[:200]})
+                                        "line": line.strip()[:200]})
                         break
     return reasons
 
@@ -157,15 +157,15 @@ def run(base, head):
     files.pop(CHECKLIST_PATH, None)  # its own trigger text would match itself
     items = parse_checklist(shown.stdout)
     out["items_total"] = len(items)
-    for it in items:
-        if it.get("error"):
-            out["errors"].append({"id": it["id"], "error": it["error"]})
+    for item in items:
+        if item.get("error"):
+            out["errors"].append({"id": item["id"], "error": item["error"]})
             continue
-        reasons = match_item(it, files)
+        reasons = match_item(item, files)
         if reasons:
             out["matched"].append({
-                "id": it["id"], "title": it["title"], "note": it["note"],
-                "check": it["check"], "incidents": it["incidents"],
+                "id": item["id"], "title": item["title"], "note": item["note"],
+                "check": item["check"], "incidents": item["incidents"],
                 "reasons": reasons[:MAX_SAMPLES],
             })
     return out, None
