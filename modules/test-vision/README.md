@@ -14,9 +14,9 @@ Vision-driven e2e test suite generation for any codebase. Provides two composabl
   |-- Phase 0: Codebase Discovery (7-source checklist)
   |-- Phase 1: Chrome MCP Visual Discovery
   |-- Phase 2: User Interview (validate, prioritize, sign off)
-  |-- Phase 3: Infrastructure Generation (config, fixtures, auth)
+  |-- Phase 3: Infrastructure Generation (config, feature map, fixtures, auth)
   |-- Phase 4: Parallel /e2e Dispatch (one agent per feature domain)
-  |-- Phase 5: Integration & Validation
+  |-- Phase 5: Integration & Validation (includes feature-map coverage)
   |-- Phase 6: CI/CD Workflow Generation
   |-- Phase 7: Report
 ```
@@ -63,11 +63,18 @@ Vision-driven e2e test suite generation for any codebase. Provides two composabl
 - `e2e/auth.setup.ts` - auth provider-specific setup (Better Auth, Supabase, Clerk)
 - `e2e/.auth/.gitignore` - ignore auth state files
 
+### Feature Map
+- `e2e/feature-map.md` - one entry per user-facing feature: path, keyboard shortcut, key selectors, expected result, and the source of that result
+- It is the grading rubric. Every generated spec names the entries it covers in its header (`Feature map: F-01, F-02`), and `/test-vision` lists entries no spec covers
+- Markdown at a fixed path: readable in a PR diff, found by every `/e2e` agent without a flag, no parser needed
+- `/e2e` reads the map when present and covers each matched entry
+
 ### Spec Files
 - `e2e/features/{domain}.spec.ts` - one per feature domain
 - Three-tier assertions: route loads, structural landmarks, behavioral interactions
 - Direct locators (getByRole, getByText, getByTestId)
 - Graceful credential skipping
+- Readable failures: each user action and check is a named `test.step`, every `expect` carries a message naming the failed step and what the user would see ("Place order stayed disabled with an item in the cart"), and the config keeps a screenshot and trace for each failure (`screenshot: 'only-on-failure'`, `trace: 'retain-on-failure'`)
 
 ### CI/CD
 - `.github/workflows/e2e.yml` - GitHub Actions workflow with artifact upload
