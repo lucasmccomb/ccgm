@@ -103,7 +103,7 @@ function allowedHosts(port) {
 
 // The peer, Host and (for non-GET) Origin and Content-Type checks. Returns
 // [status, message] for a rejection, or null when the request may proceed.
-export function checkRequest(req, { port, scheme }) {
+function checkRequest(req, { port, scheme }) {
   const peer = req.socket && req.socket.remoteAddress;
   if (!LOOPBACK.has(peer)) return [403, 'app-improve accepts loopback connections only'];
   if (!port) return [403, 'app-improve cannot determine the dev server port'];

@@ -539,7 +539,6 @@ function defineElement() {
           this.ui.status.textContent = `Undo refused: ${body.error || `HTTP ${res.status}`}`;
           return;
         }
-        this.ui.undo.hidden = true;
         this.follow(id);
       } catch (err) {
         this.ui.status.textContent = `Undo failed: ${err.message}`;
