@@ -1124,6 +1124,12 @@ main() {
   # Remove stale symlinks from prior installs (e.g. modules renamed upstream).
   # Must run before `ln -s` below, because `ln -s` fails if a dangling symlink
   # already occupies the target path (`[ -e ... ]` doesn't detect it).
+  # Record which hook files were symlinks into this checkout first: the repair
+  # below deletes the dangling ones, and prune_settings_hooks needs to know they
+  # were CCGM's.
+  CCGM_PRIOR_HOOK_LINKS=""
+  [ "$install_global" = true ] && CCGM_PRIOR_HOOK_LINKS=$(list_ccgm_hook_links "$global_dir" "$CCGM_ROOT")
+  export CCGM_PRIOR_HOOK_LINKS
   [ "$install_global" = true ] && repair_dangling_symlinks "$global_dir"
   [ "$install_project" = true ] && repair_dangling_symlinks "$project_dir"
 
@@ -1231,6 +1237,15 @@ main() {
 
     INSTALLED_FILES+=("$target")
   done
+
+  # Re-running the installer is the update step: drop hook registrations CCGM
+  # wrote that no installed module declares, and collapse duplicates. The
+  # manifest on disk still lists the previous install's files; Step 12 rewrites it.
+  if [ "$install_global" = true ] && [ "$has_jq" = true ] && [ -f "${global_dir}/settings.json" ]; then
+    prune_settings_hooks "${global_dir}/settings.json" "$global_dir" "$CCGM_ROOT" \
+      "${global_dir}/.ccgm-manifest.json" "${RESOLVED_MODULES[@]}" \
+      && ui_success "Pruned stale hook registrations: ${global_dir}/settings.json"
+  fi
 
   # --- Identity module: generate personalized files or print reminder ---
   local _identity_installed=false

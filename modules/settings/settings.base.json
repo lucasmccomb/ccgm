@@ -896,10 +896,7 @@
       "Bash(docker rm:*)",
       "Bash(docker rmi:*)",
       "Bash(docker system prune:*)",
-      "Bash(kubectl delete:*)",
-      "Bash(DROP:*)",
-      "Bash(TRUNCATE:*)",
-      "Bash(DELETE FROM:*)"
+      "Bash(kubectl delete:*)"
     ],
     "defaultMode": "__DEFAULT_MODE__"
   },

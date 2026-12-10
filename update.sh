@@ -11,6 +11,7 @@ CCGM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${CCGM_ROOT}/lib/ui.sh"
 source "${CCGM_ROOT}/lib/modules.sh"
 source "${CCGM_ROOT}/lib/repair.sh"
+source "${CCGM_ROOT}/lib/merge.sh"
 
 # ============================================================
 # Helper: Check installed file drift
@@ -297,24 +298,47 @@ _migrate_legacy_mcp_json() {
 }
 
 # ============================================================
-# --prune is accepted and does nothing until Epic 2 (module pruning) lands.
-# tools/run/wave-gate.sh already passes it; say so instead of ignoring it.
+# --prune: remove stale CCGM state from the live install, nothing else.
+# Deletes dangling symlinks and the hook registrations CCGM owns that no
+# installed module declares, and collapses duplicates (prune_settings_hooks in
+# lib/merge.sh). Modules come from the install manifest, so modules added with
+# --add stay. It never re-runs the installer: .ccgm.env, identity files,
+# defaultMode, brew and the shell rc file are untouched. tools/run/wave-gate.sh
+# passes it.
 # ============================================================
-_note_prune_flag() {
-  local arg
-  for arg in "$@"; do
-    if [ "$arg" = "--prune" ]; then
-      ui_info "Note: --prune does nothing yet; module pruning is not built."
-      return 0
-    fi
-  done
+PRUNE=false
+
+_prune_only() {
+  local claude_dir="${HOME}/.claude" manifest="${HOME}/.claude/.ccgm-manifest.json"
+  if [ ! -f "$manifest" ] || ! command -v jq &>/dev/null; then
+    ui_warn "--prune needs jq and an install manifest ($manifest); nothing pruned."
+    return 0
+  fi
+
+  ui_header "Prune"
+  local modules=() mod
+  while IFS= read -r mod; do
+    [ -n "$mod" ] && modules+=("$mod")
+  done < <(jq -r '.modules[]?' "$manifest")
+
+  repair_dangling_symlinks "$claude_dir"
+  prune_settings_hooks "${claude_dir}/settings.json" "$claude_dir" "$CCGM_ROOT" "$manifest" ${modules[@]+"${modules[@]}"} \
+    && ui_success "Pruned stale hook registrations"
 }
 
 # ============================================================
 # Main
 # ============================================================
 main() {
-  _note_prune_flag "$@"
+  local arg
+  for arg in "$@"; do
+    [ "$arg" = "--prune" ] && PRUNE=true
+  done
+  # Before anything repairs symlinks: hooks that were links into this checkout.
+  if [ "$PRUNE" = true ]; then
+    CCGM_PRIOR_HOOK_LINKS=$(list_ccgm_hook_links "${HOME}/.claude" "$CCGM_ROOT")
+    export CCGM_PRIOR_HOOK_LINKS
+  fi
 
   # Step 0: Migrate legacy MCP config if present (idempotent; skips on empty)
   _migrate_legacy_mcp_json
@@ -350,6 +374,7 @@ main() {
     ui_success "CCGM is up to date!"
     echo ""
     _check_installed_drift
+    [ "$PRUNE" = true ] && _prune_only
     exit 0
   fi
 
@@ -427,7 +452,11 @@ main() {
   fi
 
   # Step 4: Re-run installer
-  _offer_reinstall
+  if [ "$PRUNE" = true ]; then
+    _prune_only
+  else
+    _offer_reinstall
+  fi
 }
 
 # Only run main when executed directly (./update.sh, bash update.sh) - not

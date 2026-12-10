@@ -1,7 +1,9 @@
 {
   "schema": 1,
   "_doc": "Maps each end-to-end case to the epic that builds it (plan section 8.3). merged_epics lists epics whose PR has merged; tests/e2e/run.sh fails on a not-built case whose epic is listed there. deferred_epics and a case-level deferred key (the decision id) mark cases that report deferred and never fail (decision D15).",
-  "merged_epics": [],
+  "merged_epics": [
+    2
+  ],
   "deferred_epics": [
     15,
     18,

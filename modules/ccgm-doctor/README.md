@@ -108,6 +108,9 @@ chmod +x ~/.claude/bin/ccgm-doctor
 mkdir -p ~/.claude/lib
 cp lib/doctor.py ~/.claude/lib/doctor.py
 
+mkdir -p ~/.claude/checks
+cp checks/settings_drift.py ~/.claude/checks/settings_drift.py
+
 mkdir -p ~/.claude/evals
 cp evals/routing.json ~/.claude/evals/routing.json
 ```

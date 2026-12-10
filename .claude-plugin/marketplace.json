@@ -895,7 +895,7 @@
     },
     {
       "category": "core",
-      "description": "Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. Defaults to bypassPermissions mode (CCGM's God mode); the installer asks.",
+      "description": "Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. Defaults to bypassPermissions mode (CCGM's God mode); the installer asks. Ships a SessionStart hook that puts ~/.claude/bin on PATH for Bash calls.",
       "name": "settings",
       "source": "./settings",
       "tags": [

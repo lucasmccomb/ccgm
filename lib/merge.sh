@@ -12,6 +12,27 @@ _require_jq() {
   return 0
 }
 
+# --- jq helpers shared by merge_settings and prune_settings_hooks ---
+# Callers pass --arg hooksdir <claude_dir>/hooks. A command's "script" is a path
+# that starts with $HOME/.claude/hooks/, ${HOME}/.claude/hooks/, ~/.claude/hooks/
+# or the expanded hooks dir. The path may be quoted (and then may hold spaces).
+# Anything else, such as $CLAUDE_PROJECT_DIR/.claude/hooks/x.py, has no script.
+# hook_key is the command with one leading interpreter removed, so
+# "python3 X" and "X" are one registration; arguments stay significant.
+_CCGM_JQ_HOOK_DEFS=$(cat <<'JQ'
+def rx_esc: gsub("(?<c>[\\\\.^$*+?()\\[\\]{}|/])"; "\\" + .c);
+def hook_anchors: (["$HOME/.claude/hooks/", "${HOME}/.claude/hooks/", "~/.claude/hooks/", ($hooksdir + "/")] | map(rx_esc) | join("|"));
+def hook_rel:
+  if type != "object" then null else
+    (.command // "") as $c
+    | ([$c | match("[\"\\x27](?:" + hook_anchors + ")([^\"\\x27]+)[\"\\x27]"; "g") | .captures[0].string]
+       + [$c | match("(?:^|\\s)(?:" + hook_anchors + ")(\\S+)"; "g") | .captures[0].string])
+    | .[0]
+  end;
+def cmd_key: if type == "object" then ((.command // tojson) | sub("^(python3?|bash|sh|zsh|node)\\s+"; "")) else tostring end;
+JQ
+)
+
 # --- Deep merge two JSON files ---
 # Usage: merge_settings "/target/settings.json" "/partial/settings.json"
 # Merges partial into target with special handling for:
@@ -48,17 +69,17 @@ merge_settings() {
 
   # Perform the merge
   local merged
-  merged=$(jq -s '
+  merged=$(jq -s --arg hooksdir "$HOME/.claude/hooks" "$_CCGM_JQ_HOOK_DEFS"'
     # Order-preserving dedup: keep first occurrence, preserve input order.
     # (jq builtin `unique` sorts, which reshuffles human-curated allow/deny lists.)
     def dedup_ordered:
       reduce .[] as $x ([]; if any(.[]; . == $x) then . else . + [$x] end);
 
-    # Identity of one hook entry within its event: matcher + command (or the
-    # whole entry when it has no command, e.g. prompt hooks or bare strings).
+    # Identity of one hook entry within its event: matcher + command with any
+    # interpreter prefix removed (see cmd_key), so "python3 X" and "X" are one
+    # registration and different arguments are two.
     def hook_key($m):
-      (if type == "object" then (.command // tojson) else tostring end)
-      | $m + "\u0001" + .;
+      cmd_key | $m + "\t" + .;
 
     # Drop any hook entry whose (matcher, command) already appeared in an
     # earlier group or earlier in the same group; drop groups left empty.
@@ -130,6 +151,130 @@ merge_settings() {
   fi
 
   echo "$merged" | jq '.' > "$target"
+}
+
+# --- Is a path a symlink into the CCGM root (live or dangling)? ---
+# Usage: _link_into_root "/path" "$ccgm_root"
+_link_into_root() {
+  local f="$1" root="$2" link dir root_phys
+  [ -L "$f" ] || return 1
+  root_phys=$(cd -P "$root" 2>/dev/null && pwd -P) || root_phys="$root"
+  link=$(readlink "$f")
+  case "$link" in /*) ;; *) link="$(dirname "$f")/$link" ;; esac
+  case "$link" in "$root"/*|"$root_phys"/*) return 0 ;; esac
+  dir=$(cd -P "$(dirname "$link")" 2>/dev/null && pwd -P) || return 1
+  case "$dir/" in "$root"/*|"$root_phys"/*) return 0 ;; esac
+  return 1
+}
+
+# --- List hook files under <claude_dir>/hooks that are symlinks into the CCGM root ---
+# Usage: list_ccgm_hook_links "$claude_dir" "$ccgm_root"
+# Prints one path relative to hooks/ per line. Call it BEFORE
+# repair_dangling_symlinks, which deletes the dangling ones, and pass the
+# output to prune_settings_hooks in CCGM_PRIOR_HOOK_LINKS. That is how a hook
+# deleted upstream still counts as CCGM's on an install with no manifest.
+list_ccgm_hook_links() {
+  local claude_dir="$1" root="$2" f
+  [ -d "$claude_dir/hooks" ] || return 0
+  while IFS= read -r f; do
+    _link_into_root "$f" "$root" && printf '%s\n' "${f#"$claude_dir/hooks/"}"
+  done < <(find "$claude_dir/hooks" -type l 2>/dev/null)
+  return 0
+}
+
+# --- Prune CCGM-owned hook registrations that are stale ---
+# Usage: prune_settings_hooks "/settings.json" "$claude_dir" "$ccgm_root" "$manifest" module...
+# Run after the install plan has merged every module. $manifest is the install
+# manifest from BEFORE this run (it lists the files the last install wrote).
+#
+# A script is CCGM's when it sits under <claude_dir>/hooks and is a symlink into
+# $ccgm_root, is named in the previous manifest files[], or is listed in
+# CCGM_PRIOR_HOOK_LINKS. Ownership then applies per registration. A live
+# registration of a CCGM script is stale when
+#   - no installed module declares the script at all, or
+#   - a module declares it for the same (event, matcher) with a different command
+#     (an upstream change of arguments).
+# A registration of a CCGM script under an (event, matcher) no module declares
+# for it is hand-added and stays. Commands with no $HOME/.claude/hooks script
+# are foreign and stay. Duplicates (same event, matcher and command, ignoring an
+# interpreter prefix) collapse to the first. Deny entries that match no real
+# command (SQL keywords) are dropped.
+prune_settings_hooks() {
+  local target="$1" claude_dir="$2" ccgm_root="$3" manifest="$4"
+  shift 4
+
+  _require_jq || return 1
+  [ -f "$target" ] || return 0
+  jq empty "$target" 2>/dev/null || return 0
+  local hooksdir="$claude_dir/hooks"
+
+  # Declared hooks: every settings merge source of every installed module.
+  local partials=() mod mjson src
+  for mod in "$@"; do
+    mjson="$ccgm_root/modules/$mod/module.json"
+    [ -f "$mjson" ] || continue
+    while IFS= read -r src; do
+      [ -f "$ccgm_root/modules/$mod/$src" ] && partials+=("$ccgm_root/modules/$mod/$src")
+    done < <(jq -r '.files // {} | to_entries[] | select(.value.merge == true and .value.target == "settings.json") | .key' "$mjson" 2>/dev/null)
+  done
+  local declared='[]'
+  if [ ${#partials[@]} -gt 0 ]; then
+    declared=$(jq -s -c --arg hooksdir "$hooksdir" "$_CCGM_JQ_HOOK_DEFS"'
+      [.[] | .hooks // {} | to_entries[] | .key as $e | .value[]? | (.matcher // "") as $m
+       | .hooks[]? | select(type == "object")
+       | hook_rel as $r | select($r != null) | [$e, $m, $r, cmd_key]]' "${partials[@]}" 2>/dev/null) || declared='[]'
+  fi
+
+  # Scripts live settings reference under the hooks dir, then the CCGM-owned subset.
+  local owned='[]' rel f
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    f="$hooksdir/$rel"
+    if _link_into_root "$f" "$ccgm_root" \
+       || printf '%s\n' "${CCGM_PRIOR_HOOK_LINKS:-}" | grep -qxF -- "$rel" \
+       || { [ -f "$manifest" ] && jq -e --arg f "$f" '(.files // []) | index($f) != null' "$manifest" >/dev/null 2>&1; }; then
+      owned=$(jq -c --arg r "$rel" '. + [$r]' <<<"$owned")
+    fi
+  done < <(jq -r --arg hooksdir "$hooksdir" "$_CCGM_JQ_HOOK_DEFS"'
+      [.hooks // {} | .[]? | .[]? | .hooks[]? | hook_rel | select(. != null)] | unique[]' "$target" 2>/dev/null)
+
+  local result
+  result=$(jq --arg hooksdir "$hooksdir" --argjson declared "$declared" --argjson owned "$owned" "$_CCGM_JQ_HOOK_DEFS"'
+    def stale($e; $m):
+      hook_rel as $r | cmd_key as $k
+      | $r != null and ($owned | any(. == $r))
+        and (([$declared[] | select(.[2] == $r)] | length) == 0
+             or (([$declared[] | select(.[0] == $e and .[1] == $m and .[2] == $r)] | length) > 0
+                 and ([$declared[] | select(.[0] == $e and .[1] == $m and .[3] == $k)] | length) == 0));
+    if (.hooks | type) == "object" then
+      .hooks |= with_entries(
+        .key as $e
+        | .value |= (
+            reduce .[] as $g ({seen: {}, out: []};
+              . as $st
+              | ($g.matcher // "") as $m
+              | (($g.hooks // []) | reduce .[] as $h ({s: $st.seen, l: []};
+                  ([$e, $m, ($h | cmd_key)] | tojson) as $k
+                  | if ($h | type) == "object" and ($h | stale($e; $m)) then .
+                    elif .s[$k] then .
+                    else {s: (.s + {($k): true}), l: (.l + [$h])} end)) as $r2
+              | {seen: $r2.s,
+                 out: (if ($r2.l | length) > 0 then $st.out + [($g | .hooks = $r2.l)] else $st.out end)})
+            | .out))
+      | .hooks |= with_entries(select((.value | length) > 0))
+    else . end
+    | if (.permissions.deny | type) == "array"
+      then .permissions.deny -= ["Bash(DROP:*)", "Bash(TRUNCATE:*)", "Bash(DELETE FROM:*)"]
+      else . end
+  ' "$target" 2>/dev/null)
+
+  if [ -z "$result" ]; then
+    echo "ERROR: Prune failed for $target" >&2
+    return 1
+  fi
+  if [ "$(jq -c . "$target")" != "$(jq -c . <<<"$result")" ]; then
+    echo "$result" | jq '.' > "$target"
+  fi
 }
 
 # --- Record a CCGM-contributed merge partial as a sidecar ---

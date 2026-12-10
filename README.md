@@ -371,7 +371,7 @@ The `docs/` directory contains comprehensive documentation:
 | [Install via Agent](docs/install-via-agent.md) | Per-preset paste-blocks and how to dry-run them safely |
 | [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->83<!-- /ccgm:generated module-count --> modules |
 | [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->104<!-- /ccgm:generated command-count --> slash commands and skills |
-| [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->38<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
+| [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->39<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
 | [Presets](docs/presets.md) | Preset breakdowns and recommendations |
 | [Installer](docs/installer.md) | How the installer works, updating, uninstalling |
 | [Configuration](docs/configuration.md) | Customization, template variables, settings overrides |

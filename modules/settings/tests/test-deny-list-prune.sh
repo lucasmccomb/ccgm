@@ -2,9 +2,9 @@
 # Test the pruned deny list shape in modules/settings/settings.base.json.
 #
 # Verifies (per plan.md §5 Epic 2):
-#   - Exactly 13 deny entries
+#   - Exactly 10 deny entries
 #   - The 4 force-push-main duplicates were removed
-#   - The 13 surviving entries are the expected ones
+#   - The 10 surviving entries are the expected ones
 #   - JSON parses cleanly
 #
 # Run: bash modules/settings/tests/test-deny-list-prune.sh
@@ -82,9 +82,9 @@ if ! jq -e . "${SETTINGS}" > /dev/null; then
     exit 1
 fi
 
-# 1. Length is exactly 13.
+# 1. Length is exactly 10 (the SQL keyword entries match no shell command and were deleted, Epic 2).
 deny_len=$(jq '.permissions.deny | length' "${SETTINGS}")
-assert_eq "${deny_len}" "13" "deny list has exactly 13 entries"
+assert_eq "${deny_len}" "10" "deny list has exactly 10 entries"
 
 # 2. The 4 force-push-main duplicates are gone (subsumed by check-careful.py
 #    after Epic 1).
@@ -106,12 +106,14 @@ for entry in \
     "Bash(docker rm:*)" \
     "Bash(docker rmi:*)" \
     "Bash(docker system prune:*)" \
-    "Bash(kubectl delete:*)" \
-    "Bash(DROP:*)" \
-    "Bash(TRUNCATE:*)" \
-    "Bash(DELETE FROM:*)"; do
+    "Bash(kubectl delete:*)"; do
     assert_present "${entry}" "kept: ${entry}"
 done
+
+# 4b. The SQL keyword entries match no real command and stay deleted.
+assert_absent "Bash(DROP:*)"        "removed: DROP"
+assert_absent "Bash(TRUNCATE:*)"    "removed: TRUNCATE"
+assert_absent "Bash(DELETE FROM:*)" "removed: DELETE FROM"
 
 # 5. No accidental allow-list regression: at least 800 allow entries (was ~800).
 allow_len=$(jq '.permissions.allow | length' "${SETTINGS}")
