@@ -756,24 +756,23 @@ def dependency_change_ok(root, base, head, path, names):
 # directory with one of these names at the repo root can stand in for the runner.
 RUNNER_MODULES = {"pytest", "_pytest", "pluggy", "unittest", "nose", "nose2", "jest", "mocha",
                   "vitest", "ava", "karma", "jasmine"}
-MODULE_EXTS = {".py", ".pyc", ".js", ".mjs", ".cjs", ".ts"}
+# Files a package manager or runtime reads at startup, in any directory.
+STARTUP_FILES = {"sitecustomize.py", "usercustomize.py", ".npmrc", ".pnpmfile.cjs", ".pnp.cjs",
+                 ".pnp.js", ".pnp.loader.mjs", ".pnp.data.json", "bunfig.toml", ".bunfig.toml"}
 
 
 def shadows_runner(path):
     """True for a committed file that can replace a runner or run at its startup:
-    a root module or package named after a runner, sitecustomize/usercustomize,
-    a .pth file, anything under node_modules/, or a package-manager rc file."""
+    a root entry whose first dotted component names a runner (pytest.py,
+    pytest.cpython-312-darwin.so, pytest/), a startup file, a .pth file, a
+    .yarnrc*, or anything under node_modules/ or .yarn/."""
     parts = path.lower().split("/")
     base = parts[-1]
-    if "node_modules" in parts[:-1]:
+    if "node_modules" in parts[:-1] or ".yarn" in parts[:-1]:
         return True
-    if (base in ("sitecustomize.py", "usercustomize.py", ".npmrc", ".pnpmfile.cjs")
-            or base.endswith(".pth") or base.startswith(".yarnrc")):
+    if base in STARTUP_FILES or base.endswith(".pth") or base.startswith(".yarnrc"):
         return True
-    if len(parts) > 1:
-        return parts[0] in RUNNER_MODULES
-    stem, ext = os.path.splitext(base)
-    return ext in MODULE_EXTS and stem in RUNNER_MODULES
+    return parts[0].split(".", 1)[0] in RUNNER_MODULES
 
 
 def weakening(root, base, head, protected=(), allowed=None):
@@ -795,13 +794,13 @@ def weakening(root, base, head, protected=(), allowed=None):
         if path not in protected and name.lower() == ".gitattributes":
             found.append(f"changed git attributes: {path}")
             continue
-        if path not in protected and not code.startswith("D") and shadows_runner(path):
-            found.append(f"added or changed a file that can shadow a test runner: {path}")
-            continue
         if (path not in protected and RUNNER_CONFIG.match(name)
                 and not (path.lower() in allowed
                          and dependency_change_ok(root, base, head, path, allowed[path.lower()]))):
             found.append(f"changed test-runner config: {path}")
+            continue
+        if path not in protected and not code.startswith("D") and shadows_runner(path):
+            found.append(f"added or changed a file that can shadow a test runner: {path}")
             continue
         if not is_test_file(path):
             continue

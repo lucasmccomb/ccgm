@@ -612,6 +612,23 @@ class RunnerShadowTests(ForgeryCase):
                 self.assertEqual(r.rc, 1, r.text)
                 self.assert_rejected_for(f"file that can shadow a test runner: {path}")
 
+    def test_compiled_shims_and_yarn_bun_files_are_weakening(self):
+        for path in ("pytest.cpython-312-darwin.so", "pytest.pyd", "pytest.pyw", "_pytest.abi3.so",
+                     ".pnp.cjs", ".pnp.js", ".pnp.loader.mjs", ".pnp.data.json",
+                     ".yarn/plugins/x.cjs", "web/.yarn/releases/yarn.cjs", "bunfig.toml",
+                     "web/.bunfig.toml", "web/.npmrc", "a/b/.yarnrc"):
+            with self.subTest(path):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                self.make_repo()
+                self.launch()
+                self.write(path, "x = 1\n")
+                self.build_impl()
+                r = self.criteria("run", self.spec)
+                self.assertEqual(r.rc, 1, r.text)
+                self.assertTrue(any(w.endswith(f": {path}") for w in self.receipt()["weakening"]),
+                                self.receipt()["weakening"])
+
     def test_committed_pytest_shim_is_weakening(self):
         spec = self.good_spec()
         spec["criteria"][0]["verify"]["cmd"] = "python3 -m pytest -q tests/acceptance"
