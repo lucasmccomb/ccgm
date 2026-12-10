@@ -31,10 +31,14 @@ SEVERITIES = ("P0", "P1", "P2", "P3")
 ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 REVERT_RE = re.compile(r"This reverts commit ([0-9a-f]{7,40})")
 FIX_RE = re.compile(r"\b(fix|fixes|fixed|revert|reverts|hotfix|regression)\b", re.I)
-DEFAULT_REVIEWER = (
-    'claude -p "/ce-review mode:headless base:{base} head:{head}" '
-    "--output-format json --permission-mode bypassPermissions"
-)
+# The reviewer runs inside the evaluated repo, so that repo's own .claude settings, hooks and MCP servers
+# must not load (--setting-sources user, --strict-mcp-config), and only the tools ce-review needs are allowed.
+# dontAsk denies anything outside the allow list instead of prompting.
+_REVIEWER_BASE = ('claude -p "/ce-review mode:headless base:{base} head:{head}" '
+                  "--output-format json --setting-sources user --strict-mcp-config")
+DEFAULT_REVIEWER = (_REVIEWER_BASE + " --permission-mode dontAsk "
+                    '--allowedTools "Read,Grep,Glob,Agent,Task,Skill,Edit(.context/**),Bash(git *)"')
+UNSAFE_REVIEWER = _REVIEWER_BASE + " --permission-mode bypassPermissions"
 DEFAULT_JUDGE = "claude -p --output-format text --model sonnet"
 JUDGE_PROMPT = Path(__file__).resolve().parent.parent / "skills" / "review-eval" / "references" / "judge-prompt.md"
 
@@ -505,6 +509,10 @@ def run_example(row, outdir, cmd_template, adapter, timeout):
 def cmd_run(a):
     ev = Path(a.evalset).resolve()
     manifest = load_json(ev / "evalset.json")
+    if a.unsafe_bypass:
+        if a.reviewer != DEFAULT_REVIEWER:
+            raise EvalError("--unsafe-bypass only changes the default reviewer; put your own flags in --reviewer")
+        a.reviewer = UNSAFE_REVIEWER
     run_id = a.run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     run_dir = ev / "runs" / run_id
     if run_dir.exists():
@@ -893,6 +901,8 @@ def main(argv=None):
     r.add_argument("--evalset", required=True)
     r.add_argument("--reviewer", default=DEFAULT_REVIEWER,
                    help="command template; fields {worktree} {base} {head} {id} {out} {diff}")
+    r.add_argument("--unsafe-bypass", action="store_true",
+                   help="run the default reviewer with bypassPermissions; only inside a container or VM")
     r.add_argument("--adapter", default="ce-review", help="ce-review or files")
     r.add_argument("--split", default="tune", choices=["tune", "test", "all"])
     r.add_argument("--only", nargs="*", help="example ids")

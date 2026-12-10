@@ -97,10 +97,12 @@ A candidate qualifies when its window is fully observed (its date plus the windo
 `--reviewer` is a command template. Fields: `{worktree}`, `{base}`, `{head}`, `{id}`, `{out}`, `{diff}`. The command runs with the worktree as its working directory. The default runs ce-review headless:
 
 ```
-claude -p "/ce-review mode:headless base:{base} head:{head}" --output-format json --permission-mode bypassPermissions
+claude -p "/ce-review mode:headless base:{base} head:{head}" --output-format json --setting-sources user --strict-mcp-config --permission-mode dontAsk --allowedTools "Read,Grep,Glob,Agent,Task,Skill,Edit(.context/**),Bash(git *)"
 ```
 
-`bypassPermissions` fits a throwaway worktree on a runner. Replace it for anything else.
+The worktree holds code under evaluation, which may carry its own `.claude` settings, hooks and MCP servers. The default loads only user settings (`--setting-sources user`), skips all MCP servers, denies any tool outside the allow list (`dontAsk`), and limits file writes to the `.context` artifact directory. The path rule is `Edit(.context/**)`: in `claude` 2.1.325 it covers the Write tool, while `Write(.context/**)` denied every write. `Bash(git *)` still lets the reviewer run any git subcommand.
+
+`run --unsafe-bypass` swaps in `--permission-mode bypassPermissions` for the default command. Use it only inside a container or VM that holds nothing you need. It cannot modify a custom `--reviewer`; put the flags you want in that command.
 
 Cost and reviewer time come from the `total_cost_usd` and `duration_ms` fields of `claude -p --output-format json`. A reviewer that prints no such JSON gets `null` cost; wall time is always recorded.
 

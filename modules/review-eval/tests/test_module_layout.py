@@ -1,9 +1,12 @@
 """review-eval ships the files its manifest lists, and the CLI shows help."""
 import json
 import os
+import shlex
+import tempfile
 import unittest
+from pathlib import Path
 
-from helpers import CLI, MODULE, cli
+from helpers import CLI, MODULE, cli, load_cli
 
 
 class LayoutTests(unittest.TestCase):
@@ -23,10 +26,43 @@ class LayoutTests(unittest.TestCase):
         self.assertIn("{{KEY}}", text)
         self.assertIn("{{FINDING}}", text)
 
-    def test_help_lists_the_five_commands(self):
+    def test_help_lists_the_commands(self):
         out = cli("--help").stdout
-        for c in ("build", "controls", "run", "judge", "score"):
+        for c in ("build", "controls", "run", "judge", "score", "outcomes"):
             self.assertIn(c, out)
+
+
+class DefaultReviewerTests(unittest.TestCase):
+    """The reviewer runs inside an evaluated repo: its settings and hooks must not load unchecked."""
+
+    def setUp(self):
+        self.m = load_cli()
+
+    def test_default_command_has_no_bypass_permissions(self):
+        self.assertNotIn("bypassPermissions", self.m.DEFAULT_REVIEWER)
+        self.assertNotIn("dangerously", self.m.DEFAULT_REVIEWER)
+
+    def test_default_command_skips_repo_settings_and_mcp_and_lists_tools(self):
+        argv = shlex.split(self.m.DEFAULT_REVIEWER)
+        self.assertEqual(argv[argv.index("--setting-sources") + 1], "user")
+        self.assertIn("--strict-mcp-config", argv)
+        self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
+        tools = argv[argv.index("--allowedTools") + 1].split(",")
+        self.assertIn("Edit(.context/**)", tools)
+        self.assertIn("Bash(git *)", tools)
+        self.assertNotIn("Write", tools)
+        self.assertNotIn("Bash", tools)
+
+    def test_unsafe_reviewer_is_the_only_one_with_bypass(self):
+        self.assertIn("bypassPermissions", self.m.UNSAFE_REVIEWER)
+
+    def test_unsafe_bypass_flag_swaps_the_command_and_rejects_a_custom_reviewer(self):
+        with tempfile.TemporaryDirectory() as d:
+            ev = Path(d)
+            (ev / "evalset.json").write_text(json.dumps({"examples": []}))
+            p = cli("run", "--evalset", ev, "--reviewer", "true", "--unsafe-bypass")
+            self.assertEqual(p.returncode, 2)
+            self.assertIn("--unsafe-bypass", p.stderr)
 
 
 if __name__ == "__main__":
