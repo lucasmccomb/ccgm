@@ -4,7 +4,7 @@
   "description": "4-phase root cause investigation methodology: investigate, analyze patterns, test hypotheses, implement fix. Prevents random fix attempts.",
   "category": "patterns",
   "scope": ["global", "project"],
-  "dependencies": [],
+  "dependencies": ["debugging"],
   "files": {
     "skills/debugging-techniques/SKILL.md": { "target": "skills/debugging-techniques/SKILL.md", "type": "skill", "template": false },
     "rules/systematic-debugging.md": { "target": "rules/systematic-debugging.md", "type": "rule", "template": false },

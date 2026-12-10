@@ -38,8 +38,8 @@ contribute the `agent`/`subagentStatusLine` settings keys. Many CCGM modules
 are rules-only (`rules/*.md`). To preserve their value under the plugin path,
 modules that ship `type:"rule"` files get a SessionStart hook wired into their
 generated `plugin.json`. The hook is one file,
-`tools/marketplace/plugin-rule-inject.py`; each `plugin.json` names it by a
-path relative to the marketplace root. It injects the plugin's own bundled
+`tools/marketplace/plugin-rule-inject.py`; the generator links it into each
+plugin as `hooks/rule-inject.py` and each `plugin.json` runs that link. It injects the plugin's own bundled
 rules as `additionalContext` at session start. This is the documented
 workaround for plugin-CLAUDE.md-not-loading.
 
@@ -54,6 +54,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -78,10 +79,15 @@ MARKETPLACE_DESCRIPTION = (
 MARKETPLACE_SCHEMA = "https://json.schemastore.org/claude-code-marketplace.json"
 PLUGIN_SCHEMA = "https://json.schemastore.org/claude-code-plugin-manifest.json"
 
-# The one rule-injection hook, relative to the marketplace root. A plugin root is
-# <marketplace root>/modules/<name>, so the hook is two levels up from it.
-HOOK_REL = "tools/marketplace/plugin-rule-inject.py"
-HOOK_COMMAND = 'python3 "${CLAUDE_PLUGIN_ROOT}/../../' + HOOK_REL + '"'
+# The one rule-injection hook. Each rules-bearing plugin gets a link to it at
+# HOOK_LINK. Claude Code copies a plugin alone into its cache and follows a
+# link whose target is elsewhere in the same marketplace, so the link works
+# after install; a path that climbs out of the plugin would not. The link name
+# differs from the target so `find modules -name plugin-rule-inject.py` is empty.
+HOOK_SOURCE = "tools/marketplace/plugin-rule-inject.py"
+HOOK_LINK = "hooks/rule-inject.py"
+HOOK_LINK_TARGET = "../../../" + HOOK_SOURCE
+HOOK_COMMAND = 'python3 "${CLAUDE_PLUGIN_ROOT}/' + HOOK_LINK + '"'
 
 
 def _load(path: Path) -> dict:
@@ -246,6 +252,19 @@ def _dump(path: Path, data: dict) -> bool:
     return True
 
 
+def _ensure_hook_link(name: str, changed: "list[str]", check: bool) -> None:
+    """Make modules/<name>/hooks/rule-inject.py a link to the shared hook."""
+    link = REPO_ROOT / "modules" / name / HOOK_LINK
+    if link.is_symlink() and os.readlink(link) == HOOK_LINK_TARGET:
+        return
+    changed.append(str(link.relative_to(REPO_ROOT)))
+    if not check:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink() or link.exists():
+            link.unlink()
+        link.symlink_to(HOOK_LINK_TARGET)
+
+
 def generate(check: bool = False) -> "list[str]":
     """Generate (or, with check=True, dry-run) all marketplace files.
 
@@ -254,8 +273,10 @@ def generate(check: bool = False) -> "list[str]":
     manifests = _module_manifests()
     changed: "list[str]" = []
 
-    # Per-module plugin manifests.
+    # Per-module plugin manifests and hook links.
     for name, manifest in manifests:
+        if _has_rule(manifest):
+            _ensure_hook_link(name, changed, check)
         plugin = build_plugin_manifest(name, manifest)
         dst = REPO_ROOT / "modules" / name / ".claude-plugin" / "plugin.json"
         if check:

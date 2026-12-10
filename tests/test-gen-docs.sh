@@ -123,6 +123,20 @@ if grep -q 'nosuchcommand' "$R/stderr"; then ok "the error names the unknown ite
 printf 'no markers\n' > "$R/docs/presets.md"
 expect_exit "missing marker exits 2" 2 "$(run "$R" --check)"
 
+# Bring-up: the map is a declared skill that does not exist yet (deleted, or a
+# merge conflict removed it). The generator must rebuild it, not crash.
+R2="$(new_root)"
+mkdir -p "$R2/modules/capability-router"
+cat > "$R2/modules/capability-router/module.json" <<'JSON'
+{"name":"capability-router","displayName":"CR","description":"Router.","category":"commands","scope":["global"],"dependencies":[],
+ "files":{"skills/capability-map/SKILL.md":{"target":"skills/capability-map/SKILL.md","type":"skill"}}}
+JSON
+MAP2="$R2/modules/capability-router/skills/capability-map/SKILL.md"
+expect_exit "generate with the declared map file missing exits 0" 0 "$(run "$R2")"
+if [ -f "$MAP2" ] && grep -q '^name: capability-map$' "$MAP2"; then ok "the missing map file is rebuilt"; else fail "the missing map file is rebuilt"; fi
+expect_exit "--check after the rebuild exits 0" 0 "$(run "$R2" --check)"
+rm -rf "$R2"
+
 # Real tree.
 python3 "$GEN" --check >/dev/null 2>&1
 expect_exit "real tree is in sync" 0 "$?"

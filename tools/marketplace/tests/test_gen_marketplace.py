@@ -14,6 +14,10 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
@@ -133,11 +137,11 @@ def test_rules_bearing_plugins_wire_the_hook():
         if has_rule:
             assert "hooks" in plugin, f"{name} has rules but no SessionStart hook wired"
             cmd = plugin["hooks"]["SessionStart"][0]["hooks"][0]["command"]
-            # one shared hook, named relative to the plugin root
-            assert "plugin-rule-inject.py" in cmd
-            rel = cmd.split("${CLAUDE_PLUGIN_ROOT}/", 1)[1].rstrip('"')
-            resolved = (REPO_ROOT / "modules" / name / rel).resolve()
-            assert resolved == SHARED_HOOK.resolve(), f"{name} hook path {rel} does not reach {SHARED_HOOK}"
+            # the command stays inside the plugin; the file there is a link to the shared hook
+            assert cmd == gen.HOOK_COMMAND
+            link = REPO_ROOT / "modules" / name / gen.HOOK_LINK
+            assert link.is_symlink(), f"{name} has no {gen.HOOK_LINK} link"
+            assert link.resolve() == SHARED_HOOK.resolve(), f"{name} link points at {os.readlink(link)}"
         else:
             assert "hooks" not in plugin, f"{name} has no rules but a hook is wired"
 
@@ -146,6 +150,51 @@ def test_no_module_carries_a_hook_copy():
     copies = sorted((REPO_ROOT / "modules").glob("*/hooks/plugin-rule-inject.py"))
     assert copies == [], f"hook copies remain: {copies}"
     assert SHARED_HOOK.is_file()
+
+
+def test_plugin_copied_alone_still_runs_the_hook(tmp_path):
+    # Claude Code copies one plugin into its cache, dereferencing links, and sets
+    # CLAUDE_PLUGIN_ROOT there. Nothing outside the plugin exists in that copy.
+    src = REPO_ROOT / "modules" / "verification"
+    dst = tmp_path / "cache" / "ccgm" / "verification" / "0123456789ab"
+    dst.parent.mkdir(parents=True)
+    subprocess.run(["cp", "-RL", str(src), str(dst)], check=True)
+    plugin = json.loads((dst / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    cmd = plugin["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+    env = {**os.environ, "CLAUDE_PLUGIN_ROOT": str(dst), "HOME": str(tmp_path)}
+    env.pop("CCGM_PLUGIN_RULE_INJECTION", None)
+    done = subprocess.run(["sh", "-c", cmd], input='{"source": "startup"}', env=env,
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    # with the opt-in set, the plugin's own rules come out
+    env["CCGM_PLUGIN_RULE_INJECTION"] = "true"
+    done = subprocess.run(["sh", "-c", cmd], input='{"source": "startup"}', env=env,
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr
+    assert "ccgm-plugin-rules" in done.stdout
+
+
+def _mini_repo(tmp_path: Path) -> Path:
+    root = tmp_path / "repo"
+    shutil.copytree(REPO_ROOT / "modules" / "verification", root / "modules" / "verification", symlinks=True)
+    (root / "tools" / "marketplace").mkdir(parents=True)
+    shutil.copy(SHARED_HOOK, root / "tools" / "marketplace" / "plugin-rule-inject.py")
+    return root
+
+
+def test_check_flags_a_missing_or_wrong_hook_link(tmp_path, monkeypatch):
+    root = _mini_repo(tmp_path)
+    monkeypatch.setattr(gen, "REPO_ROOT", root)
+    gen.generate()
+    assert gen.generate(check=True) == [], "fresh output should be clean"
+    link = root / "modules" / "verification" / gen.HOOK_LINK
+    assert link.is_symlink()
+    link.unlink()
+    assert str(link.relative_to(root)) in gen.generate(check=True)
+    link.symlink_to("../../../tools/elsewhere.py")
+    assert str(link.relative_to(root)) in gen.generate(check=True)
+    gen.generate()
+    assert gen.generate(check=True) == []
 
 
 def test_validator_passes_on_committed_output():

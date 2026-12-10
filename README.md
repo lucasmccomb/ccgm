@@ -214,12 +214,12 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **dreaming** [BETA] | workflow | `/dream`, `/dream-apply`, `/dream-digest`, `/dream-review`, `/dream-scorecard`, `/dreaming` | Nightly, cost-capped dreaming service that mines Claude Code session transcripts for cross-session failure patterns and optimistically auto-integrates evidence-tagged memory-store changes… | hooks, self-improving, session-history, session-log |
 | **editorial-critique** | commands | `/editorial-critique` | /editorial-critique - deep editorial review of long-form writing. 8 parallel analysis passes: prose craft, AI-tell detection, argument architecture, conciseness, data verification, structure… | - |
 | **explainer-video** [BETA] | commands | `/explainer-video` | Turns a topic into a narrated, Manim-rendered .mp4, rendered headless with deterministic checks (one video and one audio stream, duration within 10 percent of the narration, one frame per scene). | - |
-| **git-workflow** | core | - | Git workflow rules: sync before history changes, rebase by default, post-merge cleanup, PR template detection, no AI attribution in commits. | - |
+| **git-workflow** | core | - | Git workflow rules: sync before history changes, rebase by default, post-merge cleanup, PR template detection, no AI attribution in commits. | git-worktrees |
 | **git-worktrees** | workflow | `/git-worktrees`, `/worktree-finish`, `/worktree-start`, `/worktree-sweep` | Git worktrees as the default isolation for parallel sub-agent delegation on one machine, with a safe janitor that enforces teardown so worktrees never silently fill the disk. | - |
 | **githooks** | workflow | - | ccgm-githooks writes pre-commit, commit-msg and pre-push dispatchers into a repo. | - |
 | **github-protocols** | workflow | - | GitHub repository management protocols: issue-first workflow, PR conventions, label taxonomy, code review standards. | - |
 | **global-claude-md** | core | - | Slim global CLAUDE.md that serves as the root configuration reference. | - |
-| **hooks** | core | - | Python hooks that enforce git workflow rules: issue-first workflow, commit message format, branch protection, and auto-approval for file operations. | settings |
+| **hooks** | core | - | Python hooks that enforce git workflow rules: issue-first workflow, commit message format, branch protection, and auto-approval for file operations. | settings, git-worktrees |
 | **ideate** | commands | `/ideate` | /ideate - structured ideation framework. | - |
 | **identity** | core | - | Two foundational context files that give Claude Code a persistent identity: soul.md (AI personality and philosophy) and human-context.md (who you are, your goals, and how you work). | - |
 | **launch** | workflow | `/launch` | A /launch skill that takes a one-page spec and reaches a deployed Cloudflare Pages site without further human input — except a one-time Cloudflare GitHub App install, which the skill stops to ask… | cloudflare, git-workflow, docs-for-agents |
@@ -252,7 +252,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **statusline** | workflow | - | Compact single-line Claude Code statusline: model + effort, multi-clone identity (.env.clone), dir + git branch, context-used % with a compaction warning, session cost, and 5h/7d rate-limit bars. | - |
 | **subagent-patterns** | workflow | - | Subagent dispatch methodology: task decomposition, spec-driven delegation, pass-paths-not-contents, two-stage review (spec compliance then code quality), parallel coordination… | - |
 | **supabase** | tech-specific | - | Supabase-specific rules: API key terminology (publishable/secret), environment variable naming, migration validation, and database change workflow. | - |
-| **systematic-debugging** | patterns | `/debugging-techniques` | 4-phase root cause investigation methodology: investigate, analyze patterns, test hypotheses, implement fix. | - |
+| **systematic-debugging** | patterns | `/debugging-techniques` | 4-phase root cause investigation methodology: investigate, analyze patterns, test hypotheses, implement fix. | debugging |
 | **tailwind** | tech-specific | - | Tailwind CSS v4 design system patterns: CSS-first configuration, design token hierarchy, CVA component variants, dark mode, and responsive grid systems. | - |
 | **test-driven-development** | patterns | - | Strict red-green-refactor TDD discipline. | - |
 | **test-vision** | workflow | `/e2e`, `/test-vision` | Vision-driven e2e test suite generation. | browser-automation, multi-agent |

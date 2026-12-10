@@ -4,7 +4,7 @@
   "description": "Python hooks that enforce git workflow rules: issue-first workflow, commit message format, branch protection, and auto-approval for file operations.",
   "category": "core",
   "scope": ["global"],
-  "dependencies": ["settings"],
+  "dependencies": ["settings", "git-worktrees"],
   "files": {
     "hooks/enforce-git-workflow.py": {
       "target": "hooks/enforce-git-workflow.py",

@@ -1,0 +1,1 @@
+../../../tools/marketplace/plugin-rule-inject.py

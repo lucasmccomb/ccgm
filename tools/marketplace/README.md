@@ -10,7 +10,7 @@ This is repo tooling under `tools/marketplace/`. It is not an installable module
 |------|---------|
 | `lib/gen_marketplace.py` | Generator. Projects `modules/*/module.json` into `.claude-plugin/marketplace.json` + per-module `.claude-plugin/plugin.json`. Deterministic; `--check` for CI. |
 | `lib/validate_marketplace.py` | Dependency-free structural validator for the marketplace + every plugin manifest. CI fallback when the `claude` CLI is absent. |
-| `plugin-rule-inject.py` | The one SessionStart hook. Each rules-bearing plugin's `plugin.json` names it by a path relative to the marketplace root. It injects that plugin's `rules/*.md` as `additionalContext` (opt-in via `CCGM_PLUGIN_RULE_INJECTION`). |
+| `plugin-rule-inject.py` | The one SessionStart hook. The generator links it into each rules-bearing plugin as `hooks/rule-inject.py` (a symlink; Claude Code copies the target into its cache on install). It injects that plugin's `rules/*.md` as `additionalContext` (opt-in via `CCGM_PLUGIN_RULE_INJECTION`). |
 
 ## Why a marketplace projection
 
