@@ -268,7 +268,7 @@ Present with AskUserQuestion:
 
 ### Phase 3.5: Menu-Gen Test
 
-Before proceeding to next steps, apply the Menu-Gen Test. See `modules/code-quality/rules/menu-gen-test.md`.
+Before proceeding to next steps, apply the Menu-Gen Test: load the `menu-gen-test` skill.
 
 Forcing question: **Could this concept be accomplished with a single prompt + multimodal call instead of an app/script/feature? If yes, why are we building anything?**
 

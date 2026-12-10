@@ -100,3 +100,7 @@ Print a summary of what was dispatched:
 - How to check status: "Run /dispatch-status to check progress"
 - How to stop: "Run /dispatch-stop to terminate all agents"
 - Estimated cost: roughly $0.006/hour per cx22 VM (3 VMs = $0.018/hour). For the default ccx63, ~$0.58/hour per VM. See the canonical rate table in `~/.claude/lib/cloud-dispatch/budget-track.sh`.
+
+### After Launch
+
+Check `/dispatch-status` periodically, collect results and stop the VMs when the agents finish, and keep spend within budget. Never put secrets in cloud-init or commit them to git; secrets reach the VMs only through the `secrets-*.sh` scripts.

@@ -493,9 +493,8 @@ hardcoded path (`bash ~/.claude/lib/cloud-dispatch/<script>.sh`), and a flat `~/
 collide with other modules' files (e.g. `common.sh`).
 
 ```bash
-mkdir -p ~/.claude/commands ~/.claude/rules ~/.claude/lib/cloud-dispatch
+mkdir -p ~/.claude/commands ~/.claude/lib/cloud-dispatch
 cp commands/*.md ~/.claude/commands/
-cp rules/cloud-dispatch.md ~/.claude/rules/cloud-dispatch.md
 cp lib/*.sh ~/.claude/lib/cloud-dispatch/
 chmod +x ~/.claude/lib/cloud-dispatch/*.sh
 ```

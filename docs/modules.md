@@ -60,7 +60,7 @@ Slash commands that extend Claude Code with new capabilities.
 | [ideate](../modules/ideate/README.md) | stable | /ideate - structured ideation framework. | - | 0 | 0 | 1 | 0 | 0 |
 | [onboarding](../modules/onboarding/README.md) | stable | /onboarding - analyzes a repository and generates a structured ONBOARDING.md (architecture, dev setup, key commands, test workflow, glossary). | - | 0 | 1 | 1 | 0 | 0 |
 | [orrery](../modules/orrery/README.md) | stable | /orrery - deep-dives any codebase with parallel read-only scout agents and generates an interactive, zoomable, embeddable system-design map as one self-contained HTML file: 4 zoom tiers (landscape… | - | 0 | 0 | 1 | 1 | 0 |
-| [pr-review-toolkit](../modules/pr-review-toolkit/README.md) | stable | Augments the external pr-review-toolkit plugin with scope-drift detection (compare stated intent to actual diff) and a Fix-First output format (AUTO-FIXED vs NEEDS INPUT). | - | 1 | 0 | 1 | 0 | 0 |
+| [pr-review-toolkit](../modules/pr-review-toolkit/README.md) | stable | Augments the external pr-review-toolkit plugin with scope-drift detection (compare stated intent to actual diff) and a Fix-First output format (AUTO-FIXED vs NEEDS INPUT). | - | 0 | 0 | 2 | 0 | 0 |
 | [research](../modules/research/README.md) | stable | /research - multi-channel research using parallel agents with WebSearch, WebFetch, GitHub, and Reddit. | - | 0 | 1 | 0 | 0 | 0 |
 | [ship-readiness](../modules/ship-readiness/README.md) | stable | /ship-ready command: at-a-glance dashboard of what gates a merge on the current branch (failing tests, open PR count, stale branches, outdated deps, merge velocity, review freshness, unresolved… | - | 0 | 1 | 0 | 0 | 0 |
 | [youtube-transcripts](../modules/youtube-transcripts/README.md) | stable | /transcript <url> grabs a YouTube transcript via yt-dlp AND dispatches a subagent to produce an opinionated implications doc against your project memory. | - | 0 | 1 | 0 | 0 | 0 |
@@ -72,14 +72,14 @@ Development workflow patterns and coordination systems.
 | Module | Status | Description | Dependencies | Rules | Commands | Skills | Agents | Hooks |
 |--------|--------|-------------|--------------|-------|----------|--------|--------|-------|
 | [adversarial-review](../modules/adversarial-review/README.md) | stable | Adversarial review of plans and artifacts with personal lead review by default and bounded opposite-provider review on explicit request. | subagent-patterns, cross-agent-review | 0 | 0 | 1 | 1 | 0 |
-| [advisor-mode](../modules/advisor-mode/README.md) | stable | Session posture for expensive orchestrator models (Fable/Opus): /advisor puts the main agent into a delegation-only mode - it writes specs, dispatches cheaper implementer agents, personally reviews… | settings, subagent-patterns | 1 | 1 | 0 | 0 | 4 |
+| [advisor-mode](../modules/advisor-mode/README.md) | stable | Session posture for expensive orchestrator models (Fable/Opus): /advisor puts the main agent into a delegation-only mode - it writes specs, dispatches cheaper implementer agents, personally reviews… | settings, subagent-patterns | 0 | 1 | 1 | 0 | 4 |
 | [agent-manager](../modules/agent-manager/README.md) | deprecated | [DEPRECATED] Go-based terminal UI for managing Claude Code agent processes via tmux panes. | multi-agent | 0 | 1 | 0 | 0 | 0 |
 | [app-improve](../modules/app-improve/README.md) | beta | An 'Improve this app' box for the owner's own Vite dev apps: press a hotkey, describe a change, and a sandboxed Claude Code job builds it in a git worktree, runs the app's checks in a sandbox, and… | - | 0 | 0 | 1 | 0 | 0 |
 | [argus](../modules/argus/README.md) | stable | /argus - a closed-loop visual-ATDD harness where the agent develops UI against a per-feature design spec and signs off on its own work (functional AND visual) by grounding every judgment in… | subagent-patterns | 0 | 0 | 1 | 1 | 0 |
 | [atdd](../modules/atdd/README.md) | stable | Spec-driven development where E2E vision specs define target behavior. | - | 0 | 1 | 0 | 0 | 0 |
 | [autoheal](../modules/autoheal/README.md) | stable | Captures permission requests, tool failures (with error text and class), interrupts, and user-correction signals, plus a daily per-tool call counter; aggregates recurring failure signatures with… | hooks | 0 | 8 | 1 | 0 | 6 |
 | [ccgm-doctor](../modules/ccgm-doctor/README.md) | stable | Audit tool for Claude Code installs. | - | 0 | 0 | 0 | 0 | 0 |
-| [cloud-dispatch](../modules/cloud-dispatch/README.md) | stable | Delegate Claude Code agent work to Hetzner Cloud VMs. | - | 1 | 4 | 0 | 0 | 0 |
+| [cloud-dispatch](../modules/cloud-dispatch/README.md) | stable | Delegate Claude Code agent work to Hetzner Cloud VMs. | - | 0 | 4 | 0 | 0 | 0 |
 | [commands-preamble](../modules/commands-preamble/README.md) | stable | Experimental UserPromptSubmit hook that injects a compact preamble of iron-law principles (Confusion Protocol, Completeness, Evidence Before Claims, Root Cause Before Fix) at the start of… | settings, autonomy, code-quality | 0 | 0 | 0 | 0 | 1 |
 | [compound-knowledge](../modules/compound-knowledge/README.md) | stable | Team-shared learnings in docs/solutions/. | skill-authoring | 0 | 0 | 3 | 1 | 0 |
 | [cross-agent-review](../modules/cross-agent-review/README.md) | stable | Opt-in restricted Claude/Codex review with frozen evidence, bounded exchanges, reusable evidence-bound acknowledgments and reversible Codex skill setup. | - | 0 | 0 | 1 | 0 | 0 |
@@ -113,9 +113,9 @@ Reusable development patterns and methodologies.
 
 | Module | Status | Description | Dependencies | Rules | Commands | Skills | Agents | Hooks |
 |--------|--------|-------------|--------------|-------|----------|--------|--------|-------|
-| [agent-native](../modules/agent-native/README.md) | stable | Principles and audit skill for building applications where an agent is a first-class user. | subagent-patterns | 2 | 0 | 1 | 1 | 0 |
+| [agent-native](../modules/agent-native/README.md) | stable | Principles and audit skill for building applications where an agent is a first-class user. | subagent-patterns | 0 | 0 | 2 | 1 | 0 |
 | [browser-automation](../modules/browser-automation/README.md) | stable | Rules for browser automation tool selection: Chrome extension, Playwright, and WebMCP. | - | 0 | 0 | 1 | 0 | 0 |
-| [code-quality](../modules/code-quality/README.md) | stable | Code standards, testing requirements, error handling patterns, security practices, build verification, and living documents maintenance. | - | 8 | 0 | 0 | 0 | 0 |
+| [code-quality](../modules/code-quality/README.md) | stable | Code standards, testing requirements, error handling patterns, security practices, build verification, and living documents maintenance. | - | 5 | 0 | 2 | 0 | 0 |
 | [common-mistakes](../modules/common-mistakes/README.md) | stable | 8 battle-tested anti-patterns to avoid: shallow directory exploration, dependency blindness, ESLint Fast Refresh, and more. | - | 1 | 0 | 0 | 0 | 0 |
 | [docs-for-agents](../modules/docs-for-agents/README.md) | stable | Rule and template for shipping machine-readable docs alongside human docs. | - | 1 | 0 | 0 | 0 | 0 |
 | [make-interfaces-feel-better](../modules/make-interfaces-feel-better/README.md) | stable | Design-engineering details that compound into polished interfaces. | - | 0 | 0 | 1 | 0 | 0 |

@@ -153,6 +153,8 @@ Rule files (`rules/*.md`) are the most common file type. Follow these convention
 
 6. **Scope stack-specific rules with `paths:` frontmatter.** A rule that only matters for one stack (Tailwind, Supabase, Cloudflare, test files) should start with a `paths:` block listing the globs it applies to; Claude Code then loads it only after a matching file is read, and it costs nothing at session start. Every rule without `paths:` loads into every session and every subagent, so keep those to one plain-sentence rule, the mechanism, and the facts (see `modules/rule-authoring/rules/rule-authoring.md`).
 
+7. **Make activity-specific guidance a skill.** Guidance that applies only while doing one thing (reviewing a diff, project intake, agent-facing design, advisor mode) belongs in a skill under `skills/<name>/SKILL.md`, whose description says when to load it. Claude Code reads only the description until the skill is needed.
+
 ## Module unit-test CI
 
 `.github/workflows/test.yml` runs `bash tests/run-all.sh`, every test in the repo, on both `ubuntu-latest` and `macos-latest`; macOS is ground truth, so green locally is not green on the runner.

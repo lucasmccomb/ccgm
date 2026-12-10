@@ -10,7 +10,7 @@ disable-model-invocation: true
 
 Capture a learning from the current task into `docs/solutions/{category}/{slug}.md` in the repo being worked on. The file is committed with the rest of the codebase, greppable by teammates and agents, and re-injected as grounding context on future `/xplan` and `/review` runs via the `learnings-researcher` agent.
 
-This is the team-shared counterpart to the personal `~/.claude/projects/.../memory/MEMORY.md` that the `self-improving` module writes. Both exist; neither replaces the other. Use personal memory for cross-repo patterns about your own working style. Use `docs/solutions/` for durable, per-repo facts that a teammate or a fresh agent session would want on hand.
+This is the team-shared counterpart to the personal learnings store (`~/.claude/learnings/`) that the `self-improving` module writes. Both exist; neither replaces the other. Use personal memory for cross-repo patterns about your own working style. Use `docs/solutions/` for durable, per-repo facts that a teammate or a fresh agent session would want on hand.
 
 ## When to Run
 

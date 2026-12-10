@@ -108,4 +108,4 @@ End with one of the four-state status tokens: `DONE`, `DONE_WITH_CONCERNS`, `BLO
 - Standalone on a diff with `git diff origin/main...HEAD | <this agent>`.
 - As part of a codebase spot-check before merging a feature that shifts the tool surface.
 
-See `modules/agent-native/rules/agent-native.md` for the full principles and `modules/agent-native/skills/agent-native-audit/SKILL.md` for the full-codebase scoring skill this reviewer complements.
+See `modules/agent-native/skills/agent-native/SKILL.md` for the full principles and `modules/agent-native/skills/agent-native-audit/SKILL.md` for the full-codebase scoring skill this reviewer complements.

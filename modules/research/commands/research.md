@@ -43,7 +43,7 @@ If no topic is provided, use AskUserQuestion to ask what to research.
 
 ### Menu-Gen Test (standalone mode only)
 
-When `/research` is invoked directly by the user (not called from xplan or another skill), apply the Menu-Gen Test before beginning research. See `modules/code-quality/rules/menu-gen-test.md`.
+When `/research` is invoked directly by the user (not called from xplan or another skill), apply the Menu-Gen Test before beginning research: load the `menu-gen-test` skill.
 
 Forcing question: **Could this be a single prompt + multimodal call instead of an app/script/feature?**
 

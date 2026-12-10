@@ -8,7 +8,7 @@ argument-hint: "[on | off | status] (bare /advisor toggles this session)"
 Put this session into (or take it out of) **advisor mode**: the main agent
 becomes a pure orchestrator that specs, delegates, reviews, and merges — and is
 mechanically blocked from implementing directly. The full contract lives in
-`~/.claude/rules/advisor-mode.md`.
+`~/.claude/skills/advisor-mode/SKILL.md`.
 
 State is **one flag file per session**: `~/.claude/advisor-mode/<session_id>`.
 Every command below acts on the current session only; other sessions keep

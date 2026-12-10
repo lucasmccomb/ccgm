@@ -8,7 +8,7 @@ disable-model-invocation: true
 
 # /agent-native-audit - Agent-Native Architecture Audit
 
-Score a codebase against the four agent-native principles defined in `modules/agent-native/rules/agent-native.md`. Produce a report with specific counts ("agent can do X of Y user actions"), named examples of violations, and concrete first-PR recommendations.
+Score a codebase against the four agent-native principles defined in `modules/agent-native/skills/agent-native/SKILL.md`. Produce a report with specific counts ("agent can do X of Y user actions"), named examples of violations, and concrete first-PR recommendations.
 
 The report is the output. The skill does not modify code.
 
@@ -76,7 +76,7 @@ If the codebase has no identifiable tool surface (no MCP server, no agent-facing
 Agent-native audit not applicable: no tool/primitive surface detected.
 This audit scores products that expose tools to agents. The scanned code
 appears to be {description}. If you intend this to be agent-native,
-start by exposing a tool surface - see modules/agent-native/rules/agent-native.md
+start by exposing a tool surface - see modules/agent-native/skills/agent-native/SKILL.md
 for design guidance.
 ```
 
@@ -86,7 +86,7 @@ Dispatch **eight agents in parallel** - two per principle. One agent per pair me
 
 > **Concurrency — avoid the 429 throttle.** Eight light `Explore` agents is at the safe ceiling for a single parallel wave — acceptable because they are cheap and scoped. Do NOT raise the count, and if you ever switch them to a heavier model / higher reasoning effort, split into two sequential waves of 4 (measure pass, then critique pass). Bursting more than ~5 heavy agents — or many more light ones — trips a server-side rate limit (`Server is temporarily limiting requests · Rate limited`) that fails the whole dispatch; if you hit it, launch as 4+4. See `~/.claude/rules/subagent-patterns.md` (Concurrency and Rate Limits).
 
-Pass paths, not file contents (see `modules/subagent-patterns/rules/subagent-patterns.md`). Each agent gets the triage summary, the principle text verbatim from `modules/agent-native/rules/agent-native.md`, and the scoped paths to analyze.
+Pass paths, not file contents (see `modules/subagent-patterns/rules/subagent-patterns.md`). Each agent gets the triage summary, the principle text verbatim from `modules/agent-native/skills/agent-native/SKILL.md`, and the scoped paths to analyze.
 
 Every agent prompt must end with:
 
@@ -357,6 +357,6 @@ Then a one-line terminal: `Audit complete.`
 
 ## Related
 
-- `modules/agent-native/rules/agent-native.md` - the four principles this skill audits against.
+- `modules/agent-native/skills/agent-native/SKILL.md` - the four principles this skill audits against.
 - `modules/subagent-patterns/rules/subagent-patterns.md` - the pass-paths-not-contents and skill-mode conventions this skill uses.
 - `modules/agent-native/agents/reviewers/agent-native-reviewer.md` - the persona for when this skill is invoked as one lens inside a broader `/ce-review` orchestration.

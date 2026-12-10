@@ -1,3 +1,9 @@
+---
+name: fix-first-review
+description: >
+  Output format for any review that proposes fixes to a diff: apply mechanical fixes and report them as AUTO-FIXED, and batch judgment calls into one NEEDS INPUT question. Load before writing the findings of /ce-review, the scope-drift skill, /review-pr, or any other diff review.
+---
+
 # Fix-First Review Output
 
 The reviewer applies mechanical fixes and batches taste calls into one question.

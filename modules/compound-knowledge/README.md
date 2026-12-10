@@ -8,7 +8,7 @@ CCGM ships two reflection stores; they are complementary, not competing.
 
 | | `self-improving` (personal) | `compound-knowledge` (team) |
 |---|---|---|
-| **Location** | `~/.claude/projects/.../memory/MEMORY.md` | `docs/solutions/` in the working repo |
+| **Location** | `~/.claude/learnings/{project-slug}/learnings.jsonl` | `docs/solutions/` in the working repo |
 | **Committed to git** | No | Yes |
 | **Scope** | Cross-repo, per-user | Per-repo, shared |
 | **What to capture** | User preferences, cross-repo gotchas, working style | Repo-specific bugs, patterns, conventions |

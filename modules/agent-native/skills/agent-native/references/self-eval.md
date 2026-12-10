@@ -1,10 +1,10 @@
 # Agent-Native Self-Eval / Red-Team Rubric
 
-A repeatable rubric for evaluating whether a surface is genuinely agent-native and resilient. Use it to self-audit a system you built, to review one you inherited, or as a consistent scoring standard when assessing agentic engineering work. It operationalizes the four principles in `agent-native.md` (parity, granularity, composability, emergent capability) into a measurable pass/fail procedure backed by parallel red-team probing.
+A repeatable rubric for evaluating whether a surface is genuinely agent-native and resilient. Use it to self-audit a system you built, to review one you inherited, or as a consistent scoring standard when assessing agentic engineering work. It operationalizes the four principles in the agent-native skill (parity, granularity, composability, emergent capability) into a measurable pass/fail procedure backed by parallel red-team probing.
 
 The format generalizes the Twitter-clone-for-agents pattern: build (or point at) a small social-feed system whose tools and surface satisfy the four principles, then dispatch N parallel red-team agents against the deployed surface. The system passes if no agent breaks it within a fixed budget and the parity/composability thresholds are met.
 
-Principles referenced: `agent-native.md`.
+Principles referenced: the agent-native skill's `SKILL.md`.
 Red-team dispatch: `subagent-patterns.md`.
 
 ---

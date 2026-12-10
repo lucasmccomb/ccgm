@@ -142,7 +142,7 @@ Flow:
 1. Run scope-drift audit.
 2. If any HIGH gating question is answered "block", stop and surface to user.
 3. Otherwise proceed to specialist reviews with the audit attached as context.
-4. Final review report starts with the Scope Drift Audit section, then the specialist findings in Fix-First format (see `rules/fix-first-review.md`).
+4. Final review report starts with the Scope Drift Audit section, then the specialist findings in Fix-First format (load the `fix-first-review` skill).
 
 ## Anti-Patterns
 

@@ -54,7 +54,7 @@
     },
     {
       "category": "patterns",
-      "description": "Principles and audit skill for building applications where an agent is a first-class user. Four principles (parity, granularity, composability, emergent capability) as a rule file, a self-eval / red-team rubric that scores a surface against those principles, plus /agent-native-audit that scores a codebase with specific counts and a reviewer persona for the unified review orchestrator.",
+      "description": "Principles and audit skill for building applications where an agent is a first-class user. Four principles (parity, granularity, composability, emergent capability) as a skill, a self-eval / red-team rubric inside it that scores a surface against those principles, plus /agent-native-audit that scores a codebase with specific counts and a reviewer persona for the unified review orchestrator.",
       "name": "agent-native",
       "source": "./agent-native",
       "tags": [
@@ -356,7 +356,7 @@
     },
     {
       "category": "workflow",
-      "description": "Team-shared learnings in docs/solutions/. After solving a non-trivial problem, /compound writes a structured markdown doc with YAML frontmatter that later /xplan and /review runs re-inject as grounding. Counterpart to self-improving's personal MEMORY.md.",
+      "description": "Team-shared learnings in docs/solutions/. After solving a non-trivial problem, /compound writes a structured markdown doc with YAML frontmatter that later /xplan and /review runs re-inject as grounding. Counterpart to self-improving's personal learnings store.",
       "name": "compound-knowledge",
       "source": "./compound-knowledge",
       "tags": [
@@ -867,7 +867,7 @@
     },
     {
       "category": "workflow",
-      "description": "Meta-learning system with a structured JSONL learnings store (confidence decay, staleness, prompt-injection-filtered), automated reflection triggers, and hooks that fire at key moments (PR merge, context compaction, debugging failures). Replaces narrative MEMORY.md with a queryable, token-budgeted store while keeping MEMORY.md as a rendered index.",
+      "description": "Meta-learning system with a structured JSONL learnings store (confidence decay, staleness, prompt-injection-filtered), automated reflection triggers, and hooks that fire at key moments (PR merge, context compaction, debugging failures). A queryable, token-budgeted store for generalized patterns, kept separate from Claude Code's auto-memory.",
       "name": "self-improving",
       "source": "./self-improving",
       "tags": [

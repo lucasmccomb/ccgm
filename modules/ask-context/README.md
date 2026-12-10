@@ -36,7 +36,7 @@ On Claude Code 2.1.267 with Claude Fable 5.1 (verified 2026-09-09 against the ra
 | File | Type | Description |
 |------|------|-------------|
 | `hooks/ask-context-gate.py` | hook | The PreToolUse gate (dependency-free, stdlib only) |
-| `rules/ask-context.md` | rule | The visibility model, required ask pattern, banned phrasings, re-ask protocol |
+| `rules/ask-context.md` | rule | The rule, the facts the AskUserQuestion description and the gate's block message do not give, and the gate's three checks |
 | `settings.partial.json` | config (merge) | PreToolUse wiring for AskUserQuestion |
 
 ## Manual Installation

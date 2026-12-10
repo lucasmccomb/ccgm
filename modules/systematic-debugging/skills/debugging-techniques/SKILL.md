@@ -161,7 +161,7 @@ When an agent produces unexpected output, the productive question is not "why di
 
 Two cases follow directly:
 
-**The task is in-circuit.** The model has dense RL training on this domain (code, math, structured transformation). Output quality is high. Trust it; verify mechanically. See `in-the-circuits.md`.
+**The task is in-circuit.** The model has dense RL training on this domain (code, math, structured transformation). Output quality is high. Trust it; verify mechanically.
 
 **The task is out-of-circuit.** The model is operating outside its RL distribution. Output may be fluent but unreliable. This is not stubbornness. It is what Karpathy described when trying to prompt a model to simplify nanoGPT: *"you feel like you're outside of the RL circuits... you're pulling teeth... it's not light speed."* The fix is not more pressure — it is more examples, more structure, fine-tuning, or escalation to a human.
 
@@ -180,7 +180,7 @@ The distinction collapses when you mistake out-of-circuit failure for defiance. 
 
 When the model resists or produces degraded output:
 
-1. **Name the circuit** — is this in-circuit or out-of-circuit? (`in-the-circuits.md`)
+1. **Name the circuit** — is this in-circuit or out-of-circuit?
 2. **Add structure** — more examples, a clearer schema, explicit output format
 3. **Reduce scope** — a smaller, more verifiable subtask is more likely to be in-circuit
 4. **Escalate** — if the domain genuinely lacks RL coverage, fine-tuning or human review is the right intervention, not prompt pressure
@@ -192,8 +192,6 @@ This rule is explicitly a framing rule, not a procedure. Karpathy himself noted 
 It does not replace `systematic-debugging.md`. That is the procedure. This is the model that makes the procedure legible.
 
 ### Relationship to Neighboring Rules
-
-**`in-the-circuits.md`** — The sister rule. Classifies the task as in-circuit or out-of-circuit at task start. `animals-vs-ghosts` explains *why* the classification matters; `in-the-circuits` explains *how* to make it.
 
 **`systematic-debugging.md`** — The procedural backbone. Root-cause investigation, phase discipline, three-strike rule. `animals-vs-ghosts` is the mental model layer that contextualizes why "adding pressure" never appears in those phases.
 

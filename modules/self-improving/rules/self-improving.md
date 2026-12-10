@@ -9,7 +9,7 @@ Learn from every task: extract reusable patterns and record them in the learning
 3. **Record** confirmed patterns in the schema-validated JSONL store at `~/.claude/learnings/{project-slug}/learnings.jsonl`. Search first (`ccgm-learnings-search --query "<topic>"`); if the pattern exists, reinforce it with `ccgm-learnings-log verify <id>` instead of duplicating it. Otherwise add it with `ccgm-learnings-log`.
 4. **Consolidate** periodically with `/consolidate`: duplicates and contradictions, superseded patterns (`contradict <id>` or `deprecate <id>`), entries whose `files[]` anchors no longer exist, entries below the confidence threshold.
 
-The `learnings-store` skill has the schema, type vocabulary, confidence decay, supersede chains, and sync and rollback commands. `MEMORY.md` remains a human-readable index that `/reflect` dual-writes; the JSONL is the source of truth.
+The `learnings-store` skill has the schema, type vocabulary, confidence decay, supersede chains, and sync and rollback commands. Claude Code's auto-memory (`~/.claude/projects/*/memory/`) belongs to the harness and holds facts about the user, the project and references, under the harness's own instructions. The JSONL store holds generalized engineering patterns. Neither writes into the other.
 
 ## When to Reflect
 

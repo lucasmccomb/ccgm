@@ -1,3 +1,9 @@
+---
+paths:
+  - "**/.env.clone"
+  - "**/.claude/multi-agent-system.md"
+  - "**/.claude/port-registry.json"
+---
 # Parallel Work Preference
 
 When a task involves multiple independent issues or work items, spawn parallel agents. On a single machine, isolate each agent in its own git worktree (`isolation: "worktree"`): created per unit of work, torn down when that unit merges. Worktrees share the parent `.git`, reclaim disk on teardown, and each has its own index and HEAD, so parallel builds and commits never collide. See the `git-worktrees` skill and `subagent-patterns.md`.

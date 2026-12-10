@@ -116,8 +116,9 @@ if [[ -n "${CUSTOM_PROMPT}" ]]; then
   PROMPT="${CUSTOM_PROMPT}"
 else
   PROMPT="You are an autonomous Claude Code agent. Work on GitHub issue #${ISSUE_NUMBER}: ${ISSUE_TITLE}. \
-Create a branch named ${BRANCH}, implement the changes with tests, and create a PR that closes #${ISSUE_NUMBER}. \
-Follow the repo's CLAUDE.md instructions. Commit with message format: #${ISSUE_NUMBER}: description."
+Create a branch named ${BRANCH} and never push to main, implement the changes with tests, and create a PR that closes #${ISSUE_NUMBER}. \
+Follow the repo's CLAUDE.md instructions. Commit after each significant change so the work survives a lost VM, \
+with message format: #${ISSUE_NUMBER}: description."
 fi
 
 # ---------------------------------------------------------------------------

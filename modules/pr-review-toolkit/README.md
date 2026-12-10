@@ -21,9 +21,9 @@ A playbook the agent follows at the start of any PR review:
 - Gate only on HIGH items via a single `AskUserQuestion`
 - Emit a `plan-delivery-gap` learning line for HIGH findings
 
-### `rules/fix-first-review.md`
+### `skills/fix-first-review/SKILL.md`
 
-A global review format rule:
+A review output format, loaded when a review writes its findings:
 
 - Every finding is either `AUTO-FIXED` (mechanical, applied immediately) or `NEEDS INPUT` (taste, batched)
 - Fix-First heuristic: five one-line checks that decide the bucket
@@ -33,13 +33,9 @@ A global review format rule:
 ## Manual Installation
 
 ```bash
-# Skill
-mkdir -p ~/.claude/skills/scope-drift
+mkdir -p ~/.claude/skills/scope-drift ~/.claude/skills/fix-first-review
 cp skills/scope-drift/SKILL.md ~/.claude/skills/scope-drift/SKILL.md
-
-# Rule
-mkdir -p ~/.claude/rules
-cp rules/fix-first-review.md ~/.claude/rules/fix-first-review.md
+cp skills/fix-first-review/SKILL.md ~/.claude/skills/fix-first-review/SKILL.md
 ```
 
 ## Files
@@ -47,17 +43,17 @@ cp rules/fix-first-review.md ~/.claude/rules/fix-first-review.md
 | File | Target | Description |
 |------|--------|-------------|
 | `skills/scope-drift/SKILL.md` | `~/.claude/skills/scope-drift/SKILL.md` | Intent-versus-diff audit skill |
-| `rules/fix-first-review.md` | `~/.claude/rules/fix-first-review.md` | Two-bucket output format rule |
+| `skills/fix-first-review/SKILL.md` | `~/.claude/skills/fix-first-review/SKILL.md` | Two-bucket output format |
 
 ## Relationship to the External Plugin
 
-The external `pr-review-toolkit@claude-plugins-official` plugin provides the `/pr-review-toolkit:review-pr` command and six specialist agents. This CCGM module does not replace it; it installs additional guidance that the agent reads at session start (the rule) or invokes on demand (the skill).
+The external `pr-review-toolkit@claude-plugins-official` plugin provides the `/pr-review-toolkit:review-pr` command and six specialist agents. This CCGM module does not replace it; it installs two skills the agent loads on demand.
 
 When running `/pr-review-toolkit:review-pr`, the agent should:
 
 1. Invoke the `scope-drift` skill first
 2. Run the external plugin's specialists
-3. Format the combined output per `fix-first-review.md`
+3. Format the combined output per the `fix-first-review` skill
 
 ## Source
 

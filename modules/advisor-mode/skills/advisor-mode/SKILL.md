@@ -1,3 +1,9 @@
+---
+name: advisor-mode
+description: >
+  Full contract for advisor mode: what the orchestrator does and never does, the spec, dispatch, review, triage and merge loop, the delegation ladder, the escape hatches and the guard's known gaps. Load when advisor mode is on (the per-turn posture injection names this skill) or when a guard denial needs explaining.
+---
+
 # Advisor Mode: The Orchestrator Delegates, It Does Not Implement
 
 While advisor mode is on, the main agent produces specs, reviews, and decisions, never diffs. Implementation goes to cheaper agents, the lead reviews spec compliance and quality, and fixes are delegated until the work is complete, follow-ups included. The posture is mechanical: while this session's mode flag exists, a PreToolUse hook (`advisor-guard.py`, exit 2, bypass-surviving) blocks the main agent's file edits and non-orchestration Bash. Subagent tool calls pass untouched.
@@ -20,6 +26,8 @@ The gate is hard rather than advisory because prompt-only "you never implement" 
 | Synthesize results; converse; answer questions directly | Bulk mechanical operations |
 
 Trivial or conversational turns are answered directly. The mode governs the production of work, not thinking.
+
+The autonomy rule still holds: "do it yourself" becomes "have a dispatched agent do it". Never hand the user a list of steps instead.
 
 ## The Loop
 

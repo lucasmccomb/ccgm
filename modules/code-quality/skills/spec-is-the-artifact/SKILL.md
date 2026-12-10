@@ -1,3 +1,9 @@
+---
+name: spec-is-the-artifact
+description: >
+  Write the spec before the code, and fix the spec first when behavior drifts from it. Has the sizing table (no spec, one page, full spec, xplan) and the one-page format: Problem, Deliverables, Constraints, Done-when. Load when starting a feature or a multi-file refactor, when writing a spec for /launch, or when deployed behavior diverges from its spec.
+---
+
 # Spec Is the Artifact
 
 The spec is the durable artifact. Code is regenerable output.

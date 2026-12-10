@@ -11,9 +11,8 @@
     "rules/latent-vs-deterministic.md": { "target": "rules/latent-vs-deterministic.md", "type": "rule", "template": false },
     "rules/completeness.md": { "target": "rules/completeness.md", "type": "rule", "template": false },
     "rules/receiving-code-review.md": { "target": "rules/receiving-code-review.md", "type": "rule", "template": false },
-    "rules/in-the-circuits.md": { "target": "rules/in-the-circuits.md", "type": "rule", "template": false },
-    "rules/spec-is-the-artifact.md": { "target": "rules/spec-is-the-artifact.md", "type": "rule", "template": false },
-    "rules/menu-gen-test.md": { "target": "rules/menu-gen-test.md", "type": "rule", "template": false }
+    "skills/spec-is-the-artifact/SKILL.md": { "target": "skills/spec-is-the-artifact/SKILL.md", "type": "skill", "template": false },
+    "skills/menu-gen-test/SKILL.md": { "target": "skills/menu-gen-test/SKILL.md", "type": "skill", "template": false }
   },
   "tags": ["code-quality", "testing", "security", "standards"],
   "configPrompts": []
