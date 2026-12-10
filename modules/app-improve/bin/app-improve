@@ -38,7 +38,7 @@ _HERE = _CLI.resolve().parent
 # Installed layout: ~/.claude/bin and ~/.claude/lib/app_improve/{widget,templates}.
 sys.path.insert(0, str(_HERE.parent / "lib"))
 
-from app_improve import checks, config, github, gitutil, queue, registry, runner, server  # noqa: E402
+from app_improve import checks, config, github, gitutil, paths, queue, registry, runner, server  # noqa: E402
 from app_improve.pipeline import JOB_ID_RE, github_slug  # noqa: E402
 from app_improve.settings import KEYCHAIN_ITEM  # noqa: E402
 
@@ -353,15 +353,13 @@ def plan_init(args):
                           "pass --app-dir to match it")
         notes.append(f"{config.FILENAME} already exists; left as is")
     else:
-        app_id = args.id or app_id_for(root)
-        cfg = config.validate(build_config(app_id, app_dir, pm, root))
-        body = json.dumps(build_config(app_id, app_dir, pm, root), indent=2) + "\n"
+        raw = build_config(args.id or app_id_for(root), app_dir, pm, root)
+        cfg = config.validate(raw)
+        body = json.dumps(raw, indent=2) + "\n"
         actions.append(("write", cfg_path, body, f"write {config.FILENAME}"))
         if not cfg["checks"]:
             notes.append("no lint, typecheck or test script found: checks is empty, so nothing gates a change")
     app_id = cfg["id"]
-    if not config.ID_RE.match(app_id):
-        raise Refused(f"app id {app_id!r} is not valid; pass --id")
 
     for src in widget_src:
         dest = dest_dir / src.name
@@ -394,8 +392,6 @@ def plan_init(args):
 
 
 def cmd_init(args):
-    if args.land != "pr-review":
-        raise Refused("init only sets land to pr-review; use enable-dev-tree later")
     root, app_dir, actions, notes = plan_init(args)
     for note in notes:
         print(f"note: {note}")
@@ -576,11 +572,10 @@ def cmd_status(args):
 def resolve_tools():
     """Absolute paths of claude, gh and git, or raise Refused naming the missing one."""
     try:
-        tools = {"claude": runner.resolve_claude_bin(), "gh": github.resolve_gh_bin(),
-                 "git": server.resolve_git_bin()}
+        return {"claude": runner.resolve_claude_bin(), "gh": github.resolve_gh_bin(),
+                "git": server.resolve_git_bin()}
     except (runner.RunnerError, github.GitHubError, server.DaemonError) as exc:
         raise Refused(str(exc)) from None
-    return tools
 
 
 def launch_path(tools):
@@ -721,7 +716,7 @@ def check_keychain():
 def check_sandbox():
     home = Path.home()
     probe = None
-    for rel in checks.SECRET_PATHS:
+    for rel in paths.SECRET_PATHS:
         p = home / rel
         if p.is_dir():
             try:
@@ -928,10 +923,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         return args.func(args)
-    except Refused as exc:
-        print(f"app-improve {args.cmd}: {exc}", file=sys.stderr)
-        return 1
-    except (config.ConfigError, registry.RegistryError) as exc:
+    except (Refused, config.ConfigError, registry.RegistryError) as exc:
         print(f"app-improve {args.cmd}: {exc}", file=sys.stderr)
         return 1
 
