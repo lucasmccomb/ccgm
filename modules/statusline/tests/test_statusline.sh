@@ -110,5 +110,19 @@ contains "ctx shown at 90%% used" "$OUT" "ctx:90%"
 absent "no compact warning at 50%% remaining" "$(render "$(printf '{"model":{"display_name":"Opus 4.8"},"cwd":"%s","context_window":{"remaining_percentage":50}}' "$TMPHOME")" "$TMPHOME")" "COMPACT SOON"
 
 echo ""
+echo "=== statusline: dreaming health ==="
+DREAM_HOME="$(mktemp -d)"
+mkdir -p "$DREAM_HOME/.claude/dreaming/state"
+dream_render() {  # $1 = status
+  printf '{"status":"%s"}' "$1" > "$DREAM_HOME/.claude/dreaming/state/health.json"
+  render "$(printf '{"model":{"display_name":"Opus 4.8"},"cwd":"%s"}' "$TMPHOME")" "$DREAM_HOME"
+}
+contains "red pipeline shows dream:red" "$(dream_render red)" "dream:red"
+contains "yellow pipeline shows dream:yellow" "$(dream_render yellow)" "dream:yellow"
+absent "green pipeline shows nothing" "$(dream_render green)" "dream:"
+absent "no health file shows nothing" "$(render "$(printf '{"model":{"display_name":"Opus 4.8"},"cwd":"%s"}' "$TMPHOME")" "$TMPHOME")" "dream:"
+rm -rf "$DREAM_HOME"
+
+echo ""
 echo "  Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

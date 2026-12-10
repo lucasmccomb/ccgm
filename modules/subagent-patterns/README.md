@@ -36,8 +36,7 @@ cp hooks/task-completed-check.py ~/.claude/hooks/task-completed-check.py
 chmod +x ~/.claude/hooks/subagent-stop-check.py
 chmod +x ~/.claude/hooks/task-completed-check.py
 
-# Merge settings.partial.json into ~/.claude/settings.json
-# Add the relevant hook wiring from settings.partial.json
+# The two hooks are not registered in settings.json; they are deleted in a later change.
 ```
 
 ## Files
@@ -50,4 +49,4 @@ chmod +x ~/.claude/hooks/task-completed-check.py
 | `agents/code-quality-reviewer.md` | Stage 2 reviewer - refuses to run unless Stage 1 returned DONE; checks project patterns, edge cases, simplicity |
 | `hooks/subagent-stop-check.py` | SubagentStop hook that verifies subagent returns a valid four-state status before returning control |
 | `hooks/task-completed-check.py` | PostToolUse hook that nudges the dispatcher to verify subagent artifacts before accepting DONE |
-| `settings.partial.json` | Hook wiring configuration to merge into settings.json |
+| `settings.partial.json` | Empty settings fragment; the two hooks above are no longer registered |

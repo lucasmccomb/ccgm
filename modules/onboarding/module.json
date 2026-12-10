@@ -6,11 +6,6 @@
   "scope": ["global"],
   "dependencies": [],
   "files": {
-    "commands/onboarding.md": {
-      "target": "commands/onboarding.md",
-      "type": "command",
-      "template": false
-    },
     "skills/onboarding/SKILL.md": {
       "target": "skills/onboarding/SKILL.md",
       "type": "skill",
@@ -22,6 +17,6 @@
       "template": false
     }
   },
-  "tags": ["onboarding", "documentation", "inventory", "command", "skill"],
+  "tags": ["onboarding", "documentation", "inventory", "skill"],
   "configPrompts": []
 }

@@ -246,7 +246,6 @@ expected_files=(
   "commands/commit.md"
   "commands/xplan.md"
   "multi-agent-system.md"
-  "github-repo-protocols.md"
 )
 
 for ef in "${expected_files[@]}"; do

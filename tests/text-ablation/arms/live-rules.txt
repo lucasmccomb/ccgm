@@ -13,7 +13,6 @@ confusion-protocol.md
 copy-paste-output.md
 frontend-css.md
 git-workflow.md
-github-protocols.md
 human-context.md
 latent-vs-deterministic.md
 live-testing-guard.md

@@ -11,8 +11,7 @@ _backup_legacy_paths() {
     "rules" \
     "commands" \
     "hooks" \
-    "multi-agent-system.md" \
-    "github-repo-protocols.md"
+    "multi-agent-system.md"
 }
 
 # --- Resolve the CCGM modules directory ---

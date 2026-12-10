@@ -52,7 +52,6 @@ Hooks are registered in `settings.json` under the `hooks` key. Each hook specifi
 | `enforce-git-workflow.py` | hooks | - |
 | `enforce-issue-workflow.py` | hooks | UserPromptSubmit |
 | `failure-logger.py` | autoheal | PostToolUseFailure |
-| `inject-preamble.py` | commands-preamble | UserPromptSubmit |
 | `instructions-loaded-log.py` | relevance-injection | InstructionsLoaded |
 | `learnings-inject.py` | self-improving | SessionStart |
 | `live-testing-gate.py` | live-testing-guard | PreToolUse |
@@ -68,9 +67,9 @@ Hooks are registered in `settings.json` under the `hooks` key. Each hook specifi
 | `reflection-trigger.py` | self-improving | PostToolUse |
 | `relevance-inject.py` | relevance-injection | SessionStart |
 | `session-log-ingest.py` | session-log | SessionEnd, SessionStart |
-| `subagent-stop-check.py` | subagent-patterns | SubagentStop |
+| `subagent-stop-check.py` | subagent-patterns | - |
 | `sync-ccgm-canonical.py` | hooks | PostToolUse |
-| `task-completed-check.py` | subagent-patterns | TaskCompleted |
+| `task-completed-check.py` | subagent-patterns | - |
 | `user-correction-detector.py` | autoheal | UserPromptSubmit |
 <!-- /ccgm:generated hooks-table -->
 
@@ -512,20 +511,6 @@ Fires only when `source == "startup"`. It stays silent on `resume` on purpose, s
 **Also does**: prunes handoffs older than 30 days for the current repo, opportunistically.
 
 **Gated by**: `CCGM_AUTO_STARTUP` in `~/.claude/.ccgm.env`. Disable by setting it to `false` or removing it.
-
----
-
-### inject-preamble.py
-
-**Type**: UserPromptSubmit
-**Module**: commands-preamble
-**Can block**: No (context injection only)
-
-Experimental, opt-in, off by default. Prepends a compact preamble of iron-law principles to slash-command prompts.
-
-Rules in `~/.claude/rules/` cover the main conversation thread, but a slash command expands into its own context and can drift from principles that should be active from the first token rather than whenever the agent next rereads `CLAUDE.md`. This hook puts a distilled version in front of the command at invocation time.
-
-**Enable**: `touch ~/.claude/preamble.enabled`. Remove that file to disable; without it the hook exits silently and the prompt is unchanged. Content lives at `~/.claude/preamble/preamble.md` and is read at runtime, so edits take effect with no rebuild.
 
 ---
 

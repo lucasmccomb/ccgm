@@ -23,7 +23,7 @@ Modular configuration system for [Claude Code](https://docs.anthropic.com/en/doc
 
 ## What is CCGM?
 
-CCGM is a curated collection of <!-- ccgm:generated module-count -->87<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
+CCGM is a curated collection of <!-- ccgm:generated module-count -->84<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
 
 Each module is self-contained with its own README, so you can also [copy individual files manually](#manual-installation) without the installer.
 
@@ -132,9 +132,9 @@ For a quick install with a preset:
 |--------|---------|----------|
 | **minimal** | 3 modules | Trying CCGM for the first time, or environments where you want light-touch guidance with no hooks or settings changes. |
 | **standard** | 17 modules | Most individual developers. The recommended starting point. |
-| **team** | 22 modules | Teams with shared repositories who want consistent practices across contributors. |
-| **cloud-agent** | 56 modules | Running CCGM on headless cloud VMs that dispatch parallel agents to work on GitHub issues. |
-| **full** | 83 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |
+| **team** | 21 modules | Teams with shared repositories who want consistent practices across contributors. |
+| **cloud-agent** | 55 modules | Running CCGM on headless cloud VMs that dispatch parallel agents to work on GitHub issues. |
+| **full** | 81 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |
 <!-- /ccgm:generated readme-presets -->
 
 ### Other install options
@@ -179,7 +179,6 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 |--------|----------|----------|-------------|--------------|
 | **adversarial-review** | workflow | `/adrev` | Adversarial review of plans and artifacts with personal lead review by default and bounded opposite-provider review on explicit request. | subagent-patterns, cross-agent-review |
 | **advisor-mode** | workflow | `/advisor` | Session posture for expensive orchestrator models (Fable/Opus): /advisor puts the main agent into a delegation-only mode - it writes specs, dispatches cheaper implementer agents, personally reviews… | settings, subagent-patterns |
-| **agent-manager** [DEPRECATED] | workflow | `/agents` | [DEPRECATED] Go-based terminal UI for managing Claude Code agent processes via tmux panes. | multi-agent |
 | **agent-native** | patterns | `/agent-native-audit` | Principles and audit skill for building applications where an agent is a first-class user. | subagent-patterns |
 | **app-improve** [BETA] | workflow | `/app-improve-init` | An 'Improve this app' box for the owner's own Vite dev apps: press a hotkey, describe a change, and a sandboxed Claude Code job builds it in a git worktree, runs the app's checks in a sandbox, and… | - |
 | **argus** | workflow | `/argus` | /argus - a closed-loop visual-ATDD harness where the agent develops UI against a per-feature design spec and signs off on its own work (functional AND visual) by grounding every judgment in… | subagent-patterns |
@@ -199,8 +198,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **code-quality** | patterns | - | Code standards, testing requirements, error handling patterns, security practices, build verification, and living documents maintenance. | - |
 | **commands-core** | commands | `/commit`, `/cpm`, `/cpm`, `/ghi`, `/gs`, `/pr`, `/pr-description` | Essential slash commands: /commit, /pr, /cpm (commit-PR-merge), /gs (git status), /ghi (create issue). | - |
 | **commands-extra** | commands | `/audit`, `/audit`, `/checkpoint`, `/freeze`, `/guard`, `/promote-rule`, `/pwv`, `/unfreeze`, `/walkthrough` | Additional slash commands: /audit (codebase audit), /pwv (Playwright visual verify), /walkthrough (step-by-step guide), /promote-rule (promote repo rules to global), /freeze + /unfreeze + /guard… | - |
-| **commands-preamble** | workflow | - | Experimental UserPromptSubmit hook that injects a compact preamble of iron-law principles (Confusion Protocol, Completeness, Evidence Before Claims, Root Cause Before Fix) at the start of… | settings, autonomy, code-quality |
-| **commands-utility** | commands | `/ccgm-sync`, `/cws-submit`, `/user-test` | Utility commands and scripts: /cws-submit, /ccgm-sync (reverse-sync local config to CCGM), /user-test, statusline, agent-team launcher. | - |
+| **commands-utility** | commands | `/ccgm-sync`, `/cws-submit`, `/user-test` | Utility commands and scripts: /cws-submit, /ccgm-sync (reverse-sync local config to CCGM), /user-test, agent-team launcher. | - |
 | **common-mistakes** | patterns | - | 8 battle-tested anti-patterns to avoid: shallow directory exploration, dependency blindness, ESLint Fast Refresh, and more. | - |
 | **compound-knowledge** | workflow | `/compound`, `/compound-refresh`, `/compound-reproject` | Team-shared learnings in docs/solutions/. | skill-authoring |
 | **copycat** | commands | `/copycat` | /copycat - analyze external Claude Code config repos to find useful patterns, rules, and techniques worth adopting into CCGM | - |
@@ -217,7 +215,6 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **git-workflow** | core | - | Git workflow rules: sync before history changes, rebase by default, post-merge cleanup, PR template detection, no AI attribution in commits. | git-worktrees |
 | **git-worktrees** | workflow | `/git-worktrees`, `/worktree-finish`, `/worktree-start`, `/worktree-sweep` | Git worktrees as the default isolation for parallel sub-agent delegation on one machine, with a safe janitor that enforces teardown so worktrees never silently fill the disk. | - |
 | **githooks** | workflow | - | ccgm-githooks writes pre-commit, commit-msg and pre-push dispatchers into a repo. | - |
-| **github-protocols** | workflow | - | GitHub repository management protocols: issue-first workflow, PR conventions, label taxonomy, code review standards. | - |
 | **global-claude-md** | core | - | Slim global CLAUDE.md that serves as the root configuration reference. | - |
 | **hooks** | core | - | Python hooks that enforce git workflow rules: issue-first workflow, commit message format, branch protection, and auto-approval for file operations. | settings, git-worktrees |
 | **ideate** | commands | `/ideate` | /ideate - structured ideation framework. | - |
@@ -228,7 +225,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **mcp-development** | tech-specific | - | Guide for building Model Context Protocol servers: project structure, tool design, error handling, testing with MCP Inspector, and evaluation patterns. | - |
 | **model-vetting** | core | `/model-vetting` | Security vetting gate for new AI models: before any open-weights or hosted model is integrated into the Claude Code harness or local dev system, verify weights provenance and integrity, file-format… | - |
 | **multi-agent** | workflow | `/handoff`, `/mawf`, `/workspace-setup` | Multi-clone architecture for parallel agent work with issue claiming, port allocation, and the /mawf workflow command. | startup-dashboard, hooks |
-| **onboarding** | commands | `/onboarding`, `/onboarding` | /onboarding - analyzes a repository and generates a structured ONBOARDING.md (architecture, dev setup, key commands, test workflow, glossary). | - |
+| **onboarding** | commands | `/onboarding` | /onboarding - analyzes a repository and generates a structured ONBOARDING.md (architecture, dev setup, key commands, test workflow, glossary). | - |
 | **orrery** | commands | `/orrery` | /orrery - deep-dives any codebase with parallel read-only scout agents and generates an interactive, zoomable, embeddable system-design map as one self-contained HTML file: 4 zoom tiers (landscape… | - |
 | **output-formatting** | patterns | `/explain`, `/output-medium` | Output formatting for text addressed to the operator: copy-pasteable content goes in fenced code blocks, and a medium ladder (prose, diagram, page, video) picks the lowest medium that carries the… | - |
 | **output-styles** | patterns | - | Packages the always-on TONE rules (terse communication, autonomous execution, copy-paste formatting) as Claude Code output styles — a system-prompt layer fixed at session start and prompt-cached —… | - |
@@ -373,9 +370,9 @@ The `docs/` directory contains comprehensive documentation:
 |----------|-------------|
 | [Getting Started](docs/getting-started.md) | Installation walkthrough, first session, prerequisites |
 | [Install via Agent](docs/install-via-agent.md) | Per-preset paste-blocks and how to dry-run them safely |
-| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->87<!-- /ccgm:generated module-count --> modules |
-| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->111<!-- /ccgm:generated command-count --> slash commands and skills |
-| [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->41<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
+| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->84<!-- /ccgm:generated module-count --> modules |
+| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->110<!-- /ccgm:generated command-count --> slash commands and skills |
+| [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->40<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
 | [Presets](docs/presets.md) | Preset breakdowns and recommendations |
 | [Installer](docs/installer.md) | How the installer works, updating, uninstalling |
 | [Configuration](docs/configuration.md) | Customization, template variables, settings overrides |

@@ -1,1 +1,0 @@
-../../lib/statusline.sh

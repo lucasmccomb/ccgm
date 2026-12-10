@@ -57,7 +57,7 @@ If your module is broadly useful, add its name to the appropriate preset arrays 
 - `standard.json` - Modules most users will want
 - `full.json` - All stable modules (your module belongs here unless its `module.json` status is `beta` or `deprecated`)
 - `team.json` - Modules useful for team workflows
-- `cloud-agent.json` - Modules needed for remote/cloud agent VMs (includes `cloud-dispatch`; the deprecated `agent-manager` is not bundled)
+- `cloud-agent.json` - Modules needed for remote/cloud agent VMs (includes `cloud-dispatch`)
 
 ### 6. Run tests
 

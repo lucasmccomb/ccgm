@@ -1,6 +1,6 @@
 # Onboarding Generator
 
-Generates a structured `ONBOARDING.md` for any repository from a language-aware code inventory. Ships a thin `/onboarding` slash command, a skill with strict voice rules, and the inventory script the skill depends on.
+Generates a structured `ONBOARDING.md` for any repository from a language-aware code inventory. Ships the `onboarding` skill (invoked as `/onboarding`), which holds the voice rules, and the inventory script it depends on.
 
 The output is orientation for contributors (human or agent), not end-user documentation. Always regenerates from scratch.
 
@@ -8,7 +8,6 @@ The output is orientation for contributors (human or agent), not end-user docume
 
 | Source | Target | Purpose |
 |--------|--------|---------|
-| `commands/onboarding.md` | `commands/onboarding.md` | `/onboarding` slash command entry point |
 | `skills/onboarding/SKILL.md` | `skills/onboarding/SKILL.md` | Voice rules, section contract, sanity checklist |
 | `scripts/inventory.mjs` | `scripts/inventory.mjs` | Node script producing JSON inventory (languages, frameworks, entry points, scripts, docs, infra, monorepo) |
 
@@ -69,12 +68,8 @@ The script is bounded (depth 4, ignores `node_modules`, `.git`, `dist`, build ou
 ## Manual Installation
 
 ```bash
-mkdir -p ~/.claude/commands
 mkdir -p ~/.claude/skills/onboarding
 mkdir -p ~/.claude/scripts
-
-cp modules/onboarding/commands/onboarding.md \
-   ~/.claude/commands/onboarding.md
 
 cp modules/onboarding/skills/onboarding/SKILL.md \
    ~/.claude/skills/onboarding/SKILL.md
