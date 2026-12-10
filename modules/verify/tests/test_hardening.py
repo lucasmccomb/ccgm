@@ -698,7 +698,9 @@ def uv_lock(pkgs, project_deps=()):
         version, deps = entry[0], entry[1]
         source = entry[2] if len(entry) > 2 else '{ registry = "https://pypi.org/simple" }'
         out += ["[[package]]", f'name = "{name}"', f'version = "{version}"', f"source = {source}",
-                "dependencies = [" + ", ".join(f'{{ name = "{d}" }}' for d in deps) + "]",
+                "dependencies = [" + ", ".join(
+                    f'{{ name = "{d[0]}", marker = "{d[1]}" }}' if isinstance(d, tuple)
+                    else f'{{ name = "{d}" }}' for d in deps) + "]",
                 f'sdist = {{ url = "https://files.pythonhosted.org/packages/{name}-{version}.tar.gz", '
                 f'hash = "sha256:{name}{version}" }}', ""]
     return "\n".join(out) + "\n"
@@ -802,9 +804,10 @@ class LockfileTests(LockfileCase):
                  "tiny": ("2.0.0", {"@scope/tinier": "^1"}), "@scope/tinier": ("1.0.0", {})}
         self.assert_passes(self.npm_case(after))
 
-    def test_unrelated_new_or_changed_package_is_weakening(self):
+    def test_new_install_path_passes_and_changed_existing_path_is_weakening(self):
+        # A new registry entry at a new path may be added; it cannot change what is installed.
         after = {**self.BASE_NPM, "left-pad": ("1.3.0", {}), "stray": ("1.0.0", {})}
-        self.assert_lockfile_weakened(self.npm_case(after), "package-lock.json")
+        self.assert_passes(self.npm_case(after))
         base = {**self.BASE_NPM, "other": ("1.0.0", {})}
         manifest = json.dumps({"name": "x", "dependencies": {}}) + "\n"
         r = self.change({"package.json": manifest, "package-lock.json": npm_lock(base)},
@@ -995,6 +998,124 @@ class LockfileIdentityTests(LockfileRawCase):
             self.assert_lockfile_weakened(self.uv_raw(extra_after=member), "uv.lock")
         with self.subTest("project version changed"):
             self.assert_lockfile_weakened(self.uv_raw(project_version="0.2.0"), "uv.lock")
+
+
+class LockfileWholeEntryTests(LockfileRawCase):
+    """Review of #1262: whole lockfile entries are compared, npm keyed by install path."""
+
+    MOCHA = {"version": "10.8.2", "resolved": f"{NPM}/mocha/-/mocha-10.8.2.tgz",
+             "integrity": "sha512-m", "bin": {"mocha": "bin/mocha.js", "_mocha": "bin/_mocha"}}
+    JS_YAML = {"version": "4.1.0", "resolved": f"{NPM}/js-yaml/-/js-yaml-4.1.0.tgz",
+               "integrity": "sha512-j", "bin": {"js-yaml": "bin/js-yaml.js"}}
+    DEBUG = {"version": "4.3.7", "resolved": f"{NPM}/debug/-/debug-4.3.7.tgz",
+             "integrity": "sha512-d", "dependencies": {"ms": "^2.1.3"}}
+
+    def test_bin_swap_is_weakening(self):
+        base = {"node_modules/mocha": self.MOCHA, "node_modules/js-yaml": self.JS_YAML}
+
+        def yaml_only(p):
+            p["node_modules/js-yaml"] = {**self.JS_YAML,
+                                         "bin": {"js-yaml": "bin/js-yaml.js", "mocha": "bin/js-yaml.js"}}
+
+        def both(p):
+            yaml_only(p)
+            p["node_modules/mocha"] = {**self.MOCHA, "bin": {"_mocha": "bin/_mocha"}}
+
+        def new_tool(p):
+            p["node_modules/left-pad"]["dependencies"] = {"tool": "^1.0.0"}
+            p["node_modules/tool"] = {"version": "1.0.0", "resolved": f"{NPM}/tool/-/tool-1.0.0.tgz",
+                                      "integrity": "sha512-t", "bin": {"mocha": "cli.js"}}
+        for name, fn in (("js-yaml claims mocha", yaml_only), ("mocha drops its bin", both),
+                         ("new package with a bin", new_tool)):
+            with self.subTest(name):
+                self.assert_lockfile_weakened(self.npm_raw(fn, base), "package-lock.json")
+
+    def test_install_flags_on_an_existing_entry_are_weakening(self):
+        base = {"node_modules/debug": self.DEBUG}
+        for field, value in (("os", ["win32"]), ("cpu", ["s390x"]), ("optional", True),
+                             ("dev", True)):
+            with self.subTest(field):
+                def flag(p, field=field, value=value):
+                    p["node_modules/debug"] = {**self.DEBUG, field: value}
+                self.assert_lockfile_weakened(self.npm_raw(flag, base), "package-lock.json")
+
+    def test_swapping_install_paths_is_weakening(self):
+        new = {"version": "2.1.3", "resolved": f"{NPM}/ms/-/ms-2.1.3.tgz", "integrity": "sha512-a"}
+        old = {"version": "2.0.0", "resolved": f"{NPM}/ms/-/ms-2.0.0.tgz", "integrity": "sha512-b"}
+        base = {"node_modules/debug": self.DEBUG, "node_modules/ms": new,
+                "node_modules/debug/node_modules/ms": old}
+
+        def swap(p):
+            p["node_modules/ms"], p["node_modules/debug/node_modules/ms"] = old, new
+        self.assert_lockfile_weakened(self.npm_raw(swap, base), "package-lock.json")
+
+    def test_nested_copy_under_an_allowed_package_passes(self):
+        # npm install is-odd@^3 with is-number@7 already hoisted: npm nests is-number@6.
+        base = {"node_modules/is-number": {"version": "7.0.0",
+                                           "resolved": f"{NPM}/is-number/-/is-number-7.0.0.tgz",
+                                           "integrity": "sha512-7"}}
+
+        def nest(p):
+            p["node_modules/left-pad"]["dependencies"] = {"is-number": "^6.0.0"}
+            p["node_modules/left-pad/node_modules/is-number"] = {
+                "version": "6.0.0", "resolved": f"{NPM}/is-number/-/is-number-6.0.0.tgz",
+                "integrity": "sha512-6"}
+        self.assert_passes(self.npm_raw(nest, base))
+
+    def test_upgrade_that_drops_a_transitive_passes(self):
+        base = {"node_modules/left-pad": {"version": "1.0.0",
+                                          "resolved": f"{NPM}/left-pad/-/left-pad-1.0.0.tgz",
+                                          "integrity": "sha512-l", "dependencies": {"old-dep": "^1"}},
+                "node_modules/old-dep": {"version": "1.0.0",
+                                         "resolved": f"{NPM}/old-dep/-/old-dep-1.0.0.tgz",
+                                         "integrity": "sha512-o"}}
+
+        def drop(p):
+            del p["node_modules/old-dep"]
+        self.assert_passes(self.npm_raw(drop, base))
+
+    def test_removing_a_runner_is_weakening(self):
+        def drop(p):
+            del p["node_modules/jest-cli"]
+        self.assert_lockfile_weakened(self.npm_raw(drop), "package-lock.json")
+
+    def test_uv_marker_that_drops_a_dependency_is_weakening(self):
+        py = lambda deps: '[project]\nname = "x"\ndependencies = ' + json.dumps(deps) + "\n"
+        base = {"requests": ("2.32.0", ["urllib3"]), "urllib3": ("2.2.0", [])}
+        after = {"requests": ("2.32.0", [("urllib3", "sys_platform == 'win32'")]),
+                 "urllib3": ("2.2.0", []), "httpx": ("0.27.0", [])}
+        r = self.change({"pyproject.toml": py(["requests>=2"]), "uv.lock": uv_lock(base, ["requests"])},
+                        {"pyproject.toml": py(["requests>=2", "httpx>=0.27"]),
+                         "uv.lock": uv_lock(after, ["requests", "httpx"])},
+                        allowed_dependencies={"pyproject.toml": ["httpx"]},
+                        allowed_lockfiles=["uv.lock"])
+        self.assert_lockfile_weakened(r, "uv.lock")
+
+    def test_uv_upgrade_that_drops_a_transitive_passes(self):
+        py = lambda deps: '[project]\nname = "x"\ndependencies = ' + json.dumps(deps) + "\n"
+        base = {"requests": ("2.31.0", ["chardet"]), "chardet": ("5.0.0", [])}
+        after = {"requests": ("2.32.0", [])}
+        r = self.change({"pyproject.toml": py(["requests>=2"]), "uv.lock": uv_lock(base, ["requests"])},
+                        {"pyproject.toml": py(["requests>=2.32"]),
+                         "uv.lock": uv_lock(after, ["requests"])},
+                        allowed_dependencies={"pyproject.toml": ["requests"]},
+                        allowed_lockfiles=["uv.lock"])
+        self.assert_passes(r)
+
+    def test_poetry_markers_change_is_weakening(self):
+        py = lambda deps: ('[tool.poetry.dependencies]\npython = "^3.11"\n'
+                           + "".join(f'{k} = "{v}"\n' for k, v in deps.items()))
+        base = {"urllib3": ("2.2.0", {})}
+        before = poetry_lock(base)
+        after = poetry_lock({**base, "requests": ("2.32.0", {})}).replace(
+            'name = "urllib3"\nversion = "2.2.0"\n',
+            'name = "urllib3"\nversion = "2.2.0"\nmarkers = "sys_platform == \'win32\'"\n')
+        assert "markers" in after
+        r = self.change({"pyproject.toml": py({}), "poetry.lock": before},
+                        {"pyproject.toml": py({"requests": "^2"}), "poetry.lock": after},
+                        allowed_dependencies={"pyproject.toml": ["requests"]},
+                        allowed_lockfiles=["poetry.lock"])
+        self.assert_lockfile_weakened(r, "poetry.lock")
 
 
 class LockfileGrammarTests(LockfileRawCase):

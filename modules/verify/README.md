@@ -58,10 +58,12 @@ A name that is not listed is weakening, so a new test-runner plugin needs the pl
 
 A setup command such as `npm ci` or `uv sync` installs what a lockfile pins, so a lockfile change can swap the runner. Lockfiles are `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lockb`, `bun.lock`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `requirements*.txt` and `constraints*.txt`, in any directory. A change to one is weakening unless the spec at the launch base lists its path in `allowed_lockfiles`.
 
-A listed lockfile is parsed at base and HEAD, and its change must pass three rules:
+A listed lockfile is parsed at base and HEAD, and whole entries are compared. npm entries are keyed by install path, such as `node_modules/is-odd/node_modules/is-number`. uv and Poetry records are keyed by name. Every field counts, including npm's `bin`, `os`, `cpu` and `optional` and uv and Poetry markers and dependency edges. The change must pass these rules:
 
-- **Names.** Only a name in `allowed_dependencies` may change. A package may also be added when it is absent at base and reachable from an allowed name in the new lockfile. Any other added, changed or removed package is weakening.
-- **Runners.** No test-runner package may change, even an allowed or new one. That covers `jest`, `vitest`, `mocha`, `ava`, `karma`, `jasmine` and their `-*` plugins, `@jest/*`, `@vitest/*`, `*-jest`, `pytest`, `pytest-*`, `pluggy`, `nose` and `iniconfig`.
+- **Changed entries.** An entry present at base and HEAD may differ only when its name is in `allowed_dependencies`.
+- **New entries.** An entry may be added at a new path or under a new name when it comes from the registry. A new npm entry also needs an `integrity` hash, and may carry a `bin` only when its name is allowed. So npm may nest a second copy of a package under an allowed one.
+- **Removed entries.** Any entry except a runner may be removed, so an upgrade may drop a transitive package.
+- **Runners.** No test-runner entry may be added, changed or removed, even under an allowed name. That covers `jest`, `vitest`, `mocha`, `ava`, `karma`, `jasmine` and their `-*` plugins, `@jest/*`, `@vitest/*`, `*-jest`, `pytest`, `pytest-*`, `pluggy`, `nose` and `iniconfig`.
 - **Registry.** Every package must come from the default registry. For npm, `resolved` must start with `https://registry.npmjs.org/`. For uv, `source` must be `https://pypi.org/simple` and file URLs must start with `https://files.pythonhosted.org/`. A `poetry.lock` entry may not have a `source` table.
 
 Entries that are not registry packages are held still:
@@ -70,7 +72,7 @@ Entries that are not registry packages are held still:
 - **Links and workspaces.** npm `link` entries, npm keys outside `node_modules/`, and uv editable or virtual workspace members must match the base lockfile exactly.
 - **The project entry.** npm's root `""` entry and uv's `"."` entry may change only in their dependency records, and only for allowed names. Records are read where the format puts them: npm's four dependency maps, key by key, and uv's dependency lists and `metadata.requires-dist` and `requires-dev`. Each record is compared field by field. Anything else in the entry must not change.
 
-Only formats the standard library can read are parsed: npm lockfile versions 2 and 3 (`package-lock.json`, `npm-shrinkwrap.json`) with `json`, and `uv.lock` and `poetry.lock` with `tomllib`. A change to `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `Pipfile.lock`, `requirements*.txt` or `constraints*.txt` is always weakening. Lint refuses to list one of those in `allowed_lockfiles`, and a listed file that fails to parse is weakening.
+Only formats the standard library can read are parsed: npm lockfile versions 2 and 3 (`package-lock.json`, `npm-shrinkwrap.json`) with `json`, and `uv.lock` and `poetry.lock` with `tomllib`. A change to `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `Pipfile.lock`, `requirements*.txt` or `constraints*.txt` is always weakening. Lint refuses to list one of those in `allowed_lockfiles`, and a listed file that fails to parse is weakening. A lockfile must already exist at base, since a new one adds a project entry.
 
 ### Flags that name files
 

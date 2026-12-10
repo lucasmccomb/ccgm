@@ -824,13 +824,14 @@ def npm_dep_map(value, where):
 class LockedPackages:
     """What a lockfile pins, in the shape lockfile_change_problem() compares.
 
-    ids: {package name: set of identities}; graph: {name: dependency names};
-    fixed: entries that may not change at all (npm links and workspace
-    folders, uv editable or virtual members); roots: the project's own entry,
-    which may change only in its dependency fields and only by allowed names."""
+    entries: {key: (package name, whole entry)}, keyed by install path for npm
+    and by name for uv and poetry; fixed: entries that may not change at all
+    (npm links and workspace folders, uv editable or virtual members); roots:
+    the project's own entry, which may change only in its dependency records
+    and only by allowed names."""
 
     def __init__(self):
-        self.ids, self.graph, self.fixed, self.roots = {}, {}, {}, {}
+        self.entries, self.fixed, self.roots = {}, {}, {}
 
 
 def canonical(value):
@@ -841,9 +842,9 @@ NPM_DEP_TABLES = ("dependencies", "devDependencies", "optionalDependencies", "pe
 
 
 def npm_packages(data):
-    """LockedPackages from a lockfileVersion 2 or 3 file. A package's name is
-    the key segment after the last node_modules/; a different `name` field is
-    an npm alias and makes the file unreadable."""
+    """LockedPackages from a lockfileVersion 2 or 3 file, keyed by install path.
+    A package's name is the key segment after the last node_modules/; a
+    different `name` field is an npm alias and makes the file unreadable."""
     doc = json.loads(data)
     if not isinstance(doc, dict) or doc.get("lockfileVersion") not in (2, 3):
         raise LockfileError("only lockfileVersion 2 and 3 are read")
@@ -872,15 +873,21 @@ def npm_packages(data):
         resolved = entry.get("resolved")
         if not (isinstance(resolved, str) and resolved.startswith(NPM_REGISTRY)):
             raise LockfileError(f"{name} resolves outside the default registry: {resolved}")
-        out.ids.setdefault(name, set()).add(
-            canonical([entry.get("version"), resolved, entry.get("integrity")]))
-        deps = out.graph.setdefault(name, set())
-        for table in ("dependencies", "optionalDependencies", "peerDependencies"):
-            deps.update(npm_dep_map(entry.get(table), f"{key} {table}"))
+        for table in NPM_DEP_TABLES:
+            npm_dep_map(entry.get(table), f"{key} {table}")
+        out.entries[key] = (name, entry)
     return out
 
 
+def by_name(out, name, entry):
+    """Collect every [[package]] record of one name (uv may lock several versions)."""
+    _, records = out.entries.setdefault(name, (name, []))
+    records.append(entry)
+    records.sort(key=canonical)
+
+
 def uv_packages(data):
+    """LockedPackages from uv.lock, whole [[package]] records keyed by name."""
     import tomllib
     doc = tomllib.loads(data.decode("utf-8"))
     entries = doc.get("package")
@@ -891,12 +898,6 @@ def uv_packages(data):
         if not isinstance(e, dict) or not isinstance(e.get("name"), str):
             raise LockfileError("malformed [[package]] entry")
         name, source = py_name(e["name"]), e.get("source") or {}
-        deps = out.graph.setdefault(name, set())
-        lists = [e.get("dependencies") or []]
-        for table in ("optional-dependencies", "dev-dependencies"):
-            lists += list((e.get(table) or {}).values())
-        for lst in lists:
-            deps.update(py_name(d["name"]) for d in lst if isinstance(d, dict) and "name" in d)
         if set(source) & {"editable", "virtual"}:
             if source in ({"editable": "."}, {"virtual": "."}):
                 uv_root_records(e)  # unreadable unless every record sits where uv puts one
@@ -906,17 +907,16 @@ def uv_packages(data):
             continue
         if source != {"registry": PYPI_INDEX}:
             raise LockfileError(f"{name} comes from outside the default index: {source}")
-        files = [e.get("sdist") or {}] + list(e.get("wheels") or [])
-        for f in files:
+        for f in [e.get("sdist") or {}] + list(e.get("wheels") or []):
             url = f.get("url") if isinstance(f, dict) else None
             if url is not None and not url.startswith(PYPI_FILES):
                 raise LockfileError(f"{name} downloads from outside the default index: {url}")
-        out.ids.setdefault(name, set()).add(
-            canonical([e.get("version"), e.get("sdist"), e.get("wheels")]))
+        by_name(out, name, e)
     return out
 
 
 def poetry_packages(data):
+    """LockedPackages from poetry.lock, whole [[package]] records keyed by name."""
     import tomllib
     doc = tomllib.loads(data.decode("utf-8"))
     entries = doc.get("package")
@@ -929,8 +929,7 @@ def poetry_packages(data):
         name = py_name(e["name"])
         if "source" in e:
             raise LockfileError(f"{name} comes from outside the default index: {e['source']}")
-        out.graph.setdefault(name, set()).update(py_name(d) for d in (e.get("dependencies") or {}))
-        out.ids.setdefault(name, set()).add(canonical([e.get("version"), e.get("files")]))
+        by_name(out, name, e)
     return out
 
 
@@ -1036,9 +1035,11 @@ def root_change_problem(old, new, kind, roots):
 def lockfile_change_problem(root, base, head, path, allowed):
     """Why a listed lockfile's change is weakening, or None when it is allowed.
 
-    Only names in allowed_dependencies and new packages reachable from them
-    may change; no runner package may change; every package must come from
-    the default registry."""
+    Whole entries are compared: npm by install path, uv and poetry by name.
+    An entry may change only when its name is allowed. A new entry needs a
+    registry source (checked by the reader); a new npm entry also needs an
+    integrity hash and may not carry a bin unless its name is allowed. An
+    entry may be removed. No runner package may be added, changed or removed."""
     kind = PARSED_LOCKFILES.get(path.rsplit("/", 1)[-1].lower())
     if kind is None:
         return "no parser for this format"
@@ -1054,7 +1055,6 @@ def lockfile_change_problem(root, base, head, path, allowed):
         return f"cannot be read ({e})"
     runner = RUNNER_NPM if kind == "npm" else RUNNER_PY
     roots = allowed_names(allowed, kind)
-    old_ids, new_ids, graph = old.ids, new.ids, new.graph
     if old.fixed != new.fixed:
         changed = sorted(set(old.fixed) ^ set(new.fixed)
                          | {k for k in old.fixed if new.fixed.get(k, old.fixed[k]) != old.fixed[k]})
@@ -1068,22 +1068,23 @@ def lockfile_change_problem(root, base, head, path, allowed):
             return f"cannot be read ({e})"
         if why:
             return why
-    reachable, todo = set(), [n for n in roots if n in graph]
-    while todo:
-        n = todo.pop()
-        if n not in reachable:
-            reachable.add(n)
-            todo.extend(graph.get(n, ()))
-    for name in sorted(set(old_ids) | set(new_ids)):
-        if old_ids.get(name) == new_ids.get(name):
+    for key in sorted(set(old.entries) | set(new.entries)):
+        before, after = old.entries.get(key), new.entries.get(key)
+        if before and after and canonical(before[1]) == canonical(after[1]):
             continue
+        name = (after or before)[0]
         if runner.match(name):
             return f"changes runner package {name}"
-        if name in roots and name in new_ids:
-            continue
-        if name not in old_ids and name in reachable:
-            continue  # a new transitive package of an allowed dependency
-        return f"changes {name}, which is neither allowed nor new under an allowed dependency"
+        if after is None:
+            continue  # removed
+        entry = after[1]
+        if before is not None and name not in roots:
+            return f"changes {key}, which is not an allowed dependency"
+        if kind == "npm":
+            if not (isinstance(entry.get("integrity"), str) and entry["integrity"]):
+                return f"{key} has no integrity hash"
+            if "bin" in entry and name not in roots:
+                return f"adds {key} with a bin, and {name} is not an allowed dependency"
     return None
 
 
