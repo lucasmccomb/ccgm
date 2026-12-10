@@ -20,19 +20,7 @@ import pytest
 from app_improve import checks
 
 PY = sys.executable
-
-
-def _bwrap_works():
-    bwrap = shutil.which("bwrap")
-    if not bwrap:
-        return False
-    proc = subprocess.run([bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid",
-                           "--unshare-ipc", "--new-session", "true"], capture_output=True)
-    return proc.returncode == 0
-
-
-REAL_SANDBOX = sys.platform == "darwin" or (sys.platform.startswith("linux") and _bwrap_works())
-real_sandbox = pytest.mark.skipif(not REAL_SANDBOX, reason="needs sandbox-exec (macOS) or a working bwrap (Linux)")
+real_sandbox = pytest.mark.real_sandbox  # skips, or fails under APP_IMPROVE_REQUIRE_BWRAP=1 (conftest)
 
 
 @pytest.fixture(params=["direct", "via-symlink"])

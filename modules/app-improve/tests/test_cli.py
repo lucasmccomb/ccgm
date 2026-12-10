@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import git
+from conftest import REAL_SANDBOX, git
 from app_improve import config, queue
 
 PY = sys.executable
@@ -31,17 +31,6 @@ MODULE = Path(__file__).resolve().parent.parent
 WIDGET_FILES = ("app-improve.vite.js", "app-improve-widget.js")
 KEY = "sk-ant-THIS-IS-THE-SECRET-KEY"
 
-
-def _bwrap_works():
-    bwrap = shutil.which("bwrap")
-    if not bwrap:
-        return False
-    proc = subprocess.run([bwrap, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-pid",
-                           "--unshare-ipc", "--new-session", "true"], capture_output=True)
-    return proc.returncode == 0
-
-
-REAL_SANDBOX = sys.platform == "darwin" or (sys.platform.startswith("linux") and _bwrap_works())
 darwin_only = pytest.mark.skipif(sys.platform != "darwin", reason="LaunchAgents are macOS only")
 
 
@@ -552,7 +541,7 @@ def fake_tools(tmp_path, env, key_present=True, tools=("claude", "gh")):
     return log
 
 
-@pytest.mark.skipif(not REAL_SANDBOX, reason="needs sandbox-exec (macOS) or a working bwrap (Linux)")
+@pytest.mark.real_sandbox
 def test_doctor_passes(tmp_path, mod, env, short_state):
     log = fake_tools(tmp_path, env)
     proc = run(mod, env, "doctor")
@@ -672,7 +661,7 @@ def test_enable_dev_tree_refuses_when_doctor_fails(tmp_path, mod, env, short_sta
     assert tree(repo) == before
 
 
-@pytest.mark.skipif(not REAL_SANDBOX, reason="needs sandbox-exec (macOS) or a working bwrap (Linux)")
+@pytest.mark.real_sandbox
 def test_enable_dev_tree_stays_locked_while_u0_checks_skip(tmp_path, mod, env, short_state):
     fake_tools(tmp_path, env)
     fake_dscl(tmp_path, env, {"owner": (501, "/bin/zsh", "/Users/owner"),
