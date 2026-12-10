@@ -60,6 +60,15 @@ run_mode() {
   printf '#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n' > "$m/hooks/fx-new.py"
   jq '.files["hooks/fx-new.py"] = {"target": "hooks/fx-new.py", "type": "hook", "template": false}' "$m/module.json" > "$m/module.json.new" && mv "$m/module.json.new" "$m/module.json"
   jq '.hooks.SessionEnd = [{"matcher": "", "hooks": [{"type": "command", "command": "python3 $HOME/.claude/hooks/fx-new.py", "timeout": 5000}]}]' "$m/settings.partial.json" > "$m/settings.partial.json.new" && mv "$m/settings.partial.json.new" "$m/settings.partial.json"
+  # Upstream also ships two files a user already has under the same names (an
+  # identical copy and a symlink to a file outside CCGM), and a template file.
+  printf 'SAME\n' > "$m/hooks/fx-ident.py"
+  printf 'SAME\n' > "$m/hooks/fx-sym.py"
+  mkdir -p "$m/rules"
+  printf 'home __HOME__ user __USERNAME__\n' > "$m/rules/fx-tmpl.md"
+  jq '.files["hooks/fx-ident.py"] = {"target": "hooks/fx-ident.py", "type": "hook", "template": false}
+      | .files["hooks/fx-sym.py"] = {"target": "hooks/fx-sym.py", "type": "hook", "template": false}
+      | .files["rules/fx-tmpl.md"] = {"target": "rules/fx-tmpl.md", "type": "rule", "template": true}' "$m/module.json" > "$m/module.json.new" && mv "$m/module.json.new" "$m/module.json"
   mkdir -p "$ROOT/modules/fx-other/hooks"
   printf '#!/usr/bin/env python3\nimport sys\nsys.exit(0)\n' > "$ROOT/modules/fx-other/hooks/fx-o.py"
   cat > "$ROOT/modules/fx-other/module.json" <<'JSON'
@@ -85,6 +94,15 @@ JSON
 
   # A foreign hook the sync must leave alone.
   jq '.hooks.Stop = [{"matcher": "", "hooks": [{"type": "command", "command": "/usr/local/bin/foreign-stop"}]}]' "$CL/settings.json" > "$CL/settings.json.new" && mv "$CL/settings.json.new" "$CL/settings.json"
+
+  mkdir -p "$dir/userstuff" "$CL/hooks"
+  printf 'SAME\n' > "$dir/userstuff/mine.py"
+  printf 'SAME\n' > "$CL/hooks/fx-ident.py"
+  ln -s "$dir/userstuff/mine.py" "$CL/hooks/fx-sym.py"
+  jq '.hooks.Notification = [{"matcher": "", "hooks": [
+        {"type": "command", "command": "python3 $HOME/.claude/hooks/fx-ident.py"},
+        {"type": "command", "command": "python3 $HOME/.claude/hooks/fx-sym.py"}]}]
+      | {zzz: 1, defaultMode: "plan"} + .' "$CL/settings.json" > "$CL/settings.json.new" && mv "$CL/settings.json.new" "$CL/settings.json"
 
   CCGM_NON_INTERACTIVE=1 bash "$ROOT/update.sh" --prune </dev/null >"$dir/prune.log" 2>&1
   [ $? -eq 0 ] && ok "$mode: update.sh --prune exits 0" || { fail "$mode: update.sh --prune exits 0"; tail -8 "$dir/prune.log"; }
@@ -123,11 +141,61 @@ JSON
   jq -e --arg f "$CL/hooks/fx-new.py" '.files | index($f) != null' "$CL/.ccgm-manifest.json" >/dev/null \
     && ok "$mode: the manifest records the new file" || fail "$mode: the manifest lacks the new file"
 
-  # A second run changes nothing.
+  # Files the user already had are not CCGM's: never claimed, never pruned.
+  for h in fx-ident.py fx-sym.py; do
+    jq -e --arg f "$CL/hooks/$h" '.files | index($f) | not' "$CL/.ccgm-manifest.json" >/dev/null \
+      && ok "$mode: the manifest does not claim the user's $h" || fail "$mode: the manifest claims the user's $h"
+  done
+  n="$(count_reg "$CL/settings.json" fx-sym.py)"
+  [ "$n" = "1" ] && ok "$mode: the registration of the user's symlink survives" || fail "$mode: fx-sym.py registration count is $n, expected 1"
+  if [ "$mode" = copy ]; then
+    n="$(count_reg "$CL/settings.json" fx-ident.py)"
+    [ "$n" = "1" ] && ok "copy: the registration of the user's identical copy survives" || fail "copy: fx-ident.py registration count is $n, expected 1"
+  fi
+  [ "$(readlink "$CL/hooks/fx-sym.py")" = "$dir/userstuff/mine.py" ] \
+    && ok "$mode: the user's symlink still points at their file" || fail "$mode: the user's symlink was replaced"
+
+  # The template file is installed with its placeholders filled in.
+  if [ -f "$CL/rules/fx-tmpl.md" ] && ! grep -q '__[A-Z_]*__' "$CL/rules/fx-tmpl.md" \
+     && grep -q "home $HOME " "$CL/rules/fx-tmpl.md"; then
+    ok "$mode: the template file is expanded"
+  else
+    fail "$mode: the template file is missing or has raw placeholders: $(cat "$CL/rules/fx-tmpl.md" 2>/dev/null)"
+  fi
+
+  # settings.json keeps its key order and top-level keys it does not own.
+  [ "$(jq -r 'keys_unsorted | .[0]' "$CL/settings.json")" = "zzz" ] \
+    && ok "$mode: settings.json keeps its key order" || fail "$mode: settings.json key order changed"
+  [ "$(jq -r '.defaultMode' "$CL/settings.json")" = "plan" ] \
+    && ok "$mode: a top-level key CCGM does not own is kept" || fail "$mode: top-level defaultMode was dropped"
+
+  # A second run with nothing new writes nothing: same bytes, same mtime.
+  mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1"; }
   cp "$CL/settings.json" "$dir/settings.after-first"
+  local m1 m2
+  m1="$(mtime "$CL/settings.json")"
+  sleep 1.1
   CCGM_NON_INTERACTIVE=1 bash "$ROOT/update.sh" --prune </dev/null >"$dir/prune2.log" 2>&1
+  m2="$(mtime "$CL/settings.json")"
   cmp -s "$dir/settings.after-first" "$CL/settings.json" \
-    && ok "$mode: a second run leaves settings.json unchanged" || fail "$mode: a second run changed settings.json"
+    && ok "$mode: a second run leaves settings.json bytes unchanged" || fail "$mode: a second run changed settings.json"
+  [ "$m1" = "$m2" ] && ok "$mode: a second run leaves the mtime unchanged" || fail "$mode: a second run rewrote settings.json"
+
+  # A corrupt settings.json fails loudly, naming the file.
+  printf '{"hooks": \n' > "$CL/settings.json"
+  CCGM_NON_INTERACTIVE=1 bash "$ROOT/update.sh" --prune </dev/null >"$dir/prune3.log" 2>&1
+  rc=$?
+  [ "$rc" -ne 0 ] && ok "$mode: a corrupt settings.json exits non-zero" || fail "$mode: a corrupt settings.json exits 0"
+  grep -q "settings.json.*parse" "$dir/prune3.log" \
+    && ok "$mode: the error names settings.json and the parse failure" || fail "$mode: no settings.json parse error in the output: $(tail -3 "$dir/prune3.log")"
+
+  # Uninstall removes what the install wrote and leaves the user's files.
+  printf '{}\n' > "$CL/settings.json"
+  CCGM_NON_INTERACTIVE=1 bash "$ROOT/uninstall.sh" </dev/null >"$dir/uninstall.log" 2>&1
+  { [ -e "$CL/hooks/fx-ident.py" ] || [ -L "$CL/hooks/fx-ident.py" ]; } && { [ -L "$CL/hooks/fx-sym.py" ] && [ -f "$dir/userstuff/mine.py" ]; } \
+    && ok "$mode: uninstall leaves the user's files" || fail "$mode: uninstall removed a user file: $(tail -3 "$dir/uninstall.log")"
+  [ ! -e "$CL/hooks/fx-new.py" ] && [ ! -L "$CL/hooks/fx-new.py" ] \
+    && ok "$mode: uninstall removes the synced hook" || fail "$mode: uninstall left fx-new.py"
 }
 
 run_mode link --link
