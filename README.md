@@ -23,7 +23,7 @@ Modular configuration system for [Claude Code](https://docs.anthropic.com/en/doc
 
 ## What is CCGM?
 
-CCGM is a curated collection of <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
+CCGM is a curated collection of <!-- ccgm:generated module-count -->85<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
 
 Each module is self-contained with its own README, so you can also [copy individual files manually](#manual-installation) without the installer.
 
@@ -170,7 +170,7 @@ claude plugin install code-quality@ccgm     # install any module as a plugin
 | Rules (`rules/*.md`) | Auto-loaded | Injected by a SessionStart hook, opt-in via `CCGM_PLUGIN_RULE_INJECTION=true` |
 | Deep `settings.json` merge + global `CLAUDE.md` | Yes | No |
 
-The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plugin.json` files are **generated** from `modules/*/module.json` by `modules/plugin-marketplace/lib/gen_marketplace.py` — never hand-edited. See the [plugin-marketplace module](modules/plugin-marketplace/README.md).
+The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plugin.json` files are **generated** from `modules/*/module.json` by `tools/marketplace/lib/gen_marketplace.py` — never hand-edited. See the [marketplace tooling](tools/marketplace/README.md).
 
 ## Module Catalog
 
@@ -191,7 +191,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **branch-guard** | core | - | Hard PreToolUse gate that blocks Edit/Write/NotebookEdit and mutating git commands (commit, add, stage, apply) while HEAD is on the repo's default branch. | settings |
 | **brand-naming** | commands | `/brand`, `/brand-check` | Slash commands for brand naming research: /brand (full naming pipeline with word exploration, domain/trademark/app store checks) and /brand-check (single-name deep verification). | - |
 | **browser-automation** | patterns | `/browser-automation` | Rules for browser automation tool selection: Chrome extension, Playwright, and WebMCP. | - |
-| **capability-router** | commands | `/capabilities` | /capabilities - a decision map for CCGM's overlapping command/skill clusters. | - |
+| **capability-router** | commands | `/capabilities`, `/capability-map` | /capabilities - a decision map for CCGM's overlapping command/skill clusters. | - |
 | **ccgm-doctor** | workflow | - | Audit tool for Claude Code installs. | - |
 | **ce-review** | commands | `/ce-review` | Unified code-review orchestrator. | compound-knowledge, pr-review-toolkit, subagent-patterns |
 | **cloud-dispatch** | workflow | `/dispatch`, `/dispatch-status`, `/dispatch-stop`, `/vm-manage` | Delegate Claude Code agent work to Hetzner Cloud VMs. | - |
@@ -214,12 +214,12 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **dreaming** [BETA] | workflow | `/dream`, `/dream-apply`, `/dream-digest`, `/dream-review`, `/dream-scorecard`, `/dreaming` | Nightly, cost-capped dreaming service that mines Claude Code session transcripts for cross-session failure patterns and optimistically auto-integrates evidence-tagged memory-store changes… | hooks, self-improving, session-history, session-log |
 | **editorial-critique** | commands | `/editorial-critique` | /editorial-critique - deep editorial review of long-form writing. 8 parallel analysis passes: prose craft, AI-tell detection, argument architecture, conciseness, data verification, structure… | - |
 | **explainer-video** [BETA] | commands | `/explainer-video` | Turns a topic into a narrated, Manim-rendered .mp4, rendered headless with deterministic checks (one video and one audio stream, duration within 10 percent of the narration, one frame per scene). | - |
-| **git-workflow** | core | - | Git workflow rules: sync before history changes, rebase by default, post-merge cleanup, PR template detection, no AI attribution in commits. | - |
+| **git-workflow** | core | - | Git workflow rules: sync before history changes, rebase by default, post-merge cleanup, PR template detection, no AI attribution in commits. | git-worktrees |
 | **git-worktrees** | workflow | `/git-worktrees`, `/worktree-finish`, `/worktree-start`, `/worktree-sweep` | Git worktrees as the default isolation for parallel sub-agent delegation on one machine, with a safe janitor that enforces teardown so worktrees never silently fill the disk. | - |
 | **githooks** | workflow | - | ccgm-githooks writes pre-commit, commit-msg and pre-push dispatchers into a repo. | - |
 | **github-protocols** | workflow | - | GitHub repository management protocols: issue-first workflow, PR conventions, label taxonomy, code review standards. | - |
 | **global-claude-md** | core | - | Slim global CLAUDE.md that serves as the root configuration reference. | - |
-| **hooks** | core | - | Python hooks that enforce git workflow rules: issue-first workflow, commit message format, branch protection, and auto-approval for file operations. | settings |
+| **hooks** | core | - | Python hooks that enforce git workflow rules: issue-first workflow, commit message format, branch protection, and auto-approval for file operations. | settings, git-worktrees |
 | **ideate** | commands | `/ideate` | /ideate - structured ideation framework. | - |
 | **identity** | core | - | Two foundational context files that give Claude Code a persistent identity: soul.md (AI personality and philosophy) and human-context.md (who you are, your goals, and how you work). | - |
 | **launch** | workflow | `/launch` | A /launch skill that takes a one-page spec and reaches a deployed Cloudflare Pages site without further human input — except a one-time Cloudflare GitHub App install, which the skill stops to ask… | cloudflare, git-workflow, docs-for-agents |
@@ -233,7 +233,6 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **output-formatting** | patterns | `/explain`, `/output-medium` | Output formatting for text addressed to the operator: copy-pasteable content goes in fenced code blocks, and a medium ladder (prose, diagram, page, video) picks the lowest medium that carries the… | - |
 | **output-styles** | patterns | - | Packages the always-on TONE rules (terse communication, autonomous execution, copy-paste formatting) as Claude Code output styles — a system-prompt layer fixed at session start and prompt-cached —… | - |
 | **persist** | workflow | `/persist` | Opt-in Stop hook that keeps the main agent working on a declared task until it is marked done. | settings |
-| **plugin-marketplace** [BETA] | core | - | Maintainer tooling that projects CCGM's modules into a native Claude Code plugin marketplace (.claude-plugin/marketplace.json + per-module plugin.json), additively. | - |
 | **pr-feedback** | workflow | `/resolve-pr-feedback` | Structured resolver for PR review comments. | skill-authoring, subagent-patterns |
 | **pr-review-toolkit** | commands | `/scope-drift` | Augments the external pr-review-toolkit plugin with scope-drift detection (compare stated intent to actual diff) and a Fix-First output format (AUTO-FIXED vs NEEDS INPUT). | - |
 | **relevance-injection** [BETA] | workflow | `/rules-scope` | Opt-in, backward-compatible relevance-scoped rule injection plus a tiered always-on safety core. | hooks |
@@ -253,7 +252,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **statusline** | workflow | - | Compact single-line Claude Code statusline: model + effort, multi-clone identity (.env.clone), dir + git branch, context-used % with a compaction warning, session cost, and 5h/7d rate-limit bars. | - |
 | **subagent-patterns** | workflow | - | Subagent dispatch methodology: task decomposition, spec-driven delegation, pass-paths-not-contents, two-stage review (spec compliance then code quality), parallel coordination… | - |
 | **supabase** | tech-specific | - | Supabase-specific rules: API key terminology (publishable/secret), environment variable naming, migration validation, and database change workflow. | - |
-| **systematic-debugging** | patterns | `/debugging-techniques` | 4-phase root cause investigation methodology: investigate, analyze patterns, test hypotheses, implement fix. | - |
+| **systematic-debugging** | patterns | `/debugging-techniques` | 4-phase root cause investigation methodology: investigate, analyze patterns, test hypotheses, implement fix. | debugging |
 | **tailwind** | tech-specific | - | Tailwind CSS v4 design system patterns: CSS-first configuration, design token hierarchy, CVA component variants, dark mode, and responsive grid systems. | - |
 | **test-driven-development** | patterns | - | Strict red-green-refactor TDD discipline. | - |
 | **test-vision** | workflow | `/e2e`, `/test-vision` | Vision-driven e2e test suite generation. | browser-automation, multi-agent |
@@ -372,8 +371,8 @@ The `docs/` directory contains comprehensive documentation:
 |----------|-------------|
 | [Getting Started](docs/getting-started.md) | Installation walkthrough, first session, prerequisites |
 | [Install via Agent](docs/install-via-agent.md) | Per-preset paste-blocks and how to dry-run them safely |
-| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> modules |
-| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->106<!-- /ccgm:generated command-count --> slash commands and skills |
+| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->85<!-- /ccgm:generated module-count --> modules |
+| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->107<!-- /ccgm:generated command-count --> slash commands and skills |
 | [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->40<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
 | [Presets](docs/presets.md) | Preset breakdowns and recommendations |
 | [Installer](docs/installer.md) | How the installer works, updating, uninstalling |

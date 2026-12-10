@@ -1,0 +1,73 @@
+{
+  "clusters": [
+    {
+      "name": "Research",
+      "items": [
+        "research",
+        "deepresearch"
+      ],
+      "decision": "No API key or want it to just work: `/research`. Need semantic retrieval and have Exa set up: `/deepresearch`."
+    },
+    {
+      "name": "Review",
+      "items": [
+        "scope-drift",
+        "ce-review",
+        "document-review",
+        "editorial-critique",
+        "design-review",
+        "adrev",
+        "resolve-pr-feedback"
+      ],
+      "extras": [
+        {
+          "use": "`pr-review-toolkit` (external plugin)",
+          "when": "You use the pr-review-toolkit plugin. CCGM adds scope-drift and the Fix-First output on top."
+        },
+        {
+          "use": "built-in `/code-review`",
+          "when": "Quick built-in code review when none of the above is installed. Claude Code's native command; no CCGM orchestration."
+        }
+      ],
+      "decision": "Code: `/ce-review`, after `scope-drift`. Plan or spec: `document-review`. Prose: `editorial-critique`. UI: `design-review`. Adversarial pressure: `adrev`. Existing PR comments: `/resolve-pr-feedback`."
+    },
+    {
+      "name": "Planning and Execution",
+      "items": [
+        "xplan",
+        "xplana",
+        "etp",
+        "mawf"
+      ],
+      "decision": "Still deciding what to build: `/xplan` (guided) or `/xplana` (hands-off). Plan or issue ready to build: `/etp`. Raw feedback to turn into issues: `/mawf`."
+    },
+    {
+      "name": "Debugging",
+      "items": [
+        "debug"
+      ],
+      "extras": [
+        {
+          "use": "`systematic-debugging` (rule)",
+          "when": "Always-on methodology, not a command. It is the discipline `/debug` follows."
+        }
+      ],
+      "decision": "Fixing something: `/debug`. The rule enforces root-cause-first behavior in every session."
+    },
+    {
+      "name": "Knowledge and Memory",
+      "items": [
+        "reflect",
+        "compound",
+        "recall"
+      ],
+      "extras": [
+        {
+          "use": "memory MCP (if configured)",
+          "when": "Cross-session structured memory from an MCP server, separate from CCGM's learnings store."
+        }
+      ],
+      "decision": "Just for me: `/reflect`. For the team and repo: `/compound`. What a past session did: `/recall`."
+    }
+  ]
+}

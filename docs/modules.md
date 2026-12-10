@@ -1,6 +1,6 @@
 # Module Catalog
 
-CCGM contains <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
+CCGM contains <!-- ccgm:generated module-count -->85<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
 
 The tables below are generated from the manifests by `python3 lib/gen-docs.py`. Do not edit them by hand. Each module name links to the module's README, which holds its full behavior and setup. For commands and skills, see the [Commands Reference](commands.md). For preset membership, see [Presets](presets.md).
 
@@ -28,13 +28,12 @@ These modules form the foundation. The **standard** preset includes all of them.
 | [ask-context](../modules/ask-context/README.md) | stable | Hard PreToolUse gate on AskUserQuestion that blocks questions whose decision context is invisible to the user. | settings | 1 | 0 | 0 | 0 | 1 |
 | [autonomy](../modules/autonomy/README.md) | stable | Configure Claude as a fully autonomous Staff-level engineer who executes tasks end-to-end without asking unnecessary questions. | - | 2 | 0 | 0 | 0 | 0 |
 | [branch-guard](../modules/branch-guard/README.md) | stable | Hard PreToolUse gate that blocks Edit/Write/NotebookEdit and mutating git commands (commit, add, stage, apply) while HEAD is on the repo's default branch. | settings | 0 | 0 | 0 | 0 | 1 |
-| [git-workflow](../modules/git-workflow/README.md) | stable | Git workflow rules: sync before history changes, rebase by default, post-merge cleanup, PR template detection, no AI attribution in commits. | - | 1 | 0 | 0 | 0 | 0 |
+| [git-workflow](../modules/git-workflow/README.md) | stable | Git workflow rules: sync before history changes, rebase by default, post-merge cleanup, PR template detection, no AI attribution in commits. | git-worktrees | 1 | 0 | 0 | 0 | 0 |
 | [global-claude-md](../modules/global-claude-md/README.md) | stable | Slim global CLAUDE.md that serves as the root configuration reference. | - | 0 | 0 | 0 | 0 | 0 |
-| [hooks](../modules/hooks/README.md) | stable | Python hooks that enforce git workflow rules: issue-first workflow, commit message format, branch protection, and auto-approval for file operations. | settings | 0 | 0 | 0 | 0 | 15 |
+| [hooks](../modules/hooks/README.md) | stable | Python hooks that enforce git workflow rules: issue-first workflow, commit message format, branch protection, and auto-approval for file operations. | settings, git-worktrees | 0 | 0 | 0 | 0 | 15 |
 | [identity](../modules/identity/README.md) | stable | Two foundational context files that give Claude Code a persistent identity: soul.md (AI personality and philosophy) and human-context.md (who you are, your goals, and how you work). | - | 2 | 0 | 0 | 0 | 0 |
 | [live-testing-guard](../modules/live-testing-guard/README.md) | stable | Keeps agent-driven live testing off the machine the operator works on. | - | 1 | 0 | 0 | 0 | 0 |
 | [model-vetting](../modules/model-vetting/README.md) | stable | Security vetting gate for new AI models: before any open-weights or hosted model is integrated into the Claude Code harness or local dev system, verify weights provenance and integrity, file-format… | - | 0 | 0 | 1 | 0 | 0 |
-| [plugin-marketplace](../modules/plugin-marketplace/README.md) | beta | Maintainer tooling that projects CCGM's modules into a native Claude Code plugin marketplace (.claude-plugin/marketplace.json + per-module plugin.json), additively. | - | 1 | 0 | 0 | 0 | 0 |
 | [settings](../modules/settings/README.md) | stable | Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. | - | 0 | 0 | 0 | 0 | 1 |
 
 ## Category: commands
@@ -45,7 +44,7 @@ Slash commands that extend Claude Code with new capabilities.
 |--------|--------|-------------|--------------|-------|----------|--------|--------|-------|
 | [brainstorm](../modules/brainstorm/README.md) | stable | /brainstorm - hard gate that forbids code, scaffolding, or implementation until a design spec is written and user-approved. | - | 0 | 0 | 1 | 0 | 0 |
 | [brand-naming](../modules/brand-naming/README.md) | stable | Slash commands for brand naming research: /brand (full naming pipeline with word exploration, domain/trademark/app store checks) and /brand-check (single-name deep verification). | - | 0 | 2 | 0 | 0 | 0 |
-| [capability-router](../modules/capability-router/README.md) | stable | /capabilities - a decision map for CCGM's overlapping command/skill clusters. | - | 1 | 1 | 0 | 0 | 0 |
+| [capability-router](../modules/capability-router/README.md) | stable | /capabilities - a decision map for CCGM's overlapping command/skill clusters. | - | 1 | 1 | 1 | 0 | 0 |
 | [ce-review](../modules/ce-review/README.md) | stable | Unified code-review orchestrator. | compound-knowledge, pr-review-toolkit, subagent-patterns | 0 | 0 | 1 | 10 | 0 |
 | [commands-core](../modules/commands-core/README.md) | stable | Essential slash commands: /commit, /pr, /cpm (commit-PR-merge), /gs (git status), /ghi (create issue). | - | 0 | 5 | 2 | 0 | 0 |
 | [commands-extra](../modules/commands-extra/README.md) | stable | Additional slash commands: /audit (codebase audit), /pwv (Playwright visual verify), /walkthrough (step-by-step guide), /promote-rule (promote repo rules to global), /freeze + /unfreeze + /guard… | - | 0 | 8 | 1 | 0 | 0 |
@@ -123,7 +122,7 @@ Reusable development patterns and methodologies.
 | [output-styles](../modules/output-styles/README.md) | stable | Packages the always-on TONE rules (terse communication, autonomous execution, copy-paste formatting) as Claude Code output styles — a system-prompt layer fixed at session start and prompt-cached —… | - | 0 | 0 | 0 | 0 | 0 |
 | [rule-authoring](../modules/rule-authoring/README.md) | stable | Discipline for writing rules that hold up under pressure. | - | 2 | 1 | 0 | 0 | 0 |
 | [skill-authoring](../modules/skill-authoring/README.md) | stable | Discipline for writing skills and slash commands that stay efficient, portable, and context-safe. | - | 1 | 0 | 0 | 0 | 0 |
-| [systematic-debugging](../modules/systematic-debugging/README.md) | stable | 4-phase root cause investigation methodology: investigate, analyze patterns, test hypotheses, implement fix. | - | 2 | 0 | 1 | 0 | 0 |
+| [systematic-debugging](../modules/systematic-debugging/README.md) | stable | 4-phase root cause investigation methodology: investigate, analyze patterns, test hypotheses, implement fix. | debugging | 2 | 0 | 1 | 0 | 0 |
 | [test-driven-development](../modules/test-driven-development/README.md) | stable | Strict red-green-refactor TDD discipline. | - | 2 | 0 | 0 | 0 | 0 |
 | [verification](../modules/verification/README.md) | stable | Evidence-before-claims methodology. | - | 2 | 0 | 0 | 0 | 0 |
 | [writing-system](../modules/writing-system/README.md) | stable | Orwell's six writing rules (1946) as an always-on prose standard for docs, PR text, commit messages, reports, and copy, plus a /rewrite command that applies them to existing text. | - | 1 | 1 | 0 | 0 | 0 |

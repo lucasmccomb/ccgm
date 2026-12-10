@@ -20,8 +20,8 @@ cd "$REPO_ROOT" || exit 1
 CHECKS=(
   "python3 lib/gen-docs.py --check"
   "python3 lib/compose-sections.py --check"
-  "python3 modules/plugin-marketplace/lib/gen_marketplace.py --check"
-  "python3 modules/plugin-marketplace/lib/validate_marketplace.py"
+  "python3 tools/marketplace/lib/gen_marketplace.py --check"
+  "python3 tools/marketplace/lib/validate_marketplace.py"
   "bash tests/test-cross-module-invocations.sh --self-test"
   "bash tests/test-doc-counts.sh --self-test"
   "bash tests/test-no-personal-data.sh --self-test"

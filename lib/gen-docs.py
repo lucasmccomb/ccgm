@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Generate the catalog docs from module manifests, frontmatter, and presets.
 
-README.md, docs/modules.md, docs/commands.md and docs/presets.md hold marked
-blocks:
+README.md, docs/modules.md, docs/commands.md, docs/presets.md and
+docs/hooks.md hold marked blocks:
 
     <!-- ccgm:generated <name> -->
     ...generated text...
@@ -11,9 +11,12 @@ blocks:
 A block may also sit inside a line (a count in a sentence). Default mode
 rewrites every block from the sources: modules/*/module.json, the frontmatter
 of command, skill and agent files, presets/*.json and
-docs/preset-descriptions.json. --check changes nothing and exits 1, naming each
-stale file, when any block differs. Output is sorted and holds no timestamps
-or absolute paths.
+docs/preset-descriptions.json. One whole file is generated too: the capability
+map skill at modules/capability-router/skills/capability-map/SKILL.md, from
+docs/capability-clusters.json plus command and skill frontmatter (skipped when
+that file is absent). --check changes nothing and exits 1, naming each stale
+file, when any block or generated file differs. Output is sorted and holds no
+timestamps or absolute paths.
 
 Exit codes: 0 clean (or rewritten), 1 drift found by --check, 2 usage or
 marker error (unknown block, or a file missing a required block).
@@ -36,7 +39,13 @@ REQUIRED = {
     "docs/modules.md": ["module-count", "category-count", "modules-catalog"],
     "docs/commands.md": ["command-count", "commands-catalog"],
     "docs/presets.md": ["presets-catalog"],
+    "docs/hooks.md": ["hooks-table"],
 }
+
+CLUSTERS_FILE = "docs/capability-clusters.json"
+CAPABILITY_MAP = "modules/capability-router/skills/capability-map/SKILL.md"
+# The map's own description. command_items uses it while the file is missing.
+MAP_DESCRIPTION = "Decision map for overlapping CCGM commands and skills, grouped by research, review, planning, debugging and knowledge."
 
 # Blocks that sit inside a line and carry no surrounding newlines.
 INLINE = {"module-count", "command-count", "hook-count", "category-count"}
@@ -51,8 +60,6 @@ CATEGORY_BLURBS = {
     "tech-specific": "Guides for specific technologies and platforms.",
 }
 
-# plugin-rule-inject.py is copied into every rules module; it is not a hook a user installs.
-SHARED_HOOK = "hooks/plugin-rule-inject.py"
 SUMMARY_MAX = 200
 
 
@@ -148,7 +155,12 @@ def command_items(root: Path, mod: dict) -> list:
             items.append((parts[1], rel))
     out = []
     for name, rel in sorted(set(items)):
-        text = (root / "modules" / mod["_dir"] / rel).read_text(encoding="utf-8")
+        path = root / "modules" / mod["_dir"] / rel
+        if not path.is_file() and path.relative_to(root).as_posix() == CAPABILITY_MAP:
+            # A generated file the run is about to write.
+            out.append((name, summarize(MAP_DESCRIPTION)))
+            continue
+        text = path.read_text(encoding="utf-8")
         desc = frontmatter_description(text) or heading_summary(text) or ""
         out.append((name, summarize(desc)))
     return out
@@ -161,7 +173,7 @@ def counts(mod: dict) -> dict:
         "commands": len(file_type_paths(mod, "command")),
         "skills": len(skills),
         "agents": len(file_type_paths(mod, "agent")),
-        "hooks": len([p for p in file_type_paths(mod, "hook") if p != SHARED_HOOK]),
+        "hooks": len(file_type_paths(mod, "hook")),
     }
 
 
@@ -260,6 +272,78 @@ def render_readme_catalog(root: Path, mods: dict) -> str:
     return "\n".join(out)
 
 
+HOOK_PATH = re.compile(r"\.claude/hooks/([\w.-]+)")
+
+
+def hook_events(root: Path, mod: dict) -> dict:
+    """Map hook file name to the set of events the module's settings partial registers it on."""
+    events = {}
+    for rel, meta in mod["files"].items():
+        if not isinstance(meta, dict) or meta.get("target") != "settings.json":
+            continue
+        data = json.loads((root / "modules" / mod["_dir"] / rel).read_text(encoding="utf-8"))
+        for event, entries in data.get("hooks", {}).items():
+            for entry in entries:
+                for hook in entry.get("hooks", []):
+                    for name in HOOK_PATH.findall(hook.get("command", "")):
+                        events.setdefault(name, set()).add(event)
+    return events
+
+
+def render_hooks_table(root: Path, mods: dict) -> str:
+    rows = []
+    for name, mod in mods.items():
+        registered = hook_events(root, mod)
+        for rel in file_type_paths(mod, "hook"):
+            hook = Path(mod["files"][rel].get("target", rel)).name
+            fires = ", ".join(sorted(registered.get(hook, ()))) or "-"
+            rows.append((hook, name, fires))
+    out = ["| Hook | Module | Fires on |", "|------|--------|----------|"]
+    for hook, name, fires in sorted(rows):
+        out.append(f"| `{hook}` | {name} | {fires} |")
+    return "\n".join(out)
+
+
+def render_capability_map(root: Path, mods: dict) -> str:
+    clusters = json.loads((root / CLUSTERS_FILE).read_text(encoding="utf-8"))["clusters"]
+    known = {}
+    for mname in sorted(mods):
+        for item, desc in command_items(root, mods[mname]):
+            known.setdefault(item, (desc, mname))
+    out = [
+        "---",
+        "name: capability-map",
+        f"description: {MAP_DESCRIPTION}",
+        "---",
+        "<!-- Generated by lib/gen-docs.py from docs/capability-clusters.json and command and skill frontmatter. Do not edit. -->",
+        "",
+        "# Capability Map",
+        "",
+        "CCGM ships overlapping capabilities. Pick the row that fits. Some rows may not be installed in this setup; skip any command or skill that is missing.",
+        "",
+    ]
+    for cl in clusters:
+        out += [f"## {cl['name']}", "", "| Use | When | Module |", "|-----|------|--------|"]
+        for item in cl["items"]:
+            if item not in known:
+                raise GenError(f"{CLUSTERS_FILE}: cluster '{cl['name']}' names '{item}', which no module ships")
+            desc, mname = known[item]
+            out.append(f"| `/{item}` | {cell(desc)} | {mname} |")
+        for extra in cl.get("extras", []):
+            out.append(f"| {cell(extra['use'])} | {cell(extra['when'])} | - |")
+        if cl.get("decision"):
+            out += ["", f"Decision: {cl['decision']}"]
+        out.append("")
+    return "\n".join(out).rstrip("\n") + "\n"
+
+
+def generated_files(root: Path, mods: dict) -> dict:
+    """Whole-file outputs: {repo-relative path: text}."""
+    if not (root / CLUSTERS_FILE).is_file():
+        return {}
+    return {CAPABILITY_MAP: render_capability_map(root, mods)}
+
+
 def command_names(root: Path, mods: dict) -> set:
     return {n for m in mods.values() for n, _ in command_items(root, m)}
 
@@ -278,6 +362,7 @@ def build_blocks(root: Path) -> dict:
         "presets-catalog": render_presets_catalog,
         "readme-presets": render_readme_presets,
         "readme-catalog": render_readme_catalog,
+        "hooks-table": render_hooks_table,
     }
     blocks = dict(bare)
     for name, fn in full.items():
@@ -318,6 +403,7 @@ def main() -> int:
 
     try:
         blocks = build_blocks(root)
+        whole = generated_files(root, load_modules(root))
         drifted = []
         writes = {}
         for label in REQUIRED:
@@ -327,6 +413,11 @@ def main() -> int:
             if stale:
                 drifted.append((label, stale))
                 writes[path] = new
+        for label, text in whole.items():
+            path = root / label
+            if not path.is_file() or path.read_text(encoding="utf-8") != text:
+                drifted.append((label, ["whole file"]))
+                writes[path] = text
     except (GenError, OSError, KeyError, ValueError) as err:
         print(f"gen-docs: {err}", file=sys.stderr)
         return 2
@@ -337,6 +428,7 @@ def main() -> int:
         return 1 if drifted else 0
 
     for path, new in writes.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(new, encoding="utf-8")
         print(f"gen-docs: wrote {path.relative_to(root)}")
     return 0

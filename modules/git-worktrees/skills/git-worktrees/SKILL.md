@@ -8,7 +8,7 @@ description: >
 
 A worktree is a second working tree checked out from the **same** `.git`. Each worktree has its **own index, HEAD, and working directory**, so two agents can build, test, and commit on different branches at the same time without touching each other's files. That independent-index-and-HEAD property is exactly what makes worktrees safe for parallel work.
 
-**Worktrees are the default isolation for parallel sub-agent delegation on a single machine.** When a delegator (you, or a command like `/etp`, `/mawf`, `/xplan`) fans out work to parallel implementer agents, give each agent its own worktree — not its own permanent clone. Worktrees are created per unit of work and destroyed when that unit is done, so disk is reclaimed instead of accumulating.
+**Worktrees are the default isolation for parallel sub-agent delegation on a single machine.** When a delegator (you, or a delegating command) fans out work to parallel implementer agents, give each agent its own worktree — not its own permanent clone. Worktrees are created per unit of work and destroyed when that unit is done, so disk is reclaimed instead of accumulating.
 
 > This corrects earlier guidance that said worktrees are "solo-agent only, not for parallel." The real caveats are narrow (shared `.git/hooks` + `.git/config`, and tolerated ref-lock contention — see Pitfalls); they do **not** make parallel worktrees unsafe. The harness's own `isolation: "worktree"` runs parallel worktrees successfully every day.
 

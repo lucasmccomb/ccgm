@@ -10,7 +10,7 @@ disable-model-invocation: false
 
 A single entry point that composes CCGM's review surface into one structured pipeline. Pulls relevant prior learnings, runs scope-drift first, fans out tiered reviewer personas in parallel, closes with an adversarial lens that reads the other findings, merges everything, and routes by confidence and autofix class.
 
-This skill supersedes ad-hoc review flows that stitch `/review`, `/security-review`, `code-review:code-review`, and `pr-review-toolkit:review-pr` by hand. Those commands remain installed; this one composes their intent into one pass with structured output.
+This skill supersedes ad-hoc review flows that stitch `/code-review`, `/security-review`, `code-review:code-review`, and `pr-review-toolkit:review-pr` by hand. Those commands remain installed; this one composes their intent into one pass with structured output.
 
 ## When to Run
 
@@ -353,7 +353,7 @@ In `headless` mode, the stdout is limited to the envelope path and the terminal 
 - **Prior learnings**: Phase 1 dispatches `learnings-researcher` (compound-knowledge module). If that module is not installed, Phase 1 is a no-op and the review proceeds without priors.
 - **Scope-drift**: Phase 2 invokes the `scope-drift` skill (pr-review-toolkit module). If that skill is not installed, the orchestrator runs an inline 10-item scope check derived from the PR body and moves on.
 - **Fix-First format**: Phase 6 output obeys `rules/fix-first-review.md` from the pr-review-toolkit module. That rule is installed globally; the orchestrator does not re-state the format.
-- **Legacy commands**: `/review`, `/security-review`, `code-review:code-review`, and `pr-review-toolkit:review-pr` remain available. Each module's README marks them as legacy in favor of `/ce-review` when the full pipeline is warranted.
+- **Legacy commands**: `/code-review`, `/security-review`, `code-review:code-review`, and `pr-review-toolkit:review-pr` remain available. Each module's README marks them as legacy in favor of `/ce-review` when the full pipeline is warranted.
 
 ## Source
 

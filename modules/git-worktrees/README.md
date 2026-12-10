@@ -4,7 +4,7 @@ Git worktrees as the **default isolation for parallel sub-agent delegation on on
 
 ## What This Module Does
 
-A worktree is a second working tree from the same `.git`, with its own index and HEAD. That independence is what makes parallel agents safe: each builds, tests, and commits on its own branch without touching the others. When a delegator (you, `/etp`, `/mawf`, `/xplan`, or the Agent/Workflow `isolation: "worktree"` option) fans work out to parallel implementers, each gets its own worktree — created per unit of work and destroyed when that unit merges — instead of a permanent extra clone.
+A worktree is a second working tree from the same `.git`, with its own index and HEAD. That independence is what makes parallel agents safe: each builds, tests, and commits on its own branch without touching the others. When a delegator (you, a delegating command, or the Agent/Workflow `isolation: "worktree"` option) fans work out to parallel implementers, each gets its own worktree — created per unit of work and destroyed when that unit merges — instead of a permanent extra clone.
 
 Key capabilities:
 

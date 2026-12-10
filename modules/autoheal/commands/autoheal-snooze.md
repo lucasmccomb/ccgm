@@ -1,3 +1,6 @@
+---
+description: Snooze one autoheal proposal without opening the review questions.
+---
 # /autoheal-snooze - Snooze a Proposal
 
 Alias for the Snooze answer in `/autoheal-review`. It snoozes one ledger row

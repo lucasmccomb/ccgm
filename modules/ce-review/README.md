@@ -6,7 +6,7 @@ A unified code-review skill that composes CCGM's review surface into one structu
 
 CCGM already has four review entry points:
 
-- Claude Code's built-in `/review`
+- Claude Code's built-in `/code-review`
 - `code-review:code-review` (external plugin)
 - `pr-review-toolkit:review-pr` (external plugin)
 - `/security-review`
@@ -106,7 +106,7 @@ Requires the `compound-knowledge` and `pr-review-toolkit` modules to be installe
 
 The legacy entry points remain installed and functional:
 
-- `/review` (Claude Code built-in) - quick single-pass review
+- `/code-review` (Claude Code built-in) - quick single-pass review
 - `code-review:code-review` - plugin specialist agents, no orchestration
 - `pr-review-toolkit:review-pr` - plugin specialist agents, scope-drift + Fix-First format via the `pr-review-toolkit` CCGM module
 - `/security-review` - security-only pass

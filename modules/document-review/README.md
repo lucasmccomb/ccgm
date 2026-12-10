@@ -2,7 +2,7 @@
 
 Seven-lens plan-quality gate. Before a plan, spec, or design doc ships to execution, `/document-review` fans out to 7 role-specific reviewer agents and merges their structured findings. Each lens has tight what-you-flag boundaries so the reviewers do not produce overlapping findings.
 
-This module fills a gap in CCGM's review surfaces: existing review commands (`/review`, `pr-review-toolkit`, `security-review`) operate on code. `document-review` operates on the plan before the code is written - the cheapest moment to catch a scope bloat, an unstated assumption, or a missing auth check.
+This module fills a gap in CCGM's review surfaces: existing review commands (`/code-review`, `pr-review-toolkit`, `security-review`) operate on code. `document-review` operates on the plan before the code is written - the cheapest moment to catch a scope bloat, an unstated assumption, or a missing auth check.
 
 ## The Seven Lenses
 
@@ -109,7 +109,7 @@ No runtime dependencies beyond the module system.
 
 This module does **not**:
 
-- Review code diffs or PRs. Use `/review`, `pr-review-toolkit`, or `security-review` for code.
+- Review code diffs or PRs. Use `/code-review`, `pr-review-toolkit`, or `security-review` for code.
 - Auto-wire itself into `/xplan`. That integration is a follow-up; see CCGM's xplan enhancements backlog.
 - Edit the reviewed document. Findings are presented; the author (or a later explicit pass) integrates them.
 - Replace `editorial-critique` for prose-style review, or `design-review` for UI-design review. Those remain separate surfaces.

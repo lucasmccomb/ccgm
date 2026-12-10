@@ -1,3 +1,6 @@
+---
+description: Review auto-integrated and dwelling memory rows, veto one row or revert a night's batch.
+---
 # /dream-review - Review Auto-Integrated + Dwelling Rows; Veto or Revert
 
 The human's after-the-fact control surface for optimistic auto-integration

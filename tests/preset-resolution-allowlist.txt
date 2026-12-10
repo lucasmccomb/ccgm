@@ -1,0 +1,43 @@
+# Known preset gaps: <preset> <consumer-module> <missing-module>
+# Run `bash tests/test-preset-resolution.sh` to see where each one comes from.
+# The test fails on a line that is no longer a gap, so delete a line when its gap closes.
+
+# Epic 13 (deepresearch merge into research) empties this group.
+cloud-agent xplan deepresearch
+cloud-agent research deepresearch
+cloud-agent ideate deepresearch
+
+# Follow-up issue #1269 (declare, guard or drop each reference).
+cloud-agent cloudflare launch
+cloud-agent commands-core writing-system
+cloud-agent editorial-critique writing-system
+cloud-agent multi-agent writing-system
+cloud-agent output-formatting writing-system
+cloud-agent self-improving dreaming
+cloud-agent session-lifecycle writing-system
+cloud-agent xplan persist
+full self-improving dreaming
+minimal global-claude-md commands-core
+minimal global-claude-md startup-dashboard
+minimal global-claude-md xplan
+standard commands-utility commands-extra
+standard commands-utility documentation
+standard global-claude-md startup-dashboard
+standard global-claude-md xplan
+standard live-testing-guard xplan
+standard self-improving dreaming
+standard self-improving session-history
+standard writing-system editorial-critique
+standard writing-system session-lifecycle
+team code-quality ideate
+team code-quality research
+team code-quality xplan
+team compound-knowledge commands-extra
+team compound-knowledge xplan
+team document-review self-improving
+team document-review xplan
+team github-protocols multi-agent
+team global-claude-md startup-dashboard
+team global-claude-md xplan
+team writing-system editorial-critique
+team writing-system session-lifecycle

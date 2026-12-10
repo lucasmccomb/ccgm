@@ -1,3 +1,6 @@
+---
+description: Turn a capability that worked in this session into a durable skill with code and a test.
+---
 # /skillify - Promote a Session Capability to a Durable Skill
 
 Take what just worked in this session and turn it into a permanent skill: a command file with triggers and rules, deterministic code for the parts that don't need judgment, a test that pins behavior, and a learnings-store entry so future sessions find it.

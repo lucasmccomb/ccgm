@@ -1,3 +1,6 @@
+---
+description: Run the reflection loop on the current session and record learnings in the store.
+---
 # /reflect - Structured Reflection
 
 Run the self-improving reflection loop for the current session. This command runs inline (not delegated to a subagent) to preserve full session context.

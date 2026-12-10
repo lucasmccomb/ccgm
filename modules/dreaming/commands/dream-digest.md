@@ -1,3 +1,6 @@
+---
+description: Print the dreaming digest for today or a past date.
+---
 # /dream-digest - Render a Dreaming Digest
 
 Print the markdown digest for today (default) or a specific past date.

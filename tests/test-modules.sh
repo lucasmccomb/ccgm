@@ -448,7 +448,7 @@ echo ""
 #     all has nothing to check. #983 also widened that heading match to be
 #     case-insensitive and to tolerate a trailing parenthetical qualifier
 #     (`## Manual installation (development clone)`), which recovered four
-#     READMEs -- autoheal, dreaming, global-claude-md, plugin-marketplace --
+#     READMEs -- autoheal, dreaming, global-claude-md and the former plugin-marketplace --
 #     that had install sections this check was simply failing to find.
 # Every skip is counted and reasoned (see SKIPPED_COUNT below) so the
 # "checked" number never silently implies more coverage than it has.

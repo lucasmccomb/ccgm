@@ -1,3 +1,6 @@
+---
+description: Show dreaming status and the slash command surface. Read-only.
+---
 # /dream - Dreaming Status Overview
 
 Inspect dreaming status and learn the slash command surface. Read-only: this

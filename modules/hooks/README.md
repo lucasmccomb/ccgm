@@ -38,7 +38,7 @@ The `settings.partial.json` wires these hooks into your `~/.claude/settings.json
 
 ## Dependencies
 
-This module depends on the **settings** module. The auto-approve hooks read permission patterns from `settings.json`, so the settings module must be installed first.
+This module depends on the **settings** module. The auto-approve hooks read permission patterns from `settings.json`, so the settings module must be installed first. It also depends on **git-worktrees**: the destructive-git hook points agents at `worktree-sweep.sh`, which that module ships.
 
 ## Template Variables
 

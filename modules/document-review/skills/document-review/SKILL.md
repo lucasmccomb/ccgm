@@ -10,7 +10,7 @@ disable-model-invocation: true
 
 Review a plan, spec, or requirements document through 7 distinct lenses in parallel. Return a single merged report with findings tagged by severity (P0-P3) and confidence (0.0-1.0). The caller decides which findings to integrate.
 
-This skill is for documents headed to execution - the output of `/xplan`, a design doc, a product spec, an RFC, a migration plan. It is NOT for reviewing code (use `/review` or `pr-review-toolkit`), prose style (use `editorial-critique`), or post-hoc retrospectives (use `/retro` if installed).
+This skill is for documents headed to execution - the output of `/xplan`, a design doc, a product spec, an RFC, a migration plan. It is NOT for reviewing code (use `/code-review` or `pr-review-toolkit`), prose style (use `editorial-critique`), or post-hoc retrospectives (use `/retro` if installed).
 
 Each lens agent has a tight "what you flag / what you do not flag" boundary so the seven reviewers do not produce overlapping findings. The scope-guardian challenges unjustified complexity; the adversarial reviewer challenges premises and unstated assumptions; the feasibility reviewer challenges "can we actually build this." They are complementary, not redundant.
 
@@ -25,7 +25,7 @@ Run `/document-review` after:
 
 Do NOT run for:
 
-- Code diffs or PRs - use `/review` or `pr-review-toolkit`
+- Code diffs or PRs - use `/code-review` or `pr-review-toolkit`
 - Prose style, tone, or grammar - use `editorial-critique`
 - Throwaway scratch plans that the user will rewrite regardless
 - Documents where you have not yet committed to the current draft being the one to ship

@@ -1,3 +1,6 @@
+---
+description: Alias for /autoheal-review, the one place to accept an autoheal fix.
+---
 # /autoheal-apply - Alias for /autoheal-review
 
 `/autoheal-review` is the one place a user accepts an autoheal fix. This
