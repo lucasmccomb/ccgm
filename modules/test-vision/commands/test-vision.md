@@ -253,7 +253,8 @@ export default defineConfig({
   reporter: 'html',
   use: {
     baseURL: process.env.BASE_URL || 'http://localhost:5173',
-    trace: 'on-first-retry',
+    screenshot: 'only-on-failure',
+    trace: 'retain-on-failure',
   },
   projects: [
     { name: 'setup', testMatch: /auth\.setup\.ts/ },
@@ -274,6 +275,8 @@ export default defineConfig({
 
 **Without auth:**
 Omit the `setup` project and `dependencies`.
+
+If the file already exists, set `use.screenshot: 'only-on-failure'` and `use.trace: 'retain-on-failure'` when absent, and report any other values left in place. Failures need both artifacts to be readable.
 
 ### 3.3 Generate e2e/fixtures.ts (if auth detected)
 
@@ -320,15 +323,37 @@ echo '*' > e2e/.auth/.gitignore
 grep -q "e2e/.auth" .gitignore 2>/dev/null || echo "e2e/.auth/" >> .gitignore
 ```
 
-### 3.6 Verify Infrastructure (MANDATORY)
+### 3.6 Write the Feature Map
+
+Write `e2e/feature-map.md` from the validated domain map (Phase 0 to 2). The path is fixed so `/e2e` agents, reviewers, and later runs find it without a flag. Markdown stays readable in a PR diff, and agents need no parser. It is the grading rubric: every spec maps to an entry, and Phase 5 lists entries no spec covers.
+
+One entry per user-facing feature, in the user's terms (what they can do), not per component or route. Format:
+
+```markdown
+# Feature Map
+
+## F-01 Place an order
+- Path: /cart.html (auth: none | user | admin)
+- Shortcut: c on / opens the cart (none if absent)
+- Selectors: getByRole('button', { name: 'Place order' }), getByTestId('payment-form')
+- Expected: with one item in the cart the payment form loads and Place order is enabled [code]
+- Status: built | planned
+```
+
+- Prefer roles, labels, and test ids for selectors. Never list CSS classes.
+- End `Expected` with its source in brackets: `[readme]`, `[chrome]`, `[code]`, or `[user]`. A `[code]` result is a guess about intent; Phase 7 lists those entries as unconfirmed.
+- `Status` is `built` or `planned` (`[PLANNED]` features). Write `Expected` as the intended behavior even when the code is broken today.
+- If `e2e/feature-map.md` exists, update its entries in place and keep their IDs. Never renumber.
+
+### 3.7 Verify Infrastructure (MANDATORY)
 
 Before proceeding to Phase 4, verify ALL infrastructure files exist:
 
 ```bash
-ls -la playwright.config.ts e2e/fixtures.ts e2e/auth.setup.ts e2e/features/ 2>&1
+ls -la playwright.config.ts e2e/feature-map.md e2e/fixtures.ts e2e/auth.setup.ts e2e/features/ 2>&1
 ```
 
-If auth was not detected, `e2e/fixtures.ts` and `e2e/auth.setup.ts` may not exist - that is correct. But `playwright.config.ts` and `e2e/features/` must always exist.
+If auth was not detected, `e2e/fixtures.ts` and `e2e/auth.setup.ts` may not exist - that is correct. But `playwright.config.ts`, `e2e/feature-map.md`, and `e2e/features/` must always exist.
 
 **Do NOT proceed to Phase 4 until this verification passes.**
 
@@ -362,6 +387,7 @@ Read the file ~/.claude/commands/e2e.md and follow its instructions exactly.
 
 CONTEXT (from /test-vision discovery):
 - Feature: {feature name}
+- Feature-map entries: {F-nn, F-nn from e2e/feature-map.md}
 - Auth tier: {0=public, 1=authenticated, 2=admin}
 - Routes: {list of routes for this feature}
 - Components: {key components identified}
@@ -381,6 +407,8 @@ CONSTRAINTS:
 - No exact copy assertions - use regex matchers
 - Aim for 6-15 tests
 - Three-tier assertions: route loads, structural landmarks, behavioral interactions
+- Cover every listed feature-map entry; put `Feature map: F-nn, ...` in the spec header
+- Name each step with test.step; give every expect a message naming the failed user-visible step and what was observed
 
 Write the complete spec file to the output path.
 ```
@@ -427,7 +455,21 @@ grep -rh "test('" e2e/features/ | sort | uniq -d
 
 If duplicates exist, rename them to be unique (add the feature name as prefix).
 
-### 5.5 Smoke Check (optional)
+### 5.5 Check Feature-Map Coverage
+
+List the IDs the map defines, then the IDs the specs claim:
+
+```bash
+grep -o '^## F-[0-9]*' e2e/feature-map.md
+```
+
+```bash
+grep -rhoE 'Feature map:.*' e2e/features/
+```
+
+Report two lists: entries no spec claims (uncovered), and specs with `Feature map: none` or an ID the map lacks. Dispatch a fix agent for a spec that claims an entry but does not test its `Expected` result; do not mark an entry covered on the header alone. Uncovered `Status: planned` entries are reported, not errors.
+
+### 5.6 Smoke Check (optional)
 
 If a dev server is running, run the full suite:
 
@@ -493,7 +535,11 @@ Feature Domains: {N}
 Spec Files Generated: {N}
 Total Tests: {N}
 Infrastructure Files: {N} (playwright.config.ts, fixtures.ts, auth.setup.ts)
+Feature Map: e2e/feature-map.md ({N} entries, {N} covered)
 CI Workflow: .github/workflows/e2e.yml
+
+Uncovered Feature-Map Entries: {F-nn name, ... | none}
+Unconfirmed Expected Results ([code] only): {F-nn, ... | none}
 
 Coverage by Domain:
   {domain}.spec.ts - {N} tests (Tier {0|1|2})
