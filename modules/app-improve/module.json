@@ -13,6 +13,7 @@
     "lib/app_improve/github.py": { "target": "lib/app_improve/github.py", "type": "lib", "template": false },
     "lib/app_improve/gitutil.py": { "target": "lib/app_improve/gitutil.py", "type": "lib", "template": false },
     "lib/app_improve/land.py": { "target": "lib/app_improve/land.py", "type": "lib", "template": false },
+    "lib/app_improve/paths.py": { "target": "lib/app_improve/paths.py", "type": "lib", "template": false },
     "lib/app_improve/prompt.py": { "target": "lib/app_improve/prompt.py", "type": "lib", "template": false },
     "lib/app_improve/queue.py": { "target": "lib/app_improve/queue.py", "type": "lib", "template": false },
     "lib/app_improve/recovery.py": { "target": "lib/app_improve/recovery.py", "type": "lib", "template": false },

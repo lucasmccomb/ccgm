@@ -24,10 +24,8 @@ with open(os.path.join(here, "seen.json"), "w") as fh:
 if beh.get("child_pidfile"):
     child = subprocess.Popen(["sleep", "60"])
     open(beh["child_pidfile"], "w").write(str(child.pid))
-if beh.get("commit"):
+if beh.get("edit"):
     open("agent-change.txt", "w").write("changed by agent\n")
-    subprocess.run(["git", "add", "agent-change.txt"], check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "agent change"], check=True)
 for line in beh.get("lines", []):
     print(line if isinstance(line, str) else json.dumps(line), flush=True)
 if beh.get("marker"):
@@ -85,16 +83,18 @@ def run(store, job_id, repo, tmp_path, **kw):
     )
 
 
-def test_success_records_cost_pgid_attempt_and_commit(fake, job):
+def test_success_records_cost_pgid_attempt_and_leaves_edits_uncommitted(fake, job):
     store, job_id, repo, tmp = job
-    fake(lines=[INIT, ASSISTANT, result(0.3)], commit=True)
+    head = git(repo, "rev-parse", "HEAD")
+    fake(lines=[INIT, ASSISTANT, result(0.3)], edit=True)
     res = run(store, job_id, repo, tmp)
     assert res.ok, res.reason
     j = store.get(job_id)
     assert j["cost_usd"] == pytest.approx(0.3)
     assert j["attempts"] == 1
     assert j["pgid"] and j["pgid"] > 1
-    assert git(repo, "log", "-1", "--format=%s") == "agent change"
+    assert (repo / "agent-change.txt").read_text() == "changed by agent\n"
+    assert git(repo, "rev-parse", "HEAD") == head  # the daemon commits, not the agent
     assert fake.seen()["cwd"] == os.path.realpath(repo)
 
 

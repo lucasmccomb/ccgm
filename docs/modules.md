@@ -1,6 +1,6 @@
 # Module Catalog
 
-CCGM contains <!-- ccgm:generated module-count -->83<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
+CCGM contains <!-- ccgm:generated module-count -->84<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
 
 The tables below are generated from the manifests by `python3 lib/gen-docs.py`. Do not edit them by hand. Each module name links to the module's README, which holds its full behavior and setup. For commands and skills, see the [Commands Reference](commands.md). For preset membership, see [Presets](presets.md).
 
@@ -74,6 +74,7 @@ Development workflow patterns and coordination systems.
 | [adversarial-review](../modules/adversarial-review/README.md) | stable | Adversarial review of plans and artifacts with personal lead review by default and bounded opposite-provider review on explicit request. | subagent-patterns, cross-agent-review | 0 | 0 | 1 | 1 | 0 |
 | [advisor-mode](../modules/advisor-mode/README.md) | stable | Session posture for expensive orchestrator models (Fable/Opus): /advisor puts the main agent into a delegation-only mode - it writes specs, dispatches cheaper implementer agents, personally reviews… | settings, subagent-patterns | 1 | 1 | 0 | 0 | 4 |
 | [agent-manager](../modules/agent-manager/README.md) | deprecated | [DEPRECATED] Go-based terminal UI for managing Claude Code agent processes via tmux panes. | multi-agent | 0 | 1 | 0 | 0 | 0 |
+| [app-improve](../modules/app-improve/README.md) | beta | An 'Improve this app' box for the owner's own dev apps: a request becomes a sandboxed Claude Code job in a git worktree, the app's checks run in a sandbox, and the change lands as a draft PR or… | - | 0 | 0 | 0 | 0 | 0 |
 | [argus](../modules/argus/README.md) | stable | /argus - a closed-loop visual-ATDD harness where the agent develops UI against a per-feature design spec and signs off on its own work (functional AND visual) by grounding every judgment in… | subagent-patterns | 0 | 0 | 1 | 1 | 0 |
 | [atdd](../modules/atdd/README.md) | stable | Spec-driven development where E2E vision specs define target behavior. | - | 0 | 1 | 0 | 0 | 0 |
 | [autoheal](../modules/autoheal/README.md) | stable | Captures permission requests, tool failures (with error text and class), interrupts, and user-correction signals, plus a daily per-tool call counter; aggregates recurring failure signatures with… | hooks | 0 | 8 | 1 | 0 | 6 |

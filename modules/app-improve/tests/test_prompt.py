@@ -32,6 +32,31 @@ def test_fixed_instructions_present():
         assert phrase in lower, phrase
 
 
+def test_agent_is_told_not_to_commit():
+    lower = prompt.build_brief(request()).lower()
+    assert "do not commit" in lower
+    assert "the daemon commits" in lower
+    assert "git commit" not in lower.replace("do not run git commit", "")
+
+
+def test_owner_text_is_not_redacted():
+    brief = prompt.build_brief(request(text="Set the support email to help@example.com"))
+    assert "help@example.com" in brief
+
+
+def test_console_email_is_redacted():
+    brief = prompt.build_brief(request(consoleErrors="login failed for owner@example.com"))
+    assert "owner@example.com" not in brief
+    assert "[REDACTED_EMAIL]" in brief
+
+
+def test_dom_and_retry_output_are_redacted():
+    brief = prompt.build_brief(request(domSubtree="<p>owner@example.com</p>"),
+                               retry_output="token=abc123secret")
+    assert "owner@example.com" not in brief
+    assert "abc123secret" not in brief
+
+
 def test_owner_fields_inside_one_wrapper():
     brief = prompt.build_brief(request())
     markers = wrapper_markers(brief)
@@ -100,6 +125,7 @@ def test_retry_output_is_wrapped_as_untrusted():
     i = brief.index("expected 1 got 2")
     assert brief.index(markers[0]) < i < brief.index(markers[1])
     assert "previous attempt" in brief.lower()
+    assert "commit again" not in brief.lower()
 
 
 def test_read_claude_md_from_ref(make_repo):

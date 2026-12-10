@@ -70,6 +70,24 @@ RISKY = [
     "src/payments/checkout.ts",
     "src/billing.ts",
     "src/StripeWebhook.ts",
+    ".npmrc",
+    "apps/web/.npmrc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    ".envrc",
+    ".tool-versions",
+    ".nvmrc",
+    ".node-version",
+    ".vscode/settings.json",
+    ".idea/workspace.xml",
+    ".gitattributes",
+    ".gitmodules",
+    # macOS filesystems are case-insensitive; so is the risk gate.
+    "Package.JSON",
+    ".GitHub/workflows/x.yml",
+    ".Claude/settings.json",
+    "Scripts/Build.sh",
+    "TSCONFIG.json",
 ]
 
 SAFE = [
@@ -98,6 +116,15 @@ def test_ordinary_paths_are_safe(path):
 def test_config_risk_paths_apply():
     hits = risk.risky(["src/legal/terms.tsx", "src/App.tsx"], ["src/legal/**"])
     assert hits == [{"path": "src/legal/terms.tsx", "rule": "src/legal/**"}]
+
+
+def test_config_risk_paths_match_case_insensitively():
+    hits = risk.risky(["SRC/Legal/Terms.tsx"], ["src/legal/**"])
+    assert hits == [{"path": "SRC/Legal/Terms.tsx", "rule": "src/legal/**"}]
+
+
+def test_glob_match_is_case_insensitive():
+    assert risk.glob_match("**/Package.json", "apps/PACKAGE.JSON")
 
 
 def test_each_path_reported_once():

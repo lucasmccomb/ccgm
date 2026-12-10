@@ -11,6 +11,8 @@ import math
 import os
 from pathlib import Path
 
+from .paths import SECRET_PATHS
+
 # ---------------------------------------------------------------------------
 # Claude Code key names, flags and rule syntax.
 # verify in U0 (#1237): none of these names has been checked against a live
@@ -55,16 +57,21 @@ SPAWN_FLAGS = [
 KEYCHAIN_ITEM = "app-improve-anthropic"
 API_KEY_HELPER = f"/usr/bin/security find-generic-password -s {KEYCHAIN_ITEM} -w"
 
-SECRET_DIRS = [
-    "~/.ssh", "~/.aws", "~/.config/gh", "~/.config/app-improve", "~/.claude",
-    "~/.wrangler", "~/Library/Keychains",
-]
-READ_EDIT_DENY = [f"{d}/**" for d in SECRET_DIRS] + ["**/.env*", "**/.app-improve.json"]
-# Agent edits to the worktree's own Claude config would load on the retry attempt.
-EDIT_ONLY_DENY = ["**/.claude/**"]
+# Each secret path is denied as itself (files like ~/.npmrc) and as a folder.
+READ_EDIT_DENY = (
+    [f"~/{p}" for p in SECRET_PATHS]
+    + [f"~/{p}/**" for p in SECRET_PATHS]
+    + ["**/.env*", "**/.app-improve.json"]
+)
+# Agent edits to the worktree's own Claude config would load on the retry
+# attempt, and edits under .git could plant hooks or change git config.
+# These rules are case-sensitive; risk.py is the case-insensitive backstop.
+EDIT_ONLY_DENY = ["**/.claude/**", "**/.git", "**/.git/**"]
 
+# The agent never writes git state: the daemon commits its edits (checks.commit_worktree).
 DENIED_COMMANDS = [
-    "git push", "git stash", "git worktree", "git remote", "git config --global",
+    "git push", "git stash", "git worktree", "git remote", "git config",
+    "git commit", "git add", "git reset", "git checkout", "git rebase", "git merge",
     "gh", "security", "open", "osascript", "pkill", "killall", "launchctl",
     "curl", "wget",
     "wrangler", "supabase db push", "supabase db reset", "supabase migration",
@@ -75,12 +82,10 @@ DENIED_COMMANDS = [
 ]
 WEB_TOOLS = ["WebFetch", "WebSearch"]
 
-REGISTRIES = {
-    "npm": ["registry.npmjs.org"],
-    "pnpm": ["registry.npmjs.org"],
-    "yarn": ["registry.yarnpkg.com", "registry.npmjs.org"],
-    "bun": ["registry.npmjs.org"],
-}
+# The agent gets no network: any allowed domain is an exfiltration path for a
+# script it writes. worktreeSetup, run before the agent, is the only step
+# with network, so an agent that adds a dependency fails its checks (v1 limit).
+AGENT_ALLOWED_DOMAINS = []
 
 
 def deny_rules(config):
@@ -112,10 +117,10 @@ def build_settings(config, worktree, home):
             CC_SANDBOX_AUTO_ALLOW_BASH: True,
             CC_SANDBOX_FILESYSTEM: {
                 CC_SANDBOX_ALLOW_WRITE: [str(worktree)],
-                CC_SANDBOX_DENY_READ: [d.replace("~", home, 1) for d in SECRET_DIRS],
+                CC_SANDBOX_DENY_READ: [f"{home}/{p}" for p in SECRET_PATHS],
             },
             CC_SANDBOX_NETWORK: {
-                CC_SANDBOX_ALLOWED_DOMAINS: list(REGISTRIES[config.get("packageManager", "npm")]),
+                CC_SANDBOX_ALLOWED_DOMAINS: list(AGENT_ALLOWED_DOMAINS),
             },
         },
     }

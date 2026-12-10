@@ -4,7 +4,9 @@ Paths come from `git diff --name-only --no-renames base..head`, so a rename
 out of a risky directory still counts. Glob patterns match the whole
 repo-relative path: `*` and `?` stay inside one segment, `**` spans segments
 (`**/x` matches `x` at any depth, `d/**` matches everything under `d`),
-`[...]` is a character class and `{a,b}` is alternation.
+`[...]` is a character class and `{a,b}` is alternation. Matching ignores
+case, so this gate is the case-insensitive backstop for the agent's
+case-sensitive Edit deny rules.
 """
 
 from __future__ import annotations
@@ -36,6 +38,16 @@ FIXED_RISK_PATHS = [
     "**/.claude/**",
     "**/.github/**",
     "**/migrations/**",
+    "**/.npmrc",
+    "**/.yarnrc*",
+    "**/.envrc",
+    "**/.tool-versions",
+    "**/.nvmrc",
+    "**/.node-version",
+    "**/.vscode/**",
+    "**/.idea/**",
+    "**/.gitattributes",
+    "**/.gitmodules",
 ]
 
 # Any path segment containing one of these words (case-insensitive) is risky.
@@ -103,7 +115,8 @@ def _compile(pattern):
 
 
 def glob_match(pattern, path):
-    return any(rx.match(path) for rx in _compile(pattern))
+    """Case-insensitive: macOS filesystems are, so `Package.JSON` is package.json."""
+    return any(rx.match(path.lower()) for rx in _compile(pattern.lower()))
 
 
 def _normalize(path):

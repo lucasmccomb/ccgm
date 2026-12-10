@@ -76,13 +76,43 @@ def test_sandbox_on_and_fail_closed(built, tmp_path):
     assert sb[S.CC_SANDBOX_ALLOW_UNSANDBOXED] is False
     assert sb[S.CC_SANDBOX_FAIL_IF_UNAVAILABLE] is True
     assert sb[S.CC_SANDBOX_FILESYSTEM][S.CC_SANDBOX_ALLOW_WRITE] == [str(tmp_path / "wt")]
-    assert sb[S.CC_SANDBOX_NETWORK][S.CC_SANDBOX_ALLOWED_DOMAINS] == ["registry.npmjs.org"]
+    assert sb[S.CC_SANDBOX_NETWORK][S.CC_SANDBOX_ALLOWED_DOMAINS] == []
 
 
-def test_registry_follows_package_manager(tmp_path):
-    s = S.build_settings(cfg(packageManager="yarn"), worktree=str(tmp_path), home="/h")
-    domains = s[S.CC_SANDBOX][S.CC_SANDBOX_NETWORK][S.CC_SANDBOX_ALLOWED_DOMAINS]
-    assert "registry.yarnpkg.com" in domains
+@pytest.mark.parametrize("pm", ["npm", "pnpm", "yarn", "bun"])
+def test_agent_has_no_network_for_any_package_manager(tmp_path, pm):
+    s = S.build_settings(cfg(packageManager=pm), worktree=str(tmp_path), home="/h")
+    assert s[S.CC_SANDBOX][S.CC_SANDBOX_NETWORK][S.CC_SANDBOX_ALLOWED_DOMAINS] == []
+
+
+def test_secret_paths_come_from_the_shared_list(built):
+    from app_improve.paths import SECRET_PATHS
+
+    deny = deny_list(built)
+    deny_read = built[S.CC_SANDBOX][S.CC_SANDBOX_FILESYSTEM][S.CC_SANDBOX_DENY_READ]
+    assert deny_read == [f"/home/someone/{p}" for p in SECRET_PATHS]
+    for p in SECRET_PATHS:
+        for rule in (f"Read(~/{p})", f"Read(~/{p}/**)", f"Edit(~/{p})", f"Edit(~/{p}/**)"):
+            assert rule in deny, rule
+    for p in (".npmrc", ".git-credentials", ".config/gcloud", ".pypirc", ".yarnrc.yml"):
+        assert p in SECRET_PATHS
+
+
+@pytest.mark.parametrize("cmd", ["git commit", "git add", "git reset", "git checkout",
+                                 "git rebase", "git merge", "git config"])
+def test_agent_cannot_write_git_state(built, cmd):
+    deny = deny_list(built)
+    assert f"Bash({cmd})" in deny and f"Bash({cmd} *)" in deny
+
+
+@pytest.mark.parametrize("cmd", ["git status", "git diff", "git log"])
+def test_read_only_git_stays_allowed(built, cmd):
+    assert not any(r.startswith(f"Bash({cmd}") for r in deny_list(built))
+
+
+def test_git_dir_edits_denied(built):
+    deny = deny_list(built)
+    assert "Edit(**/.git)" in deny and "Edit(**/.git/**)" in deny
 
 
 def test_default_mode_is_auto(built):

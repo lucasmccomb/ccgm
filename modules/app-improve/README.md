@@ -13,12 +13,13 @@ Python 3 standard library only, under `lib/app_improve/`. Each file has one job:
 | `config.py` | Load and validate `.app-improve.json` from a git ref of the checkout, never from a working tree |
 | `registry.py` | Machine-local `~/.config/app-improve/apps.json`: apps, dev origins, `maxConcurrent`, daily cap. No tokens |
 | `queue.py` | sqlite job store with the state machine, cost and attempt counts, hourly rate limit, daily spend |
-| `risk.py` | Paths that force a change to pr-review (fixed list plus `riskPaths`) |
-| `redact.py` | Mask secrets and emails, then cap length, on any text that leaves the machine |
+| `paths.py` | The one list of home secret paths that the agent settings and the check sandbox both deny |
+| `risk.py` | Paths that force a change to pr-review (fixed list plus `riskPaths`), matched without regard to case |
+| `redact.py` | Mask secrets and emails, then cap length. Applied to page captures, check output, and all GitHub and commit text. The owner's own request text is not redacted |
 | `prompt.py` | The agent brief, with owner and page data inside a nonce-delimited untrusted block |
 | `settings.py` | Per-job Claude Code settings (deny set, sandbox, `apiKeyHelper`) and the spawn argv |
 | `runner.py` | Run `claude -p` in its own process group with a reset env, timeout and budget |
-| `checks.py` | Job worktrees; setup and checks under `sandbox-exec` (macOS) or `bwrap` (Linux) |
+| `checks.py` | Job worktrees and branch names; setup and checks under `sandbox-exec` (macOS) or `bwrap` (Linux); the daemon-side commit of the agent's edits |
 | `land.py` | dev-tree land (fast-forward only, under a lock) or the pr-review branch |
 | `github.py` | Issue, draft PR, close PR, push and delete branch, through an injectable `gh` |
 | `undo.py` | Revert a dev-tree land in a scratch worktree, or close a pr-review PR |
@@ -39,7 +40,13 @@ Committed in the app repo. Commands are argv lists, never shell strings.
 
 ## Sandboxes
 
-Checks run with no network, writes only in the worktree and a private temp dir, and no reads of secret folders in the home directory. Setup gets the same limits plus network and package-cache writes so installs work. With no sandbox available, the command is refused.
+Checks run with no network, writes only in the worktree and a private temp dir, and no reads of secret folders in the home directory. They also cannot run `open`, `osascript` or `osacompile`, or send Apple events. Setup gets the same limits plus network and package-cache writes so installs work. With no sandbox available, the command is refused.
+
+The agent has no network either. Setup, which runs before the agent, is the only step with network. So in v1 an agent cannot add a dependency: the install never happens and the checks fail. A `package.json` change would go to pr-review anyway.
+
+The agent never commits. It leaves its edits in the worktree, and the daemon commits them after the checks pass. That commit runs outside the sandbox, with hooks off and a fixed `app-improve` author, and never stages `.env*` files.
+
+The agent's Edit deny rules match case exactly. The risk gate ignores case, so a change to `.Claude/settings.json` or `Package.JSON` still forces pr-review.
 
 ## Environment variables
 

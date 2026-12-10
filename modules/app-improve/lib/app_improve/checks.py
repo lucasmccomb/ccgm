@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import gitutil
+from .paths import SECRET_PATHS
 from .queue import state_dir
 from .redact import redact
 from .runner import kill_group
@@ -31,11 +32,16 @@ DEFAULT_TIMEOUT_S = 600
 OUTPUT_CAP = 8000
 JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 
-# Home-relative paths no setup or check command may read.
-SECRET_PATHS = [
-    ".ssh", ".aws", ".config/gh", ".config/app-improve", ".claude", ".wrangler",
-    "Library/Keychains", ".gnupg", ".docker", ".kube", ".netrc", ".npmrc",
-]
+# The daemon commits the agent's edits under a fixed identity, outside any
+# sandbox, with hooks off; the repo's own config is never changed.
+COMMIT_IDENTITY = ["-c", "user.name=app-improve", "-c", "user.email=app-improve@localhost",
+                   "-c", "commit.gpgsign=false"]
+COMMIT_MESSAGE_CAP = 72
+# Env files copied into the worktree (copyEnvFiles) must never be committed.
+COMMIT_EXCLUDES = [":(exclude,glob)**/.env*"]
+SLUG_MAX_WORDS = 5
+SLUG_MAX_CHARS = 40
+
 # Home-relative package-manager caches setup may write.
 CACHE_PATHS = [".npm", ".cache", "Library/Caches", ".local/share/pnpm", "Library/pnpm", ".bun", ".yarn"]
 
@@ -71,6 +77,52 @@ def create_worktree(repo, job_id, branch, base_sha):
     path = root / job_id
     gitutil.run(repo, "worktree", "add", "-q", "-b", branch, str(path), base_sha)
     return path
+
+
+def branch_name(job_id, text):
+    """`app-improve-<job_id>-<slug>`; the issue number does not exist yet (D12).
+
+    The slug is up to 5 lowercase ASCII words (40 chars) from the request,
+    or "change" when none remain.
+    """
+    if not JOB_ID_RE.match(job_id or ""):
+        raise ValueError(f"bad job id for a branch: {job_id!r}")
+    words = re.findall(r"[a-z0-9]+", (text or "").lower())[:SLUG_MAX_WORDS]
+    slug = "-".join(words)[:SLUG_MAX_CHARS].strip("-") or "change"
+    name = f"app-improve-{job_id}-{slug}"
+    proc = subprocess.run([gitutil.GIT_BIN, "check-ref-format", f"refs/heads/{name}"],
+                          capture_output=True, stdin=subprocess.DEVNULL)
+    if proc.returncode != 0:
+        raise ValueError(f"generated branch name is not a valid ref: {name!r}")
+    return name
+
+
+def _one_line(text):
+    line = " ".join(redact(text, limit=None).split())
+    if len(line) > COMMIT_MESSAGE_CAP:
+        line = line[: COMMIT_MESSAGE_CAP - 3].rstrip() + "..."
+    return line
+
+
+def commit_message(request_text):
+    """One redacted line of at most 72 characters summarizing the request."""
+    return _one_line(request_text) or "app-improve change"
+
+
+def commit_worktree(worktree, message):
+    """Commit everything the agent left in the worktree, as the daemon.
+
+    Runs outside any sandbox with hooks off and a fixed author and committer.
+    Env files are never staged. The message passes through stdin, never a
+    shell. Returns the new sha, or None when there is nothing to commit
+    (the caller fails the job with "agent made no changes").
+    """
+    gitutil.run(worktree, "add", "-A", "--", ".", *COMMIT_EXCLUDES)
+    if gitutil.run(worktree, "diff", "--cached", "--quiet", check=False).returncode == 0:
+        return None
+    line = _one_line(message) or "app-improve change"
+    gitutil.run(worktree, *COMMIT_IDENTITY, "commit", "-q", "--no-verify", "-F", "-", input_text=line + "\n")
+    return gitutil.head(worktree)
 
 
 def _inside(child, parent):
@@ -124,9 +176,22 @@ def _real(path):
 
 def sbpl_profile(worktree, tmpdir, home, network, extra_write=()):
     """A sandbox-exec profile: no network (unless `network`), writes only in
-    the worktree, tmpdir, /dev and `extra_write`, no reads of home secrets."""
+    the worktree, tmpdir, /dev and `extra_write`, no reads of home secrets,
+    and no way to open apps or send Apple events.
+
+    It starts from `(allow default)` because npm and node need too much to
+    start from deny-default; the explicit denies below carry the limits.
+    """
     writable = [_real(worktree), _real(tmpdir)] + [_real(p) for p in extra_write]
-    lines = ["(version 1)", "(allow default)"]
+    lines = [
+        "(version 1)",
+        "(allow default)",
+        "(deny appleevent-send)",
+        '(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd")'
+        ' (global-name "com.apple.coreservices.appleevents"))',
+        '(deny process-exec (literal "/usr/bin/open") (literal "/usr/bin/osascript")'
+        ' (literal "/usr/bin/osacompile"))',
+    ]
     if not network:
         lines.append("(deny network*)")
     lines.append("(deny file-write*)")
