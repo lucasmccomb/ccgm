@@ -1,6 +1,6 @@
 # Module Catalog
 
-CCGM contains <!-- ccgm:generated module-count -->83<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
+CCGM contains <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
 
 The tables below are generated from the manifests by `python3 lib/gen-docs.py`. Do not edit them by hand. Each module name links to the module's README, which holds its full behavior and setup. For commands and skills, see the [Commands Reference](commands.md). For preset membership, see [Presets](presets.md).
 
@@ -35,7 +35,7 @@ These modules form the foundation. The **standard** preset includes all of them.
 | [live-testing-guard](../modules/live-testing-guard/README.md) | stable | Keeps agent-driven live testing off the machine the operator works on. | - | 1 | 0 | 0 | 0 | 0 |
 | [model-vetting](../modules/model-vetting/README.md) | stable | Security vetting gate for new AI models: before any open-weights or hosted model is integrated into the Claude Code harness or local dev system, verify weights provenance and integrity, file-format… | - | 0 | 0 | 1 | 0 | 0 |
 | [plugin-marketplace](../modules/plugin-marketplace/README.md) | beta | Maintainer tooling that projects CCGM's modules into a native Claude Code plugin marketplace (.claude-plugin/marketplace.json + per-module plugin.json), additively. | - | 1 | 0 | 0 | 0 | 0 |
-| [settings](../modules/settings/README.md) | stable | Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. | - | 0 | 0 | 0 | 0 | 0 |
+| [settings](../modules/settings/README.md) | stable | Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. | - | 0 | 0 | 0 | 0 | 1 |
 
 ## Category: commands
 
@@ -74,6 +74,7 @@ Development workflow patterns and coordination systems.
 | [adversarial-review](../modules/adversarial-review/README.md) | stable | Adversarial review of plans and artifacts with personal lead review by default and bounded opposite-provider review on explicit request. | subagent-patterns, cross-agent-review | 0 | 0 | 1 | 1 | 0 |
 | [advisor-mode](../modules/advisor-mode/README.md) | stable | Session posture for expensive orchestrator models (Fable/Opus): /advisor puts the main agent into a delegation-only mode - it writes specs, dispatches cheaper implementer agents, personally reviews… | settings, subagent-patterns | 0 | 1 | 1 | 0 | 4 |
 | [agent-manager](../modules/agent-manager/README.md) | deprecated | [DEPRECATED] Go-based terminal UI for managing Claude Code agent processes via tmux panes. | multi-agent | 0 | 1 | 0 | 0 | 0 |
+| [app-improve](../modules/app-improve/README.md) | beta | An 'Improve this app' box for the owner's own Vite dev apps: press a hotkey, describe a change, and a sandboxed Claude Code job builds it in a git worktree, runs the app's checks in a sandbox, and… | - | 0 | 0 | 1 | 0 | 0 |
 | [argus](../modules/argus/README.md) | stable | /argus - a closed-loop visual-ATDD harness where the agent develops UI against a per-feature design spec and signs off on its own work (functional AND visual) by grounding every judgment in… | subagent-patterns | 0 | 0 | 1 | 1 | 0 |
 | [atdd](../modules/atdd/README.md) | stable | Spec-driven development where E2E vision specs define target behavior. | - | 0 | 1 | 0 | 0 | 0 |
 | [autoheal](../modules/autoheal/README.md) | stable | Captures permission requests, tool failures (with error text and class), interrupts, and user-correction signals, plus a daily per-tool call counter; aggregates recurring failure signatures with… | hooks | 0 | 8 | 1 | 0 | 6 |
@@ -83,7 +84,7 @@ Development workflow patterns and coordination systems.
 | [compound-knowledge](../modules/compound-knowledge/README.md) | stable | Team-shared learnings in docs/solutions/. | skill-authoring | 0 | 0 | 3 | 1 | 0 |
 | [cross-agent-review](../modules/cross-agent-review/README.md) | stable | Opt-in restricted Claude/Codex review with frozen evidence, bounded exchanges, reusable evidence-bound acknowledgments and reversible Codex skill setup. | - | 0 | 0 | 1 | 0 | 0 |
 | [document-review](../modules/document-review/README.md) | stable | Seven-lens plan-quality gate. | skill-authoring, subagent-patterns | 0 | 0 | 1 | 7 | 0 |
-| [dreaming](../modules/dreaming/README.md) | beta | Nightly, cost-capped dreaming service that mines Claude Code session transcripts for cross-session failure patterns and optimistically auto-integrates evidence-tagged memory-store changes… | hooks, self-improving, session-history | 0 | 5 | 1 | 0 | 1 |
+| [dreaming](../modules/dreaming/README.md) | beta | Nightly, cost-capped dreaming service that mines Claude Code session transcripts for cross-session failure patterns and optimistically auto-integrates evidence-tagged memory-store changes… | hooks, self-improving, session-history, session-log | 0 | 5 | 1 | 0 | 1 |
 | [git-worktrees](../modules/git-worktrees/README.md) | stable | Git worktrees as the default isolation for parallel sub-agent delegation on one machine, with a safe janitor that enforces teardown so worktrees never silently fill the disk. | - | 0 | 3 | 1 | 0 | 0 |
 | [githooks](../modules/githooks/README.md) | stable | ccgm-githooks writes pre-commit, commit-msg and pre-push dispatchers into a repo. | - | 0 | 0 | 0 | 0 | 0 |
 | [github-protocols](../modules/github-protocols/README.md) | stable | GitHub repository management protocols: issue-first workflow, PR conventions, label taxonomy, code review standards. | - | 1 | 0 | 0 | 0 | 0 |
@@ -94,14 +95,16 @@ Development workflow patterns and coordination systems.
 | [relevance-injection](../modules/relevance-injection/README.md) | beta | Opt-in, backward-compatible relevance-scoped rule injection plus a tiered always-on safety core. | hooks | 1 | 1 | 0 | 0 | 2 |
 | [remote-server](../modules/remote-server/README.md) | stable | SSH access to a remote server. | - | 0 | 1 | 0 | 0 | 0 |
 | [self-improving](../modules/self-improving/README.md) | stable | Meta-learning system with a structured JSONL learnings store (confidence decay, staleness, prompt-injection-filtered), automated reflection triggers, and hooks that fire at key moments (PR merge… | - | 1 | 3 | 1 | 0 | 3 |
-| [session-history](../modules/session-history/README.md) | stable | Cross-platform session historian agent. | - | 0 | 1 | 0 | 1 | 0 |
+| [session-history](../modules/session-history/README.md) | stable | Cross-platform session historian agent and the /recall command. | session-log | 0 | 1 | 0 | 1 | 0 |
 | [session-lifecycle](../modules/session-lifecycle/README.md) | stable | Structured session shutdown via /sds. | multi-agent, self-improving, git-workflow | 0 | 1 | 0 | 0 | 0 |
+| [session-log](../modules/session-log/README.md) | beta | Append-only, searchable index of every Claude Code and Codex session. ccgm-log ingests transcripts (subagents and tool output included), keeps gzip copies the harness cleanup cannot delete, redacts… | hooks | 0 | 0 | 1 | 0 | 1 |
 | [skillify](../modules/skillify/README.md) | stable | Slash command that promotes an ad-hoc session capability into a durable skill: a command file with triggers and rules, optional deterministic helper script, a pinning test, and a learnings-store… | - | 0 | 1 | 0 | 0 | 0 |
 | [startup-dashboard](../modules/startup-dashboard/README.md) | stable | Plain-text /startup dashboard for Claude Code sessions. | session-history | 0 | 1 | 0 | 0 | 1 |
 | [statusline](../modules/statusline/README.md) | stable | Compact single-line Claude Code statusline: model + effort, multi-clone identity (.env.clone), dir + git branch, context-used % with a compaction warning, session cost, and 5h/7d rate-limit bars. | - | 0 | 0 | 0 | 0 | 0 |
 | [subagent-patterns](../modules/subagent-patterns/README.md) | stable | Subagent dispatch methodology: task decomposition, spec-driven delegation, pass-paths-not-contents, two-stage review (spec compliance then code quality), parallel coordination… | - | 1 | 0 | 0 | 3 | 2 |
 | [test-vision](../modules/test-vision/README.md) | stable | Vision-driven e2e test suite generation. | browser-automation, multi-agent | 0 | 2 | 0 | 0 | 0 |
 | [todos](../modules/todos/README.md) | stable | File-based review-finding tracker. | skill-authoring, subagent-patterns | 0 | 0 | 3 | 0 | 0 |
+| [verify](../modules/verify/README.md) | stable | Executable acceptance criteria and receipts that only the runner writes. | - | 0 | 0 | 0 | 2 | 0 |
 | [xplan](../modules/xplan/README.md) | stable | Research, planning and execution with an upfront choice of 1–3 adversarial reviews, default one. | multi-agent, adversarial-review, cross-agent-review | 0 | 5 | 0 | 0 | 0 |
 
 ## Category: patterns

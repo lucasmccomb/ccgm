@@ -23,7 +23,7 @@ Modular configuration system for [Claude Code](https://docs.anthropic.com/en/doc
 
 ## What is CCGM?
 
-CCGM is a curated collection of <!-- ccgm:generated module-count -->83<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
+CCGM is a curated collection of <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
 
 Each module is self-contained with its own README, so you can also [copy individual files manually](#manual-installation) without the installer.
 
@@ -133,8 +133,8 @@ For a quick install with a preset:
 | **minimal** | 3 modules | Trying CCGM for the first time, or environments where you want light-touch guidance with no hooks or settings changes. |
 | **standard** | 16 modules | Most individual developers. The recommended starting point. |
 | **team** | 22 modules | Teams with shared repositories who want consistent practices across contributors. |
-| **cloud-agent** | 55 modules | Running CCGM on headless cloud VMs that dispatch parallel agents to work on GitHub issues. |
-| **full** | 79 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |
+| **cloud-agent** | 56 modules | Running CCGM on headless cloud VMs that dispatch parallel agents to work on GitHub issues. |
+| **full** | 81 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |
 <!-- /ccgm:generated readme-presets -->
 
 ### Other install options
@@ -181,6 +181,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **advisor-mode** | workflow | `/advisor`, `/advisor-mode` | Session posture for expensive orchestrator models (Fable/Opus): /advisor puts the main agent into a delegation-only mode - it writes specs, dispatches cheaper implementer agents, personally reviews… | settings, subagent-patterns |
 | **agent-manager** [DEPRECATED] | workflow | `/agents` | [DEPRECATED] Go-based terminal UI for managing Claude Code agent processes via tmux panes. | multi-agent |
 | **agent-native** | patterns | `/agent-native`, `/agent-native-audit` | Principles and audit skill for building applications where an agent is a first-class user. | subagent-patterns |
+| **app-improve** [BETA] | workflow | `/app-improve-init` | An 'Improve this app' box for the owner's own Vite dev apps: press a hotkey, describe a change, and a sandboxed Claude Code job builds it in a git worktree, runs the app's checks in a sandbox, and… | - |
 | **argus** | workflow | `/argus` | /argus - a closed-loop visual-ATDD harness where the agent develops UI against a per-feature design spec and signs off on its own work (functional AND visual) by grounding every judgment in… | subagent-patterns |
 | **ask-context** | core | - | Hard PreToolUse gate on AskUserQuestion that blocks questions whose decision context is invisible to the user. | settings |
 | **atdd** | workflow | `/atdd` | Spec-driven development where E2E vision specs define target behavior. | - |
@@ -210,7 +211,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **docs-for-agents** | patterns | - | Rule and template for shipping machine-readable docs alongside human docs. | - |
 | **document-review** | workflow | `/document-review` | Seven-lens plan-quality gate. | skill-authoring, subagent-patterns |
 | **documentation** | commands | `/docupdate` | /docupdate - comprehensive documentation audit and update. | - |
-| **dreaming** [BETA] | workflow | `/dream`, `/dream-apply`, `/dream-digest`, `/dream-review`, `/dream-scorecard`, `/dreaming` | Nightly, cost-capped dreaming service that mines Claude Code session transcripts for cross-session failure patterns and optimistically auto-integrates evidence-tagged memory-store changes… | hooks, self-improving, session-history |
+| **dreaming** [BETA] | workflow | `/dream`, `/dream-apply`, `/dream-digest`, `/dream-review`, `/dream-scorecard`, `/dreaming` | Nightly, cost-capped dreaming service that mines Claude Code session transcripts for cross-session failure patterns and optimistically auto-integrates evidence-tagged memory-store changes… | hooks, self-improving, session-history, session-log |
 | **editorial-critique** | commands | `/editorial-critique` | /editorial-critique - deep editorial review of long-form writing. 8 parallel analysis passes: prose craft, AI-tell detection, argument architecture, conciseness, data verification, structure… | - |
 | **explainer-video** [BETA] | commands | `/explainer-video` | Turns a topic into a narrated, Manim-rendered .mp4, rendered headless with deterministic checks (one video and one audio stream, duration within 10 percent of the narration, one frame per scene). | - |
 | **git-workflow** | core | - | Git workflow rules: sync before history changes, rebase by default, post-merge cleanup, PR template detection, no AI attribution in commits. | - |
@@ -240,8 +241,9 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **research** | commands | `/research` | /research - multi-channel research using parallel agents with WebSearch, WebFetch, GitHub, and Reddit. | - |
 | **rule-authoring** | patterns | `/pressure-test` | Discipline for writing rules that hold up under pressure. | - |
 | **self-improving** | workflow | `/consolidate`, `/learnings-store`, `/reflect`, `/retro` | Meta-learning system with a structured JSONL learnings store (confidence decay, staleness, prompt-injection-filtered), automated reflection triggers, and hooks that fire at key moments (PR merge… | - |
-| **session-history** | workflow | `/recall` | Cross-platform session historian agent. | - |
+| **session-history** | workflow | `/recall` | Cross-platform session historian agent and the /recall command. | session-log |
 | **session-lifecycle** | workflow | `/sds` | Structured session shutdown via /sds. | multi-agent, self-improving, git-workflow |
+| **session-log** [BETA] | workflow | `/session-log` | Append-only, searchable index of every Claude Code and Codex session. ccgm-log ingests transcripts (subagents and tool output included), keeps gzip copies the harness cleanup cannot delete, redacts… | hooks |
 | **settings** | core | - | Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. | - |
 | **shadcn** | tech-specific | - | shadcn/ui component patterns: composition over custom builds, semantic theming tokens, proper form architecture, accessibility, and CLI workflow. | - |
 | **ship-readiness** | commands | `/ship-ready` | /ship-ready command: at-a-glance dashboard of what gates a merge on the current branch (failing tests, open PR count, stale branches, outdated deps, merge velocity, review freshness, unresolved… | - |
@@ -257,6 +259,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **test-vision** | workflow | `/e2e`, `/test-vision` | Vision-driven e2e test suite generation. | browser-automation, multi-agent |
 | **todos** | workflow | `/todo-create`, `/todo-resolve`, `/todo-triage` | File-based review-finding tracker. | skill-authoring, subagent-patterns |
 | **verification** | patterns | - | Evidence-before-claims methodology. | - |
+| **verify** | workflow | - | Executable acceptance criteria and receipts that only the runner writes. | - |
 | **writing-system** | patterns | `/rewrite` | Orwell's six writing rules (1946) as an always-on prose standard for docs, PR text, commit messages, reports, and copy, plus a /rewrite command that applies them to existing text. | - |
 | **xplan** | workflow | `/etp`, `/xplan`, `/xplan-resume`, `/xplan-status`, `/xplana` | Research, planning and execution with an upfront choice of 1–3 adversarial reviews, default one. | multi-agent, adversarial-review, cross-agent-review |
 | **youtube-transcripts** | commands | `/transcript` | /transcript <url> grabs a YouTube transcript via yt-dlp AND dispatches a subagent to produce an opinionated implications doc against your project memory. | - |
@@ -369,9 +372,9 @@ The `docs/` directory contains comprehensive documentation:
 |----------|-------------|
 | [Getting Started](docs/getting-started.md) | Installation walkthrough, first session, prerequisites |
 | [Install via Agent](docs/install-via-agent.md) | Per-preset paste-blocks and how to dry-run them safely |
-| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->83<!-- /ccgm:generated module-count --> modules |
-| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->109<!-- /ccgm:generated command-count --> slash commands and skills |
-| [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->38<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
+| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> modules |
+| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->111<!-- /ccgm:generated command-count --> slash commands and skills |
+| [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->40<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
 | [Presets](docs/presets.md) | Preset breakdowns and recommendations |
 | [Installer](docs/installer.md) | How the installer works, updating, uninstalling |
 | [Configuration](docs/configuration.md) | Customization, template variables, settings overrides |

@@ -37,6 +37,23 @@ Precedence guarantees (the safety contract — preserved bit-for-bit):
     and run ABOVE the short-circuit — exactly the current arrangement in
     auto-approve-bash.py and check-careful.py.
 
+Per-segment evaluation (issue #1217): a manifest may carry a `segmenter`
+that splits the envelope into one envelope per command segment. Each segment
+gets its own verdict from the precedence above; the chain's verdict is then
+the STRICTEST segment verdict:
+
+    hard_block  >  deny  >  ask  >  pass  >  allow
+
+so one allowed segment never approves the rest of a chain, and a chain is
+allowed only when every segment is. Checks marked `per_segment=False` (the
+advisory ones) run once on the whole envelope.
+
+A segmenter may mark a segment envelope ADVISORY_SEGMENT (a piece only a
+coarse safety split found while the lexer read the command cleanly). How it
+counts comes from shell_segments.advisory_decision, the one rule every Bash
+gate shares: outside bypass mode its deny or hard_block becomes ask and its
+allow or pass counts for nothing; in bypass mode it is ignored.
+
 The dispatcher does NOT replace hook_utils; it composes its primitives.
 redact_secrets-before-truncation, fcntl file locking, and bypass detection
 all continue to live in hook_utils and are reused unchanged.
@@ -59,6 +76,7 @@ from typing import Callable, Optional
 
 sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 import hook_utils  # noqa: E402
+from shell_segments import advisory_decision  # noqa: E402
 
 __all__ = [
     "ALLOW",
@@ -67,6 +85,8 @@ __all__ = [
     "HARD_BLOCK",
     "PASS",
     "DECISION_RANK",
+    "CHAIN_RANK",
+    "ADVISORY_SEGMENT",
     "Result",
     "Check",
     "Manifest",
@@ -86,6 +106,19 @@ DECISION_RANK = {
     PASS: 0,
     ASK: 1,
     ALLOW: 2,
+    DENY: 3,
+    HARD_BLOCK: 4,
+}
+
+# Envelope key a segmenter sets on a segment that may only prompt (ask).
+ADVISORY_SEGMENT = "advisory_segment"
+
+# Ranks segment verdicts against each other: the strictest segment wins, and
+# a segment no check approved (PASS) keeps the chain from being allowed.
+CHAIN_RANK = {
+    ALLOW: 0,
+    PASS: 1,
+    ASK: 2,
     DENY: 3,
     HARD_BLOCK: 4,
 }
@@ -150,15 +183,16 @@ class Check:
       handler       Callable returning a Result.
       runs_in_bypass  If False, the check is SKIPPED in bypass mode. Safety
                     checks that must survive bypass set this True.
-      short_circuit If True, ANY decisive (non-PASS) result from this check is
-                    emitted immediately without consulting later checks. This
-                    reproduces a legacy hook that calls emit_decision()/
-                    hard_block() and exits the instant it fires — e.g. the
-                    curated destructive set (hard_block) and the
-                    git-reset-to-remote smart-rule (allow), both of which the
-                    standalone auto-approve-bash.py emits before any later
-                    check runs. A PASS never short-circuits regardless of this
-                    flag (a check with no opinion yields to the rest).
+      short_circuit If True, a decisive (non-PASS) result from this check
+                    settles its SEGMENT without consulting later checks. A
+                    hard_block is emitted at once (nothing is stricter); any
+                    other decision becomes the segment's verdict and still
+                    goes through the chain rule, so the reset-to-remote
+                    smart-rule's allow approves only its own segment. A PASS
+                    never short-circuits (a check with no opinion yields).
+      per_segment   If True (default) and the manifest has a segmenter, the
+                    check runs once per segment. If False, it runs once on
+                    the whole envelope (advisory checks).
     """
 
     priority: int
@@ -167,14 +201,20 @@ class Check:
     handler: Handler
     runs_in_bypass: bool = True
     short_circuit: bool = False
+    per_segment: bool = True
 
 
 @dataclass
 class Manifest:
-    """An ordered set of checks for one event (optionally one tool)."""
+    """An ordered set of checks for one event (optionally one tool).
+
+    `segmenter`, when set, maps the envelope to one envelope per command
+    segment (see CHAIN_RANK). None evaluates the envelope as one segment.
+    """
 
     event: str
     checks: list = field(default_factory=list)
+    segmenter: Optional[Callable[[dict], list]] = None
 
     def add(self, check: "Check") -> "Manifest":
         self.checks.append(check)
@@ -200,6 +240,10 @@ def _emit_and_exit(decision: str, reason: str) -> None:
     sys.exit(0)
 
 
+def _stricter(decision: str, than: Optional[str]) -> bool:
+    return than is None or CHAIN_RANK[decision] > CHAIN_RANK[than]
+
+
 def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
     """Run the manifest's checks in-process and emit the winning decision.
 
@@ -207,64 +251,90 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
     hook_utils.hard_block() (exit 2) or hook_utils.emit_decision() (exit 0),
     exactly as a standalone hook would. On PASS it exits 0.
 
-    Execution model (mirrors the legacy per-process chain):
+    Execution model:
 
-      1. Read the envelope once (data is read here if not supplied) — replaces
-         N separate stdin reads with one.
+      1. Read the envelope once (data is read here if not supplied).
       2. Determine bypass mode once.
-      3. For each check in priority order:
+      3. Split the envelope into segments (manifest.segmenter; else one).
+      4. For each segment, run the per-segment checks in priority order:
            a. Skip if its matcher does not match the tool.
            b. Skip if bypass mode is active AND the check is not bypass-safe.
-           c. Run the handler.
-           d. Always flush any advisory text to stderr (never blocks).
-           e. If the result is a hard_block AND the check is short_circuit,
-              emit it immediately (nothing can override the curated
-              destructive set).
-           f. Otherwise track the strongest decision seen so far (ties keep
-              the earlier check, matching first-wins chain order).
-      4. After all checks, emit the strongest tracked decision.
-
-    Precedence is governed by DECISION_RANK, so the final outcome is
-    independent of how many checks fired: one hard_block beats any number of
-    allows; one deny beats any number of allows; etc.
+           c. Run the handler; flush any advisory text to stderr.
+           d. A short_circuit check's hard_block is emitted at once; its
+              allow or deny settles the segment (later checks skipped). Its
+              ask does not: later checks still run, and only their deny or
+              hard_block replaces it, so a certain block always beats an
+              uncertain ask.
+           e. Otherwise keep the segment's strongest decision by
+              DECISION_RANK (ties keep the earlier check).
+         An ADVISORY_SEGMENT counts per advisory_decision: skipped in
+         bypass mode, else ask when it would deny or hard-block.
+      5. Run the whole-envelope checks (per_segment=False) once; a decisive
+         result counts like one more segment.
+      6. Emit the strictest segment verdict by CHAIN_RANK.
     """
     if data is None:
         data = hook_utils.read_hook_input()
 
     bypass = hook_utils.is_bypass_mode(data)
+    segmented = manifest.segmenter is not None
+    units = (manifest.segmenter(data) if segmented else None) or [data]
 
-    best_decision = PASS
-    best_reason = ""
+    def runnable(check: "Check") -> bool:
+        return check.matches(data) and not (bypass and not check.runs_in_bypass)
 
-    for check in manifest.ordered():
-        if not check.matches(data):
-            continue
-        if bypass and not check.runs_in_bypass:
-            continue
-
-        result = check.handler(data)
-
-        # Advisory output is decision-independent and always surfaced.
+    def run(check: "Check", unit: dict) -> "Result":
+        result = check.handler(unit)
         if result.advisory:
             sys.stderr.write(result.advisory.rstrip("\n") + "\n")
             sys.stderr.flush()
+        return result
 
-        if result.decision == PASS:
+    chain_decision: Optional[str] = None
+    chain_reason = ""
+
+    for unit in units:
+        advisory = bool(unit.get(ADVISORY_SEGMENT))
+        ceiling = advisory_decision(bypass) if advisory else None
+        if advisory and ceiling is None:
             continue
+        seg_decision, seg_reason = PASS, ""
+        pending_ask: Optional[str] = None
+        for check in manifest.ordered():
+            if (segmented and not check.per_segment) or not runnable(check):
+                continue
+            result = run(check, unit)
+            if result.decision == PASS:
+                continue
+            if check.short_circuit:
+                if result.decision == HARD_BLOCK and not advisory:
+                    _emit_and_exit(result.decision, result.reason)
+                if result.decision == ASK:
+                    pending_ask = pending_ask or result.reason
+                    continue
+                seg_decision, seg_reason = result.decision, result.reason
+                break
+            if DECISION_RANK[result.decision] > DECISION_RANK[seg_decision]:
+                seg_decision, seg_reason = result.decision, result.reason
+        if pending_ask is not None and seg_decision not in (DENY, HARD_BLOCK):
+            seg_decision, seg_reason = ASK, pending_ask
+        if advisory:
+            if CHAIN_RANK[seg_decision] < CHAIN_RANK[ASK]:
+                continue
+            seg_decision = ceiling
+            seg_reason = (
+                "Part of this command, read without its quoting, looks like a "
+                "blocked command, so it is not auto-approved:\n" + seg_reason
+            )
+        if _stricter(seg_decision, chain_decision):
+            chain_decision, chain_reason = seg_decision, seg_reason
 
-        # A short-circuit check emits its decisive result immediately — this
-        # reproduces a legacy hook that calls emit_decision()/hard_block() and
-        # exits the instant it fires (the curated destructive set's hard_block
-        # and the smart-rule's allow both behave this way standalone). No later
-        # check can override a short-circuited decision.
-        if check.short_circuit:
-            _emit_and_exit(result.decision, result.reason)
+    if segmented:
+        for check in manifest.ordered():
+            if check.per_segment or not runnable(check):
+                continue
+            result = run(check, data)
+            if result.decision != PASS and _stricter(result.decision, chain_decision):
+                chain_decision, chain_reason = result.decision, result.reason
 
-        # Otherwise, keep the strongest decision. First-wins on ties keeps
-        # the priority-ordered chain's behavior (an earlier deny's reason is
-        # the one surfaced).
-        if DECISION_RANK[result.decision] > DECISION_RANK[best_decision]:
-            best_decision = result.decision
-            best_reason = result.reason
-
-    _emit_and_exit(best_decision, best_reason)
+    _emit_and_exit(chain_decision or PASS, chain_reason)

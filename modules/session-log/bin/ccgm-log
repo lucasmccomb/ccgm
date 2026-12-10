@@ -1,0 +1,21 @@
+#!/usr/bin/env python3
+"""ccgm-log: search and maintain the session log (modules/session-log).
+
+Verbs: ingest, sessions list|search|read, query, describe, gc, purge,
+reredact. `ccgm-log <verb> --help` lists the flags.
+"""
+import sys
+from pathlib import Path
+
+
+def _lib_dir() -> Path:
+    here = Path(__file__).resolve().parent.parent / "lib"
+    # Repo layout: modules/session-log/lib. Installed: ~/.claude/lib/session_log.
+    return here if (here / "cli.py").is_file() else here / "session_log"
+
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(_lib_dir()))
+    import cli
+
+    sys.exit(cli.main())

@@ -195,7 +195,7 @@ fi
 # 8. Recent activity (7-day session history)
 (
   if [ -n "$REPO_NAME" ] && [ "$REPO_NAME" != "unknown" ] && [ -x "$(command -v python3)" ]; then
-    python3 "$HOME/.claude/scripts/recall.py" --summary --limit 3 --days 7 2>/dev/null || true
+    "$HOME/.claude/bin/ccgm-log" sessions list --project "$REPO_NAME" --days 7 --limit 3 2>/dev/null || true
   fi
 ) > "$TMPDIR/recent" 2>/dev/null &
 

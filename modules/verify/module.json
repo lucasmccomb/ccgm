@@ -1,0 +1,19 @@
+{
+  "name": "verify",
+  "displayName": "Verify Kit",
+  "description": "Executable acceptance criteria and receipts that only the runner writes. Lint a criteria file, record the launch base, prove tests fail first, run the criteria, and re-check the receipt against git before merge.",
+  "category": "workflow",
+  "scope": ["global"],
+  "dependencies": [],
+  "files": {
+    "bin/ccgm-verify-criteria": { "target": "bin/ccgm-verify-criteria", "type": "script", "template": false },
+    "bin/ccgm-verify-receipt": { "target": "bin/ccgm-verify-receipt", "type": "script", "template": false },
+    "schemas/criteria.schema.json": { "target": "lib/verify/schemas/criteria.schema.json", "type": "content", "template": false },
+    "schemas/receipt.schema.json": { "target": "lib/verify/schemas/receipt.schema.json", "type": "content", "template": false },
+    "schemas/verdict.schema.json": { "target": "lib/verify/schemas/verdict.schema.json", "type": "content", "template": false },
+    "agents/test-author.md": { "target": "agents/test-author.md", "type": "agent", "template": false },
+    "agents/verifier.md": { "target": "agents/verifier.md", "type": "agent", "template": false }
+  },
+  "tags": ["verification", "receipts", "acceptance-criteria", "swarm"],
+  "configPrompts": []
+}

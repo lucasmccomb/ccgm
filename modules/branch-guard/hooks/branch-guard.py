@@ -10,10 +10,20 @@ destroyed the moment main is hard-reset to origin. This gate fires BEFORE the
 first edit, so no work is ever produced on the default branch at all.
 
 Classification: bypass-retained. Denials use exit 2 (the semantics of
-hook_utils.hard_block(), inlined here so the hook is dependency-free and works
-under both the symlink install and the plugin projection). A JSON
-`permissionDecision: deny` does not survive bypass mode (GitHub issue #39344);
-exit 2 does.
+hook_utils.hard_block(), inlined here so the hook works under both the symlink
+install and the plugin projection). A JSON `permissionDecision: deny` does not
+survive bypass mode (GitHub issue #39344); exit 2 does.
+
+Bash commands are split by the shared lexer (hooks module,
+lib/shell_segments.py), plus a coarse split on every operator and bracket as
+a safety net. A mutating git segment from the lexer blocks (exit 2). When
+the lexer reports ambiguity, every coarse piece counts like a lexer segment
+and blocks too. When it reads the command cleanly, a piece only the coarse
+split finds counts per shell_segments.advisory_decision: it asks outside
+bypass mode and is ignored in bypass mode. The inline escape hatch counts
+on a lexer segment of a cleanly read command. Where the lib is absent (a
+plugin install without the hooks module) only the coarse split runs, its
+segments block, and the inline hatch is not honored.
 
 BLOCKS while HEAD == the repo's default branch (whatever origin/HEAD says,
 falling back to origin/main, origin/master, then local main/master):
@@ -21,12 +31,15 @@ falling back to origin/main, origin/master, then local main/master):
     keyed on the TARGET FILE's repo (not the session cwd) — so edits to
     non-repo files (scratchpads, memory, ~/.claude state) never block
   - Bash commands containing a mutating git invocation — git commit / add /
-    stage / apply — scanning every &&/;/| segment and honoring `git -C <path>`
+    stage / apply — in any segment (&&, ||, ;, |, &, newline, subshell,
+    brace group, $(), backticks), honoring `git -C <path>`
 
 ALLOWS:
   - Any branch other than the default, including detached HEAD
-  - ALLOW_MAIN_COMMIT=1 in the environment, or inline on a Bash command
-    (escape hatch for intentional main-only ops, e.g. appcast version bumps)
+  - ALLOW_MAIN_COMMIT=1 in the environment, or as a leading assignment of
+    the same Bash segment (`ALLOW_MAIN_COMMIT=1 git commit ...`); text anywhere
+    else in the command does not count (escape hatch for intentional
+    main-only ops, e.g. appcast version bumps)
   - In-progress rebase / merge / cherry-pick / revert / bisect states
     (conflict resolution and `git add` during a merge must keep working)
   - Unborn HEAD (fresh `git init` before the first commit) so bootstrap works
@@ -58,9 +71,76 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
+
+# Fallback coarse split for installs without the shared lexer: every operator
+# and bracket, quotes and comments ignored, so it only over-splits. Must equal
+# shell_segments.COARSE_SPLIT (a test pins this).
+_FALLBACK_SPLIT = re.compile(r"&&|\|\||\$\(|[<>]\(|(?<![<>])&(?!>)|(?<!>)\||[;\n(){}`]")
+
+sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
+sys.path.append(str(Path(__file__).resolve().parents[2] / "hooks" / "lib"))
+try:
+    from shell_segments import (
+        advisory_decision,
+        capped_mentions_git,
+        git_command,
+        git_subcommand,
+        leading_assignments,
+        policy_segments,
+        segment_command,
+        segment_words,
+        static_path,
+    )
+except ImportError:  # plugin install without the hooks module
+
+    def capped_mentions_git(segment: str) -> bool:
+        return False
+
+    def git_subcommand(argv: list[str]) -> tuple[int, list[str | None]] | None:
+        dirs: list[str | None] = []
+        j = 1
+        while j < len(argv) and argv[j].startswith("-"):
+            arg = argv[j]
+            if arg == "-C" or arg in _GIT_FLAGS_WITH_ARG:
+                dirs += [argv[j + 1] if j + 1 < len(argv) else None] if arg == "-C" else []
+                dirs += [None] if arg in ("--git-dir", "--work-tree") else []
+                j += 2
+            else:
+                dirs += [arg[2:]] if arg.startswith("-C") else []
+                dirs += [None] if arg.startswith(("--git-dir=", "--work-tree=")) else []
+                j += 1
+        return (j, dirs) if j < len(argv) else None
+
+    def static_path(value: str | None) -> bool:
+        return value is not None and not re.search(r"[$`*?\[{]|^~[^/]", value)
+
+    def segment_command(command: str) -> tuple[list[str], bool]:
+        return [command], True
+
+    def segment_words(segment: str) -> tuple:
+        return ()  # no lexer: quoted payloads are not read
+
+    def git_command(segment: str) -> tuple[list[str], list[str]] | None:
+        try:
+            tokens = shlex.split(segment)
+        except ValueError:
+            tokens = re.findall(r"\S+", segment)
+        at = next((k for k, t in enumerate(tokens) if t.rsplit("/", 1)[-1] == "git"), None)
+        return None if at is None else ([], tokens[at:])
+
+    def advisory_decision(bypass: bool) -> str | None:
+        return None if bypass else "ask"
+
+    def policy_segments(command: str) -> tuple[list[str], list[str], bool]:
+        pieces = [p.strip() for p in _FALLBACK_SPLIT.split(command) if p.strip()]
+        return pieces, [], True  # no lexer: the coarse pieces are authoritative
+
+    def leading_assignments(segment: str) -> dict[str, str]:
+        return {}  # without the shared lexer, only the env hatch counts
 
 FILE_TOOLS = frozenset(
     {
@@ -102,11 +182,15 @@ _GIT_FLAGS_WITH_ARG = frozenset(
 # Tokens that may legitimately precede `git` in a segment.
 _COMMAND_WRAPPERS = frozenset({"sudo", "command", "env", "nice", "nohup", "time"})
 
-_SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
-
 
 def env_bypass() -> bool:
     return os.environ.get("ALLOW_MAIN_COMMIT", "").strip().lower() in _TRUTHY
+
+
+def inline_bypass(segment: str) -> bool:
+    """ALLOW_MAIN_COMMIT=1 as a leading assignment of this segment."""
+    value = leading_assignments(segment).get("ALLOW_MAIN_COMMIT", "")
+    return value.strip().lower() in _TRUTHY
 
 
 def hard_block(reason: str) -> None:
@@ -210,14 +294,14 @@ def deny(action: str, branch: str, repo_root: str) -> None:
         "\n"
         "Create a feature branch FIRST, then retry this exact operation:\n"
         "\n"
-        f"  git fetch origin && git checkout -b <type>/<short-desc> origin/{branch}\n"
+        f"  git fetch origin && git checkout -b {{issue#}}-{{short-desc}} origin/{branch}\n"
         "\n"
-        "  <type> is one of: feature | fix | chore | docs   "
-        "(e.g. feature/add-login-form)\n"
+        "  Branch format: {issue#}-{short-desc}   (e.g. 1217-add-login-form)\n"
         "\n"
         f"Escape hatch — ONLY for {branch}-only operations the user explicitly "
         "requested (e.g. appcast version bumps): set ALLOW_MAIN_COMMIT=1 "
-        "(inline for Bash: `ALLOW_MAIN_COMMIT=1 git ...`). In-progress "
+        "(inline for Bash, at the start of the same segment: "
+        "`ALLOW_MAIN_COMMIT=1 git ...`). In-progress "
         "rebase/merge/cherry-pick states are exempt automatically."
     )
 
@@ -297,47 +381,117 @@ def is_gitignored(path: Path, check_dir: str) -> bool:
 # ─── Bash ────────────────────────────────────────────────────────────
 
 
-def git_mutations(command: str) -> list[tuple[str, str | None]]:
+def git_mutations(command: str) -> tuple[list, list]:
     """Scan a shell command for mutating git invocations.
 
-    Returns [(subcommand, c_path_or_None), ...] — one entry per segment whose
-    first program is `git` (after env-assignment/wrapper prefixes) invoking a
-    mutating subcommand. `-C <path>` is captured so the check runs against the
-    repo git actually operates on. Splitting on separators inside quoted
-    strings can over-trigger; that errs toward safety and the escape hatch
-    covers intentional cases.
+    Returns (blocking, advisory): lists of (subcommand, c_path_or_None), one
+    entry per segment whose first program is `git` (after env-assignment/
+    wrapper prefixes) invoking a mutating subcommand. `-C <path>` is captured
+    so the check runs against the repo git actually operates on. `blocking`
+    comes from the lexer's segments; a segment with ALLOW_MAIN_COMMIT=1 as a
+    leading assignment is skipped when the lexer read the command without
+    ambiguity. `advisory` comes from pieces only the coarse split finds.
     """
-    found: list[tuple[str, str | None]] = []
-    for segment in _SEGMENT_SPLIT.split(command):
-        tokens = segment.strip().split()
-        i = 0
-        while i < len(tokens) and (
-            tokens[i] in _COMMAND_WRAPPERS
-            or ("=" in tokens[i] and not tokens[i].startswith("-"))
-        ):
-            i += 1
-        if i >= len(tokens) or tokens[i] != "git":
+    lexed, coarse_only, ambiguous = policy_segments(command)
+    blocking = [
+        hit for seg in lexed
+        if ambiguous or not inline_bypass(seg)
+        for part in [seg, *_payloads(seg)]
+        for hit in _mutation(part)
+    ]
+    advisory = [hit for seg in coarse_only for hit in _mutation(seg)]
+    return blocking, advisory
+
+
+def _payloads(segment: str) -> list[str]:
+    """Commands inside the quoted words of a segment the lexer reads as
+    ambiguous (`bash -c '...'`, `eval '...'`, a `-c alias.x='!...'`): each
+    fixed quoted value, and the part after its first `=` with a leading `!`
+    dropped, is split into segments. One level deep."""
+    if not segment_command(segment)[1]:
+        return []
+    out: list[str] = []
+    for word in segment_words(segment) or ():
+        if not (word.quoted and word.value):
             continue
-        i += 1
-        c_path: str | None = None
-        while i < len(tokens):
-            tok = tokens[i]
-            if tok in _GIT_FLAGS_WITH_ARG and i + 1 < len(tokens):
-                if tok == "-C":
-                    c_path = tokens[i + 1].strip("'\"")
-                i += 2
-                continue
-            if tok.startswith("-C") and len(tok) > 2:
-                c_path = tok[2:].strip("'\"")
-                i += 1
-                continue
-            if tok.startswith("-"):
-                i += 1
-                continue
-            break
-        if i < len(tokens) and tokens[i] in MUTATING_GIT_SUBCOMMANDS:
-            found.append((tokens[i], c_path))
+        for text in dict.fromkeys((word.value, word.value.split("=", 1)[-1].lstrip("!"))):
+            out.extend(policy_segments(text)[0])
+    return out
+
+
+def _mutation(segment: str) -> list[tuple[str, str | None]]:
+    """[(subcommand, c_path)] if this segment runs a mutating git command."""
+    found: list[tuple[str, str | None]] = []
+    # git's argv from the lexer's words (shell_segments.git_command): quoting,
+    # redirections, assignments and wrappers never hide it.
+    if capped_mentions_git(segment):
+        # Past the lexer's cap: an unknown mutation in an unknown repository.
+        return [(UNKNOWN_SUBCOMMAND, _UNKNOWN_DIR)]
+    command = git_command(segment)
+    parsed = git_subcommand(command[1]) if command else None
+    if parsed is None:
+        return found
+    i, dirs = parsed
+    tokens = command[1]
+    if tokens[i] in MUTATING_GIT_SUBCOMMANDS:
+        found.append((tokens[i], _compose_dirs(dirs)))
     return found
+
+
+# The c_path of a repository not known before the command runs.
+_UNKNOWN_DIR = "$unknown"
+
+
+# The subcommand of a capped segment that mentions git but names none the
+# hooks know: asks outside bypass mode, blocks in it.
+UNKNOWN_SUBCOMMAND = "<unknown subcommand>"
+
+
+def _compose_dirs(dirs: list[str | None]) -> str | None:
+    """The directory several `-C` options name, each relative to the one
+    before (as git reads them). A path not known before the command runs
+    (or a `--git-dir`/`--work-tree`) gives _UNKNOWN_DIR, so _violation fails
+    closed on it."""
+    path: str | None = None
+    for d in dirs:
+        if not static_path(d):
+            return _UNKNOWN_DIR
+        d = os.path.expanduser(d)
+        path = d if path is None or os.path.isabs(d) else os.path.join(path, d)
+    return path
+
+
+def _violation(c_path: str | None, cwd: str) -> tuple[str, str] | None:
+    """default_branch_violation for the repo a git command acts on. A `-C`
+    path not known before the command runs (an expansion, a substitution, a
+    glob, `~user`) counts as a repo on its default branch: fail closed."""
+    if c_path is not None and (not static_path(c_path) or not os.path.isdir(_check_dir(c_path, cwd))):
+        return ("its default branch (assumed)",
+                "a repository not known before the command runs (an unresolvable "
+                "-C path, --git-dir or --work-tree, or a command too long to read)")
+    return default_branch_violation(_check_dir(c_path, cwd))
+
+
+def _check_dir(c_path: str | None, cwd: str) -> str:
+    if not c_path:
+        return cwd
+    expanded = os.path.expandvars(os.path.expanduser(c_path))
+    return expanded if os.path.isabs(expanded) else os.path.join(cwd, expanded)
+
+
+def ask(action: str, branch: str, repo_root: str) -> None:
+    """Prompt (exit 0): a piece of the command, read without its quoting,
+    looks like a mutating git command on the default branch."""
+    print(json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": "ask",
+        "permissionDecisionReason": (
+            f"BRANCH GUARD: part of this command, read without its quoting, looks "
+            f"like {action} while HEAD is on '{branch}', the default branch of "
+            f"{repo_root}. Confirm it is only quoted text."
+        ),
+    }}))
+    sys.exit(0)
 
 
 def main() -> None:
@@ -372,20 +526,24 @@ def main() -> None:
 
     if tool_name == "Bash":
         command = tool_input.get("command", "") or ""
-        if "git" not in command:
-            sys.exit(0)
-        if "ALLOW_MAIN_COMMIT=1" in command:
-            sys.exit(0)  # inline escape hatch
-        for subcommand, c_path in git_mutations(command):
-            check_dir = cwd
-            if c_path:
-                expanded = os.path.expandvars(os.path.expanduser(c_path))
-                check_dir = (
-                    expanded if os.path.isabs(expanded) else os.path.join(cwd, expanded)
-                )
-            violation = default_branch_violation(check_dir)
-            if violation:
+        blocking, advisory = git_mutations(command)
+        bypass = data.get("permission_mode") == "bypassPermissions"
+        # Every hit first: a certain violation denies; an unknown one asks
+        # only after no hit denied (it denies in bypass mode).
+        uncertain = None
+        for subcommand, c_path in blocking:
+            violation = _violation(c_path, cwd)
+            if violation and subcommand == UNKNOWN_SUBCOMMAND and not bypass:
+                uncertain = uncertain or (subcommand, violation)
+            elif violation:
                 deny(f"`git {subcommand}`", *violation)
+        if uncertain:
+            ask(f"`git` ({uncertain[0]})", *uncertain[1])
+        if advisory_decision(data.get("permission_mode") == "bypassPermissions"):
+            for subcommand, c_path in advisory:
+                violation = _violation(c_path, cwd)
+                if violation:
+                    ask(f"`git {subcommand}`", *violation)
         sys.exit(0)
 
     sys.exit(0)

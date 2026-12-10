@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ccgm/verify/verdict.schema.json",
+  "title": "Reviewer verdict",
+  "description": "A reviewer's judgment per criterion, with evidence. A finding needs a command that reproduces it, or needs_human: true.",
+  "type": "object",
+  "required": ["unit", "criteria"],
+  "properties": {
+    "unit": {"type": "string", "minLength": 1},
+    "criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "verdict", "evidence"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "verdict": {"enum": ["pass", "fail", "unknown"]},
+          "evidence": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "text"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "text": {"type": "string", "minLength": 1},
+          "repro_cmd": {"type": "string", "minLength": 1},
+          "needs_human": {"type": "boolean"}
+        },
+        "anyOf": [
+          {"required": ["repro_cmd"]},
+          {"required": ["needs_human"], "properties": {"needs_human": {"const": true}}}
+        ]
+      }
+    }
+  }
+}

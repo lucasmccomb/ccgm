@@ -22,6 +22,8 @@ Claude Code supports these hook types:
 
 Hooks are registered in `settings.json` under the `hooks` key. Each hook specifies its type, an optional matcher (e.g., `Bash` to only fire on Bash tool calls), and the command to run.
 
+`update.sh --prune` merges the registrations each installed module declares, then prunes stale ones. Known gap: a hand-added registration of a CCGM script, with different arguments, at the same event and matcher a module declares, is replaced by the module's. Workaround: call the script through a wrapper script, or use a different matcher. Removing a CCGM hook registration by hand does not last: the next `update.sh --prune` adds it back. No global switch exists (there is no `CCGM_DISABLE_HOOKS`). Use the hook's own switch where it has one, such as `CCGM_ASK_CONTEXT_OFF=1` for ask-context, or reinstall without the module.
+
 ## Installed hooks
 
 The **hooks** module installs 15 hooks, 6 Python libraries, and a settings partial. Nine other modules add the rest: **advisor-mode** 4, **self-improving** 3, **subagent-patterns** 2, **relevance-injection** 2, and one each from **branch-guard**, **ask-context**, **startup-dashboard**, **commands-preamble**, and **persist**. Total: 31 hooks across 10 modules (the **autoheal** module's 6 hooks are documented in their own section below, bringing the installed total to 37). The **dreaming** module adds one more, `dreaming-health.py`, documented in the last section.
@@ -70,6 +72,16 @@ Detects when the user asks Claude to do implementation work (keywords: update, f
 **Injected reminder**: a three-line `<workflow-reminder>` block: find or create the GitHub issue (`gh issue create`), branch `{issue#}-{description}` from origin/main, commit as `#{issue#}: {description}`, and open the PR with `Closes #{issue#}`. It states that docs and config changes are covered too.
 
 If the working directory has a `.claude/logs/` directory (indicating multi-agent setup), an additional coordination reminder is injected to read other agents' logs.
+
+---
+
+### ccgm-path-env.py
+
+**Type**: SessionStart
+**Module**: settings
+**Can block**: No
+
+Puts `~/.claude/bin` on PATH for Bash tool calls so bare `ccgm-*` commands resolve (#1163). It appends `export PATH="$HOME/.claude/bin:$PATH"` to the file named by `CLAUDE_ENV_FILE`, which Claude Code applies to later Bash calls. It does nothing when that variable is unset. An `env.PATH` entry in `settings.json` is not used because it replaces the user's PATH.
 
 ---
 
@@ -588,6 +600,18 @@ Prints one line to the user (`systemMessage`) plus a short `additionalContext` f
 **Can block**: No (always exits 0)
 
 Pure file read of `~/.claude/dreaming/state/health.json`, with no network and no subprocess. When status is red, or `last_success_at` is older than 36 hours, it injects `<dreaming-health status="red">` with the top 2 reasons and a fix command for each. After 3 consecutive red nights it also tells the agent to mention the problem to the user once. Green and yellow inject nothing. If dreaming is enabled but no `health.json` exists, it says the pipeline has never run.
+
+---
+
+## Session log hooks
+
+### session-log-ingest.py
+
+**Type**: SessionEnd; SessionStart (`startup|resume|clear`)
+**Module**: session-log
+**Can block**: No (always exits 0)
+
+At SessionEnd it starts `ccgm-log ingest` in the background, so the session just closed is indexed and archived. At SessionStart, at most once a day (stamp file `session-log/daily.stamp`), it starts the daily job in the background: `ccgm-log ingest`, then `ccgm-log gc` at the default 365-day retention. The daily run also picks up Codex sessions, which have no SessionEnd hook. The hook never waits for the work.
 
 ---
 

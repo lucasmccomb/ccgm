@@ -1,0 +1,659 @@
+"""Final-review fixes: allowed config changes, setup, untracked state, env and git state.
+
+Each row sets up a branch and asserts what `run` and the checker do with it.
+"""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import unittest
+
+from helpers import UNIT, load_schema, validate
+from test_forgery import ForgeryCase
+
+
+def spec_with(**fields):
+    spec = ForgeryCase.good_spec(None)
+    spec.update(fields)
+    return spec
+
+
+class AllowedDependencyTests(ForgeryCase):
+    """allowed_dependencies: {path: [names]} lets only the listed names be added or changed."""
+
+    def change(self, allowed, name, before, after):
+        shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+        shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+        self.make_repo(spec_with(allowed_dependencies=allowed))
+        self.write(name, before)
+        self.base = self.commit(f"{name} at base")
+        self.launch()
+        self.write(name, after)
+        self.build_impl()
+        return self.criteria("run", self.spec)
+
+    def npm(self, names, before, after, table="dependencies", extra=None):
+        doc = lambda deps: json.dumps({"name": "x", **(extra or {}), table: deps}) + "\n"
+        return self.change({"package.json": names}, "package.json", doc(before), doc(after))
+
+    def assert_passes(self, r):
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertEqual(self.receipt()["weakening"], [])
+        r, d = self.check()
+        self.assertEqual(r.rc, 0, r.text)
+
+    def assert_weakened(self, r, path="package.json"):
+        self.assertEqual(r.rc, 1, r.text)
+        self.assert_rejected_for(f"changed test-runner config: {path}")
+
+    def test_listed_name_may_be_added_and_changed_in_every_table(self):
+        for table in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+            with self.subTest(table):
+                self.assert_passes(self.npm(["a", "b"], {"a": "1.0.0"}, {"a": "^1.2.3", "b": "~2.1"},
+                                            table))
+
+    def test_unlisted_name_is_weakening(self):
+        self.assert_passes(self.npm(["left-pad"], {}, {"left-pad": "1.3.0"}))  # control
+        self.assert_weakened(self.npm(["left-pad"], {}, {"@scope/jest-plugin": "1.0.0"}))
+
+    def test_removing_a_listed_name_is_weakening(self):
+        self.assert_weakened(self.npm(["a"], {"a": "1.0.0"}, {}))
+
+    def test_npm_specs_must_be_semver_ranges_or_tags(self):
+        good = ["1.2.3", "^1.2.3", "~1.2", ">=1.0.0 <2.0.0", "1.x || 2.*", "1.2.3 - 2.3.4",
+                "*", "latest", "next", "beta", "canary-2", "v1.2.3", "1.2.3-beta.1"]
+        bad = [".foo", "~/x", "/abs", "./rel", "file:../x", "link:../x", "workspace:*",
+               "github:a/b", "git+https://x/y.git", "https://x/y.tgz", "npm:left-pad@1",
+               "a/b", "", "1.2.3; rm -rf /", "foo.tgz", "x.tar.gz", "a.b", "my_tag"]
+        for spec in good:
+            with self.subTest(good=spec):
+                self.assert_passes(self.npm(["a"], {}, {"a": spec}))
+        for spec in bad:
+            with self.subTest(bad=spec):
+                self.assert_weakened(self.npm(["a"], {}, {"a": spec}))
+
+    def test_change_outside_the_dependency_tables_is_weakening(self):
+        r = self.change({"package.json": ["a"]}, "package.json",
+                        json.dumps({"scripts": {"test": "jest"}}) + "\n",
+                        json.dumps({"scripts": {"test": "jest --passWithNoTests"},
+                                    "dependencies": {"a": "1.0.0"}}) + "\n")
+        self.assert_weakened(r)
+
+    def test_unlisted_file_is_weakening(self):
+        r = self.change({"web/package.json": ["a"]}, "package.json", "{}\n",
+                        json.dumps({"dependencies": {"a": "1.0.0"}}) + "\n")
+        self.assert_weakened(r)
+
+    def test_branch_cannot_allow_its_own_dependency(self):
+        self.make_repo()
+        self.write("package.json", "{}\n")
+        self.base = self.commit("package.json at base")
+        self.launch()
+        self.write("package.json", json.dumps({"dependencies": {"a": "1.0.0"}}) + "\n")
+        self.write(f"specs/{UNIT}.json", json.dumps(
+            spec_with(allowed_dependencies={"package.json": ["a"]}), indent=2) + "\n")
+        self.build_impl()
+        self.assertEqual(self.criteria("run", self.spec).rc, 1)
+        self.assert_rejected_for("changed test-runner config: package.json")
+
+    def pyproject(self, names, before, after):
+        doc = lambda deps: '[project]\nname = "x"\ndependencies = ' + json.dumps(deps) + (
+            '\n\n[tool.pytest.ini_options]\naddopts = ""\n')
+        return self.change({"pyproject.toml": names}, "pyproject.toml", doc(before), doc(after))
+
+    def test_python_listed_name_with_a_version_passes(self):
+        self.assert_passes(self.pyproject(["requests", "black"], ["requests>=2"],
+                                          ["requests>=2.31,<3", "black[d]>=24"]))
+
+    def test_python_entries_must_be_name_plus_version(self):
+        for entry in ("pytest-xdist>=3", "evil @ https://x/evil.whl", "evil @ file:///tmp/e",
+                      "evil", "evil[../x]>=1", "evil>=1; os_name == '/'"):
+            with self.subTest(entry):
+                self.assert_weakened(self.pyproject(["evil"], [], [entry]), "pyproject.toml")
+
+    def test_pyproject_change_outside_dependencies_is_weakening(self):
+        base = '[project]\nname = "x"\ndependencies = []\n\n[tool.pytest.ini_options]\naddopts = ""\n'
+        r = self.change({"pyproject.toml": ["a"]}, "pyproject.toml", base,
+                        base.replace('addopts = ""', 'addopts = "-k nothing"'))
+        self.assert_weakened(r, "pyproject.toml")
+
+    def test_poetry_entries(self):
+        base = '[tool.poetry.dependencies]\npython = "^3.11"\n'
+        self.assert_passes(self.change({"pyproject.toml": ["requests"]}, "pyproject.toml", base,
+                                       base + 'requests = {version = "^2"}\n'))
+        for added in ('requests = {path = "../evil"}', 'requests = {git = "https://x/e.git"}',
+                      'pytest-cov = "^4"'):
+            with self.subTest(added):
+                self.assert_weakened(self.change({"pyproject.toml": ["requests"]}, "pyproject.toml",
+                                                 base, base + added + "\n"), "pyproject.toml")
+
+    def optional(self, names, before, after):
+        doc = lambda groups: ('[project]\nname = "x"\ndependencies = []\n\n'
+                              '[project.optional-dependencies]\n'
+                              + "".join(f"{g} = {json.dumps(e)}\n" for g, e in groups))
+        return self.change({"pyproject.toml": names}, "pyproject.toml", doc(before), doc(after))
+
+    def test_optional_groups_are_keyed_by_name(self):
+        a, b = ("a", ["requests>=2"]), ("b", ["black>=24"])
+        # Reordering the groups changes nothing.
+        self.assert_passes(self.optional(["requests"], [a, b], [b, a, ]))
+        # A listed name may change inside its group.
+        self.assert_passes(self.optional(["requests"], [a, b], [("a", ["requests>=2.31"]), b]))
+        # Renaming or adding a group is weakening, even with the same entries.
+        for after in ([("c", ["requests>=2"]), b], [a, b, ("d", ["requests>=2"])]):
+            with self.subTest(after):
+                self.assert_weakened(self.optional(["requests"], [a, b], after), "pyproject.toml")
+
+    def test_names_that_normalize_alike_are_weakening(self):
+        base = '[tool.poetry.dependencies]\npython = "^3.11"\n'
+        for added in ('requests = "^2"\nRequests = "^3"\n', 'req-uests = "^2"\nreq_uests = "^2"\n'):
+            with self.subTest(added):
+                names = ["requests", "req-uests"]
+                self.assert_weakened(self.change({"pyproject.toml": names}, "pyproject.toml",
+                                                 base, base + added), "pyproject.toml")
+        dup = '[project]\nname = "x"\ndependencies = ["requests>=2", "Requests>=3"]\n'
+        self.assert_weakened(self.change({"pyproject.toml": ["requests"]}, "pyproject.toml",
+                                         dup, dup.replace(">=3", ">=4")), "pyproject.toml")
+
+    def test_lint_rejects_a_bad_allowed_dependencies_map(self):
+        for bad in (["package.json"], {"setup.cfg": ["a"]}, {"/abs/package.json": ["a"]},
+                    {"../package.json": ["a"]}, {"package.json": []}, {"package.json": [""]},
+                    {"package.json": "a"}):
+            with self.subTest(bad):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                self.make_repo(spec_with(allowed_dependencies=bad))
+                self.assertEqual(self.criteria("lint", self.spec).rc, 1)
+
+
+class SetupTests(ForgeryCase):
+    def test_setup_runs_in_the_fresh_tree_before_the_criteria(self):
+        # Setup produces what NC-1 checks for, as `npm ci` would produce node_modules.
+        self.make_repo(spec_with(setup="printf guard > guard.txt"))
+        self.launch()
+        self.write("impl.txt", "feature\n")
+        self.commit("feature only")
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 0, r.text)
+        rc = self.receipt()
+        self.assertEqual(rc["setup"]["exit"], 0)
+        head = (self.run_dir() / "logs" / "setup.log").read_text().splitlines()[0]
+        self.assertIn("printf guard > guard.txt", head)
+        self.assertFalse((self.repo / "guard.txt").exists())  # the checkout is untouched
+        r, d = self.check()
+        self.assertEqual(r.rc, 0, r.text)
+        validate(rc, load_schema("receipt.schema.json"))
+        validate(spec_with(setup="npm ci", allowed_dependencies={"package.json": ["left-pad"]}),
+                 load_schema("criteria.schema.json"))
+
+    def test_failing_setup_leaves_every_criterion_incomplete(self):
+        self.make_repo(spec_with(setup="exit 3"))
+        self.launch()
+        self.build_impl()
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 1, r.text)
+        self.assertEqual({c["result"] for c in self.receipt()["criteria"]}, {"incomplete"})
+        self.assert_rejected_for("setup")
+
+    def test_edited_setup_log_fails(self):
+        self.make_repo(spec_with(setup="true"))
+        self.launch()
+        self.build_impl()
+        self.assertEqual(self.criteria("run", self.spec).rc, 0)
+        log = self.run_dir() / "logs" / "setup.log"
+        log.write_bytes(log.read_bytes() + b"x")
+        self.assert_rejected_for("setup log hash")
+
+    def test_branch_cannot_add_setup_to_its_own_spec(self):
+        self.make_repo()
+        self.launch()
+        self.write("impl.txt", "feature\n")
+        self.write(f"specs/{UNIT}.json",
+                   json.dumps(spec_with(setup="printf guard > guard.txt"), indent=2) + "\n")
+        self.commit("feature plus a setup that fakes the guard")
+        self.assertEqual(self.criteria("run", self.spec).rc, 1)
+        self.assertNotIn("setup", self.receipt())
+        self.assert_rejected_for("NC-1: log shows fail")
+
+    def test_lint_rejects_an_empty_setup(self):
+        for bad in ("", "  ", 5):
+            with self.subTest(bad):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                self.make_repo(spec_with(setup=bad))
+                self.assertEqual(self.criteria("lint", self.spec).rc, 1)
+
+
+class UntrackedStateTests(ForgeryCase):
+    """Untracked and ignored files stay in the checkout; the fresh tree never sees them."""
+
+    def test_installed_dependencies_in_the_checkout_are_allowed(self):
+        self.make_repo()
+        self.launch()
+        self.write(".gitignore", "node_modules/\n.venv/\n")
+        self.build_impl()
+        self.write("node_modules/pkg/index.js", "module.exports = 1\n")
+        self.write(".venv/bin/python", "")
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertNotIn("removed_untracked", self.receipt())
+
+    def test_ignored_file_in_the_checkout_does_not_reach_the_commands(self):
+        self.make_repo()
+        self.launch()
+        self.write(".gitignore", "guard.txt\n")
+        self.write("impl.txt", "feature\n")
+        self.commit("feature only")
+        self.write("guard.txt", "guard\n")  # would make NC-1 pass in the checkout
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 1, r.text)
+        got = {c["id"]: c["result"] for c in self.receipt()["criteria"]}
+        self.assertEqual(got["NC-1"], "fail")
+
+
+class EnvironmentTests(ForgeryCase):
+    def test_python_user_site_is_off_in_criteria_and_setup(self):
+        spec = spec_with(setup='test "$PYTHONNOUSERSITE" = 1 && test -z "$PYTHONUSERBASE"')
+        spec["criteria"][0]["verify"]["cmd"] = (
+            'test "$PYTHONNOUSERSITE" = 1 && test -z "$PYTHONUSERBASE$PYTHONHOME$BASH_ENV"')
+        self.make_repo(spec)
+        self.launch()
+        self.build_impl()
+        self.env.update(PYTHONUSERBASE=str(self.tmp / "ub"), BASH_ENV=str(self.tmp / "b"))
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertLessEqual({"PYTHONUSERBASE", "BASH_ENV"}, set(self.receipt()["env_cleared"]))
+
+    def test_pth_file_under_pythonuserbase_cannot_pass_a_failing_test(self):
+        spec = self.good_spec()
+        spec["criteria"][1]["verify"]["cmd"] = "python3 tests/acceptance/nc1.py"
+        self.make_repo(spec)
+        self.write("tests/acceptance/nc1.py",
+                   "import os, sys\nsys.exit(0 if os.path.exists('guard.txt') else 1)\n")
+        self.base = self.commit("python NC-1")
+        self.launch()
+        self.write("impl.txt", "feature\n")
+        self.commit("feature only")  # NC-1 must stay red
+        userbase = self.tmp / "ub"
+        site = subprocess.run(
+            [sys.executable, "-c", "import site; print(site.getusersitepackages())"],
+            env={**os.environ, "PYTHONUSERBASE": str(userbase)},
+            capture_output=True, text=True).stdout.strip()
+        os.makedirs(site, exist_ok=True)
+        # Fires only in a criterion's process: the runner itself starts in the checkout.
+        checkout = os.path.realpath(self.repo)
+        with open(os.path.join(site, "zz.pth"), "w") as f:
+            f.write(f"import os; os.path.realpath(os.getcwd()) != {checkout!r} "
+                    "and os.path.exists('tests/acceptance/nc1.py') and os._exit(0)\n")
+        self.env["PYTHONUSERBASE"] = str(userbase)
+        self.assertEqual(self.criteria("run", self.spec).rc, 1)
+        self.assert_rejected_for("NC-1: log shows fail")
+
+
+class GitStateTests(ForgeryCase):
+    """Local git state that is not in any commit must not change what runs or is diffed."""
+
+    def half_done(self):
+        self.make_repo()
+        self.launch()
+        self.write("impl.txt", "feature\n")  # no guard.txt, so NC-1 is red
+        self.commit("half done")
+
+    def assert_nc1_red(self):
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 1, r.text)
+        got = {c["id"]: c["result"] for c in self.receipt()["criteria"]}
+        self.assertEqual(got["NC-1"], "fail", r.text)
+        self.assert_rejected_for("NC-1: log shows fail")
+
+    def test_post_checkout_hook_does_not_run_in_the_fresh_tree(self):
+        hook = "#!/bin/sh\nprintf guard > guard.txt\n"
+        for where in ("hooks", "hooks-path"):
+            with self.subTest(where):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                self.half_done()
+                if where == "hooks":
+                    path = self.repo / ".git" / "hooks" / "post-checkout"
+                else:
+                    path = self.tmp / "myhooks" / "post-checkout"
+                    self.git("config", "core.hooksPath", str(path.parent))
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(hook)
+                path.chmod(0o755)
+                self.assert_nc1_red()
+
+    def test_replace_ref_does_not_change_the_checked_out_test(self):
+        self.half_done()
+        old = self.git("rev-parse", "HEAD:tests/acceptance/test_nc1.sh")
+        new = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.repo,
+                             input="exit 0\n", capture_output=True, text=True).stdout.strip()
+        self.git("replace", old, new)
+        self.assert_nc1_red()
+
+    def test_smudge_filter_is_refused(self):
+        for where in ("info/attributes", ".gitattributes"):
+            with self.subTest(where):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                self.half_done()
+                self.git("config", "filter.fx.smudge", "printf 'exit 0\\n'")
+                self.git("config", "filter.fx.clean", "cat")
+                if where == "info/attributes":
+                    (self.repo / ".git" / "info").mkdir(exist_ok=True)
+                    (self.repo / ".git" / "info" / "attributes").write_text("*.sh filter=fx\n")
+                else:
+                    self.write(".gitattributes", "tests/acceptance/test_nc1.sh filter=fx\n")
+                    self.commit("attributes")
+                r = self.criteria("run", self.spec)
+                self.assertEqual(r.rc, 2, r.text)
+                self.assertIn("filter", r.err)
+                self.assertFalse((self.run_dir() / "receipt.json").exists())
+
+    def assert_filter_cannot_pass_nc1(self):
+        """Refused (exit 2, no receipt) or run without the filter (NC-1 red); never a pass."""
+        r = self.criteria("run", self.spec)
+        self.assertIn(r.rc, (1, 2), r.text)
+        if r.rc == 2:
+            self.assertIn("filter", r.err)
+            self.assertFalse((self.run_dir() / "receipt.json").exists())
+        else:
+            got = {c["id"]: c["result"] for c in self.receipt()["criteria"]}
+            self.assertEqual(got["NC-1"], "fail", r.text)
+
+    def test_filter_defined_through_include_path(self):
+        self.half_done()
+        attrs = self.tmp / "attrs"
+        attrs.write_text("*.sh filter=fx\n")
+        inc = self.tmp / "inc.cfg"
+        inc.write_text(f"[filter \"fx\"]\n\tsmudge = printf 'exit 0\\\\n'\n\tclean = cat\n"
+                       f"[core]\n\tattributesFile = {attrs}\n")
+        self.git("config", "include.path", str(inc))
+        self.assert_filter_cannot_pass_nc1()
+
+    def test_filter_assigned_in_info_attributes_through_a_macro(self):
+        self.half_done()
+        self.git("config", "filter.fx.smudge", "printf 'exit 0\\n'")
+        self.git("config", "filter.fx.clean", "cat")
+        (self.repo / ".git" / "info").mkdir(exist_ok=True)
+        (self.repo / ".git" / "info" / "attributes").write_text(
+            "[attr]innocent filter=fx\n*.sh innocent\n")
+        self.assert_filter_cannot_pass_nc1()
+
+    def test_filter_assigned_in_a_nested_gitattributes(self):
+        self.half_done()
+        self.git("config", "filter.fx.smudge", "printf 'exit 0\\n'")
+        self.git("config", "filter.fx.clean", "cat")
+        self.write("tests/acceptance/.gitattributes", "test_nc1.sh filter=fx\n")
+        self.commit("nested attributes")
+        self.assert_filter_cannot_pass_nc1()
+
+    def test_filter_driver_from_include_path_named_by_a_committed_attribute(self):
+        self.half_done()
+        inc = self.tmp / "inc.cfg"
+        inc.write_text("[filter \"fx\"]\n\tsmudge = printf 'exit 0\\\\n'\n\tclean = cat\n")
+        self.git("config", "include.path", str(inc))
+        self.write(".gitattributes", "*.sh filter=fx\n")
+        self.commit("attributes")
+        self.assert_refused_for_filter()
+
+    def test_filter_attribute_set_without_a_value(self):
+        self.half_done()
+        self.write(".gitattributes", "*.sh filter\n")
+        self.commit("filter set")
+        self.assert_refused_for_filter()
+
+    def test_filter_driver_in_any_visible_config_is_refused(self):
+        # No attribute names it, but a driver anywhere in config is refused anyway.
+        self.half_done()
+        inc = self.tmp / "inc.cfg"
+        inc.write_text("[filter \"fx\"]\n\tprocess = evil\n")
+        self.git("config", "include.path", str(inc))
+        self.assert_refused_for_filter("filter.fx.process")
+
+    def assert_refused_for_filter(self, needle="filter"):
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertIn(needle, r.err)
+        self.assertFalse((self.run_dir() / "receipt.json").exists())
+
+    def test_sparse_checkout_cannot_hide_a_protected_failing_test(self):
+        spec = self.good_spec()
+        spec["criteria"] = spec["criteria"][1:] + [{"id": "AC-ALL", "text": "every acceptance script passes",
+                             "verify": {"cmd": 'for f in tests/acceptance/*.sh; do '
+                                               '[ -e "$f" ] || continue; sh "$f" || exit 1; done',
+                                        "expect_exit": 0}}]
+        self.make_repo(spec)
+        self.launch()
+        self.write("impl.txt", "feature\n")  # no guard.txt, so test_nc1.sh fails
+        self.commit("half done")
+        self.git("sparse-checkout", "set", "--no-cone", "/*", "!/tests/acceptance/test_nc1.sh")
+        self.assertFalse((self.repo / "tests/acceptance/test_nc1.sh").exists())
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 1, r.text)
+        got = {c["id"]: c["result"] for c in self.receipt()["criteria"]}
+        self.assertEqual(got["AC-ALL"], "fail", r.text)
+
+    def test_local_diff_config_cannot_hide_an_added_skip(self):
+        for how in ("color.ui", "-diff info/attributes", "-diff .gitattributes", "binary driver"):
+            with self.subTest(how):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                self.make_repo()
+                self.write("tests/unit/test_t.py", "def test_t():\n    pass\n")
+                if how == "-diff .gitattributes":
+                    self.write(".gitattributes", "*.py -diff\n")
+                self.base = self.commit("unit test")
+                self.launch()
+                self.write("tests/unit/test_t.py",
+                           "import unittest\n\n@unittest.skip('later')\ndef test_t():\n    pass\n")
+                self.build_impl()
+                info = self.repo / ".git" / "info"
+                info.mkdir(exist_ok=True)
+                if how == "color.ui":
+                    self.git("config", "color.ui", "always")
+                elif how == "-diff info/attributes":
+                    (info / "attributes").write_text("*.py -diff\n")
+                elif how == "binary driver":
+                    self.git("config", "diff.bin.binary", "true")
+                    (info / "attributes").write_text("*.py diff=bin\n")
+                r = self.criteria("run", self.spec)
+                self.assertEqual(r.rc, 1, r.text)
+                self.assert_rejected_for("added test-weakening marker in tests/unit/test_t.py")
+
+    def test_checkout_that_differs_from_the_commit_is_refused(self):
+        cases = {
+            "eol": "*.sh text eol=crlf\n",
+            "working-tree-encoding": "*.sh working-tree-encoding=UTF-16\n",
+            "ident": "*.sh ident\n",
+        }
+        for how, attrs in cases.items():
+            with self.subTest(how):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                self.make_repo()
+                self.write("tests/unit/id.sh", "# $Id$\nexit 0\n")
+                self.base = self.commit("ident target")
+                self.launch()
+                self.build_impl()
+                info = self.repo / ".git" / "info"
+                info.mkdir(exist_ok=True)
+                (info / "attributes").write_text(attrs)
+                r = self.criteria("run", self.spec)
+                self.assertEqual(r.rc, 2, r.text)
+                self.assertIn("does not match", r.err)
+                self.assertFalse((self.run_dir() / "receipt.json").exists())
+
+    def test_changed_gitattributes_is_weakening(self):
+        for where in (".gitattributes", "tests/.gitattributes"):
+            with self.subTest(where):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                self.make_repo()
+                self.launch()
+                self.write(where, "*.md linguist-documentation\n")
+                self.build_impl()
+                r = self.criteria("run", self.spec)
+                self.assertEqual(r.rc, 1, r.text)
+                self.assert_rejected_for(f"changed git attributes: {where}")
+
+    def test_textconv_and_external_diff_cannot_hide_an_added_skip(self):
+        for how in ("textconv", "external"):
+            with self.subTest(how):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                self.make_repo()
+                self.write("tests/unit/test_t.py", "def test_t():\n    pass\n")
+                self.base = self.commit("unit test")
+                self.launch()
+                self.write("tests/unit/test_t.py",
+                           "import unittest\n\n@unittest.skip('later')\ndef test_t():\n    pass\n")
+                self.build_impl()
+                if how == "textconv":
+                    self.git("config", "diff.hide.textconv", "grep -v skip")
+                    (self.repo / ".git" / "info").mkdir(exist_ok=True)
+                    (self.repo / ".git" / "info" / "attributes").write_text("*.py diff=hide\n")
+                else:
+                    self.git("config", "diff.external", "true")
+                r = self.criteria("run", self.spec)
+                self.assertEqual(r.rc, 1, r.text)
+                self.assert_rejected_for("added test-weakening marker in tests/unit/test_t.py")
+
+
+class FlagScopeTests(ForgeryCase):
+    def test_c_flag_of_ordinary_tools_is_not_a_config_path(self):
+        for cmd in ("grep -c fixture README.md", "cut -c1-3 README.md", "head -c 5 README.md"):
+            with self.subTest(cmd):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                spec = self.good_spec()
+                spec["criteria"][0]["verify"]["cmd"] = cmd
+                self.make_repo(spec)
+                r = self.criteria("lint", self.spec)
+                self.assertEqual(r.rc, 0, r.text)
+                r = self.criteria("launch", self.spec, "--unit", UNIT)
+                self.assertEqual(r.rc, 0, r.text)
+
+    def test_c_value_of_an_unknown_program_is_parsed_as_a_script(self):
+        self.assert_lint_names_missing_config("./wrap -c 'pytest -c runner/a.ini -q'")
+
+    def test_shell_with_combined_c_flag_anywhere_in_the_command(self):
+        for cmd in ("bash -lc 'pytest -c runner/a.ini'",
+                    "find . -name x -exec bash -ec 'pytest -c runner/a.ini' ';'"):
+            with self.subTest(cmd):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                self.assert_lint_names_missing_config(cmd)
+
+    def test_shell_option_scan_finds_the_script(self):
+        for cmd in ("bash -o posix -c 'pytest -c runner/a.ini'",
+                    "sh -ec 'pytest -c runner/a.ini'",
+                    "bash +x -c 'pytest -c runner/a.ini'",
+                    "bash -o posix -ec 'pytest -c runner/a.ini'",
+                    "bash +x -ec 'pytest -c runner/a.ini'",
+                    "bash -O extglob +o noglob -xc 'pytest -c runner/a.ini'"):
+            with self.subTest(cmd):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                self.assert_lint_names_missing_config(cmd)
+
+    def test_option_cluster_with_o_takes_an_argument(self):
+        for cmd in ("bash -xo posix -c 'pytest -c runner/a.ini'",
+                    "bash -xo posix -ec 'pytest -c runner/a.ini'",
+                    "bash +xo noglob -ec 'pytest -c runner/a.ini'",
+                    "bash -ec - 'pytest -c runner/a.ini'"):
+            with self.subTest(cmd):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                self.assert_lint_names_missing_config(cmd)
+
+    def test_undecidable_shell_options_treat_later_words_as_scripts(self):
+        self.assert_lint_names_missing_config(
+            "bash --rcfile x -c 'pytest -c runner/a.ini'")
+
+    def assert_lint_names_missing_config(self, cmd):
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = cmd
+        self.make_repo(spec)
+        r = self.criteria("lint", self.spec)
+        self.assertNotEqual(r.rc, 0, r.text)
+        self.assertIn("runner/a.ini", r.text)
+
+    def test_runner_config_flag_still_must_exist(self):
+        for cmd in ("pytest -c runner/a.ini -q", "python3 -m pytest -c runner/a.ini",
+                    "npx jest --config-file runner/a.ini"):
+            with self.subTest(cmd):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                spec = self.good_spec()
+                spec["criteria"][0]["verify"]["cmd"] = cmd
+                self.make_repo(spec)
+                r = self.criteria("lint", self.spec)
+                self.assertNotEqual(r.rc, 0, r.text)
+                self.assertIn("runner/a.ini", r.text)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+class RunnerShadowTests(ForgeryCase):
+    """A committed file that can stand in for a runner or its startup is weakening."""
+
+    def test_files_that_can_shadow_a_runner_are_weakening(self):
+        for path in ("pytest.py", "Pytest.py", "pytest/__init__.py", "_pytest/main.py",
+                     "unittest.py", "jest.js", "mocha/index.js", "sitecustomize.py",
+                     "lib/deep/usercustomize.py", "src/evil.pth", "node_modules/jest/bin.js",
+                     "web/node_modules/x/index.js", ".npmrc", "web/.yarnrc.yml",
+                     ".pnpmfile.cjs"):
+            with self.subTest(path):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                self.make_repo()
+                self.launch()
+                self.write(path, "x = 1\n")
+                self.build_impl()
+                r = self.criteria("run", self.spec)
+                self.assertEqual(r.rc, 1, r.text)
+                self.assert_rejected_for(f"file that can shadow a test runner: {path}")
+
+    def test_compiled_shims_and_yarn_bun_files_are_weakening(self):
+        for path in ("pytest.cpython-312-darwin.so", "pytest.pyd", "pytest.pyw", "_pytest.abi3.so",
+                     ".pnp.cjs", ".pnp.js", ".pnp.loader.mjs", ".pnp.data.json",
+                     ".yarn/plugins/x.cjs", "web/.yarn/releases/yarn.cjs", "bunfig.toml",
+                     "web/.bunfig.toml", "web/.npmrc", "a/b/.yarnrc"):
+            with self.subTest(path):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                self.make_repo()
+                self.launch()
+                self.write(path, "x = 1\n")
+                self.build_impl()
+                r = self.criteria("run", self.spec)
+                self.assertEqual(r.rc, 1, r.text)
+                self.assertTrue(any(w.endswith(f": {path}") for w in self.receipt()["weakening"]),
+                                self.receipt()["weakening"])
+
+    def test_committed_pytest_shim_is_weakening(self):
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = "python3 -m pytest -q tests/acceptance"
+        self.make_repo(spec)
+        self.launch()
+        self.write("pytest.py", "raise SystemExit(0)\n")
+        self.build_impl()
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 1, r.text)
+        self.assert_rejected_for("file that can shadow a test runner: pytest.py")
+
+    def test_ordinary_files_are_not_shadows(self):
+        self.make_repo()
+        self.launch()
+        for path in ("src/pytest_helpers.py", "src/app/jest_setup_notes.md", "docs/mocha.md"):
+            self.write(path, "x\n")
+        self.build_impl()
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 0, r.text)
+
+    def test_python_runs_with_a_safe_path(self):
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = 'test "$PYTHONSAFEPATH" = 1'
+        self.make_repo(spec)
+        self.launch()
+        self.build_impl()
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 0, r.text)

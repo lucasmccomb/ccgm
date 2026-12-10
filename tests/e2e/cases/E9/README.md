@@ -1,6 +1,6 @@
 # Case E9: Doctor
 
-Status: not-built (stub). Built by Epic 2.
+Status: built by Epic 2 (tests only; the case fails until the epic code lands).
 
 - What it does: Runs ccgm-doctor on each preset in a temp home.
 - Seeded fault that must fail it: A hook declared by a module but not registered.

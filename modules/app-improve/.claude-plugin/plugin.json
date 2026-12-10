@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "author": {
+    "name": "CCGM"
+  },
+  "description": "An 'Improve this app' box for the owner's own Vite dev apps: press a hotkey, describe a change, and a sandboxed Claude Code job builds it in a git worktree, runs the app's checks in a sandbox, and lands it as a draft PR or, opt-in, a fast-forward of the dev checkout, with undo. Ships the daemon, the dev-server widget and the app-improve CLI (init, doctor, status, undo, LaunchAgent).",
+  "displayName": "App Improve",
+  "keywords": [
+    "agent",
+    "dev-server",
+    "sandbox",
+    "self-improving-apps",
+    "worktree"
+  ],
+  "license": "MIT",
+  "name": "app-improve"
+}

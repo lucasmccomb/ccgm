@@ -11,6 +11,8 @@ CCGM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${CCGM_ROOT}/lib/ui.sh"
 source "${CCGM_ROOT}/lib/modules.sh"
 source "${CCGM_ROOT}/lib/repair.sh"
+source "${CCGM_ROOT}/lib/merge.sh"
+source "${CCGM_ROOT}/lib/template.sh"
 
 # ============================================================
 # Helper: Check installed file drift
@@ -297,24 +299,133 @@ _migrate_legacy_mcp_json() {
 }
 
 # ============================================================
-# --prune is accepted and does nothing until Epic 2 (module pruning) lands.
-# tools/run/wave-gate.sh already passes it; say so instead of ignoring it.
+# --prune: sync new module files and hook registrations into the live install
+# (_sync_modules), then remove stale CCGM state, nothing else.
+# Deletes dangling symlinks and the hook registrations CCGM owns that no
+# installed module declares, and collapses duplicates (prune_settings_hooks in
+# lib/merge.sh). Modules come from the install manifest, so modules added with
+# --add stay. It never re-runs the installer: .ccgm.env, identity files,
+# defaultMode, brew and the shell rc file are untouched. tools/run/wave-gate.sh
+# passes it.
 # ============================================================
-_note_prune_flag() {
-  local arg
-  for arg in "$@"; do
-    if [ "$arg" = "--prune" ]; then
-      ui_info "Note: --prune does nothing yet; module pruning is not built."
-      return 0
-    fi
+PRUNE=false
+
+# Sync the install with the checkout for the modules the manifest lists:
+# install files they ship that the install lacks, and merge the hook
+# registrations their settings partials declare that live settings lack.
+# Only absent targets are written, so hand edits stay; only the "hooks" key of
+# a partial is merged, and settings.json is rewritten only when its hooks change,
+# so defaultMode, permissions and key order stay. The manifest gains only the
+# files this run installs and its merge records, so uninstall finds them and
+# leaves the user's files. A corrupt settings.json is an error (return 1). Global scope
+# only, like the rest of --prune. Modules outside the manifest are not touched.
+_sync_modules() {
+  local claude_dir="$1" manifest="$2"; shift 2
+  local link_mode parse_err env_file="${claude_dir}/.ccgm.env" settings="${claude_dir}/settings.json"
+  link_mode=$(jq -r '.linkMode // false' "$manifest")
+  if [ -f "$settings" ] && ! parse_err=$(jq empty "$settings" 2>&1); then
+    ui_error "$settings is not valid JSON: $(printf '%s' "$parse_err" | head -1)" >&2
+    return 1
+  fi
+
+  local mod src target template merge full_src full_target tmp live merged_entry
+  local new_files=() new_merged=() synced=0
+  for mod in "$@"; do
+    [ -f "${CCGM_ROOT}/modules/${mod}/module.json" ] || continue
+    get_module_scope "$mod" | grep -qx global || continue
+    while IFS='|' read -r src target _ template merge; do
+      full_src="${CCGM_ROOT}/modules/${mod}/${src}"
+      full_target="${claude_dir}/${target}"
+      [ -f "$full_src" ] || continue
+      if [ "$merge" = "true" ]; then
+        [ "$target" = "settings.json" ] || continue
+        tmp=$(mktemp)
+        cp "$full_src" "$tmp"
+        [ "$template" = "true" ] && expand_templates "$tmp" "$env_file"
+        # Keep only "hooks"; a partial without hooks has nothing to merge.
+        if ! jq -e '.hooks' "$tmp" >/dev/null 2>&1; then rm -f "$tmp"; continue; fi
+        jq '{hooks: .hooks}' "$tmp" > "${tmp}.hooks" && mv "${tmp}.hooks" "$tmp"
+        # Merge into a scratch copy and write back only "hooks", and only when
+        # it changed: merge_settings re-sorts keys and drops a top-level
+        # defaultMode, which this step must not do to the live file.
+        live="${tmp}.live"
+        if [ -f "$settings" ]; then cp "$settings" "$live"; else echo '{}' > "$live"; fi
+        merge_settings "$live" "$tmp"
+        if [ "$(jq -c '.hooks' "$live")" != "$(jq -c '.hooks // null' "$settings" 2>/dev/null || echo null)" ]; then
+          if [ -f "$settings" ]; then
+            jq --slurpfile n "$live" '.hooks = $n[0].hooks' "$settings" > "${tmp}.out"
+          else
+            jq '{hooks: .hooks}' "$live" > "${tmp}.out"
+          fi
+          mv "${tmp}.out" "$settings"
+          merged_entry=$(record_merged_partial "$settings" "$tmp" "$claude_dir")
+          [ -n "$merged_entry" ] && new_merged+=("$merged_entry")
+          ui_success "Merged new registrations from $mod"
+          synced=$((synced + 1))
+        fi
+        rm -f "$live"
+        rm -f "$tmp"
+        continue
+      fi
+      # Never touch or record a file that exists: it is the user's or an earlier install's.
+      { [ -e "$full_target" ] || [ -L "$full_target" ]; } && continue
+      mkdir -p "$(dirname "$full_target")"
+      if [ "$link_mode" = "true" ] && [ "$template" = "false" ]; then
+        ln -s "$full_src" "$full_target"
+        ui_success "Linked: $target (from $mod)"
+      else
+        cp "$full_src" "$full_target"
+        [ "$template" = "true" ] && expand_templates "$full_target" "$env_file"
+        ui_success "Copied: $target (from $mod)"
+      fi
+      new_files+=("$full_target")
+      synced=$((synced + 1))
+    done < <(get_module_files "$mod")
   done
+
+  [ "$synced" -gt 0 ] || return 0
+  local files_json='[]' merged_json='[]' tmp_manifest
+  [ ${#new_files[@]} -gt 0 ] && files_json=$(printf '%s\n' "${new_files[@]}" | jq -R . | jq -s .)
+  [ ${#new_merged[@]} -gt 0 ] && merged_json=$(printf '%s\n' "${new_merged[@]}" | jq -s .)
+  tmp_manifest=$(mktemp)
+  jq --argjson f "$files_json" --argjson m "$merged_json" \
+    '.files = ((.files // []) + $f | unique)
+     | .mergedFiles = ((.mergedFiles // []) + $m | unique_by(.target + "|" + .partial))' \
+    "$manifest" > "$tmp_manifest" && mv "$tmp_manifest" "$manifest"
+}
+
+_prune_only() {
+  local claude_dir="${HOME}/.claude" manifest="${HOME}/.claude/.ccgm-manifest.json"
+  if [ ! -f "$manifest" ] || ! command -v jq &>/dev/null; then
+    ui_warn "--prune needs jq and an install manifest ($manifest); nothing pruned."
+    return 0
+  fi
+
+  ui_header "Prune"
+  local modules=() mod
+  while IFS= read -r mod; do
+    [ -n "$mod" ] && modules+=("$mod")
+  done < <(jq -r '.modules[]?' "$manifest")
+
+  repair_dangling_symlinks "$claude_dir"
+  _sync_modules "$claude_dir" "$manifest" ${modules[@]+"${modules[@]}"} || return 1
+  prune_settings_hooks "${claude_dir}/settings.json" "$claude_dir" "$CCGM_ROOT" "$manifest" ${modules[@]+"${modules[@]}"} \
+    && ui_success "Pruned stale hook registrations"
 }
 
 # ============================================================
 # Main
 # ============================================================
 main() {
-  _note_prune_flag "$@"
+  local arg
+  for arg in "$@"; do
+    [ "$arg" = "--prune" ] && PRUNE=true
+  done
+  # Before anything repairs symlinks: hooks that were links into this checkout.
+  if [ "$PRUNE" = true ]; then
+    CCGM_PRIOR_HOOK_LINKS=$(list_ccgm_hook_links "${HOME}/.claude" "$CCGM_ROOT")
+    export CCGM_PRIOR_HOOK_LINKS
+  fi
 
   # Step 0: Migrate legacy MCP config if present (idempotent; skips on empty)
   _migrate_legacy_mcp_json
@@ -349,6 +460,9 @@ main() {
   if [ "$local_head" = "$remote_head" ]; then
     ui_success "CCGM is up to date!"
     echo ""
+    # --prune first: _sync_modules is then the only writer of new files, so
+    # templates are expanded; the drift check's installer would not expand them.
+    [ "$PRUNE" = true ] && { _prune_only || exit 1; }
     _check_installed_drift
     exit 0
   fi
@@ -427,7 +541,11 @@ main() {
   fi
 
   # Step 4: Re-run installer
-  _offer_reinstall
+  if [ "$PRUNE" = true ]; then
+    _prune_only || exit 1
+  else
+    _offer_reinstall
+  fi
 }
 
 # Only run main when executed directly (./update.sh, bash update.sh) - not
