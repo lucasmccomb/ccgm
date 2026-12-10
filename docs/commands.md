@@ -1,6 +1,6 @@
 # Commands Reference
 
-CCGM installs slash commands as `.md` files in `~/.claude/commands/` and skills as `SKILL.md` files in `~/.claude/skills/`. Type `/name` in a Claude Code session to run one. The catalog lists <!-- ccgm:generated command-count -->106<!-- /ccgm:generated command-count --> commands and skills, grouped by the module that installs them.
+CCGM installs slash commands as `.md` files in `~/.claude/commands/` and skills as `SKILL.md` files in `~/.claude/skills/`. Type `/name` in a Claude Code session to run one. The catalog lists <!-- ccgm:generated command-count -->107<!-- /ccgm:generated command-count --> commands and skills, grouped by the module that installs them.
 
 Unlike commands, skills may carry supporting assets (sub-docs, scripts, reference material) next to the `SKILL.md` entry point. A few names ship as both a command and a skill; the catalog counts each name once per module.
 
@@ -53,15 +53,15 @@ The tables are generated from each file's frontmatter `description` (first sente
 
 | Name | Description |
 |------|-------------|
-| `/autoheal` | Self-Healing Observability Loop Overview |
-| `/autoheal-apply` | Alias for /autoheal-review |
-| `/autoheal-digest` | Render an Autoheal Digest |
+| `/autoheal` | Show autoheal status and the slash command surface. |
+| `/autoheal-apply` | Alias for /autoheal-review, the one place to accept an autoheal fix. |
+| `/autoheal-digest` | Print the autoheal digest for today or a past date. |
 | `/autoheal-reference` | Reference for CCGM's autoheal loop: event-capture hooks, the daily analyzer, digest, apply path, config keys, and the opt-in alerts and auto-apply. |
-| `/autoheal-review` | Accept, Edit, Reject or Snooze Ready Fixes |
-| `/autoheal-snooze` | Snooze a Proposal |
-| `/autoheal-toggle` | Flip Autoheal Config Flags |
+| `/autoheal-review` | Accept, edit, reject or snooze each ready autoheal fix, one question per fix. |
+| `/autoheal-snooze` | Snooze one autoheal proposal without opening the review questions. |
+| `/autoheal-toggle` | Enable, disable or inspect autoheal feature flags in the config file. |
 | `/permission-audit` | Audit CCGM hooks + settings.json deny list for permission-mode alignment. |
-| `/permission-fix` | Inspect Recent Friction and Apply Targeted Fixes |
+| `/permission-fix` | Inspect one permission-friction event, list pending proposals, or apply a proposed fix. |
 
 ### brainstorm
 
@@ -87,6 +87,7 @@ The tables are generated from each file's frontmatter `description` (first sente
 | Name | Description |
 |------|-------------|
 | `/capabilities` | Print the CCGM capability map - which command/skill to use among overlapping clusters (research, review, planning/execution, debugging, knowledge). |
+| `/capability-map` | Decision map for overlapping CCGM commands and skills, grouped by research, review, planning, debugging and knowledge. |
 
 ### ce-review
 
@@ -109,7 +110,7 @@ The tables are generated from each file's frontmatter `description` (first sente
 |------|-------------|
 | `/commit` | Stage all changes and commit with conventional format |
 | `/cpm` | One-shot commit, create PR, and merge workflow |
-| `/cpm` | - |
+| `/cpm` | Commit all changes, open a PR, merge it, close the issue and rebase on main. |
 | `/ghi` | Create a new GitHub issue with proper labels |
 | `/gs` | Show git status and project overview |
 | `/pr` | Push branch and create a pull request that closes an issue |
@@ -120,14 +121,14 @@ The tables are generated from each file's frontmatter `description` (first sente
 | Name | Description |
 |------|-------------|
 | `/audit` | Pack-based codebase audit across 21 packs (security, secrets, deps, quality, correctness, architecture, TS/React, testing, docs, performance, privacy, observability, reliability, CI/CD… |
-| `/audit` | - |
+| `/audit` | Audit a codebase, write a findings document and create GitHub issues for the findings. |
 | `/checkpoint` | Save or resume a structured WIP checkpoint (current task, decisions, remaining work) |
 | `/freeze` | Scope-lock Edit/Write to a directory until /unfreeze |
 | `/guard` | Compose careful + freeze for focused, safe sessions |
 | `/promote-rule` | Promote Repo Rules to Global |
 | `/pwv` | Playwright Visual Verification |
 | `/unfreeze` | Clear the active freeze scope |
-| `/walkthrough` | Step-by-Step Guide Mode |
+| `/walkthrough` | Guide a task one step at a time, waiting for confirmation before each next step. |
 
 ### commands-utility
 
@@ -135,7 +136,7 @@ The tables are generated from each file's frontmatter `description` (first sente
 |------|-------------|
 | `/ccgm-sync` | Sync local Claude Code config changes back to the CCGM repo |
 | `/cws-submit` | Walk through submitting a Chrome extension to the Chrome Web Store |
-| `/user-test` | Browser-Based User Testing Simulation |
+| `/user-test` | Simulate user testing of a deployed web app with Chrome automation and write problem and solution docs. |
 
 ### compound-knowledge
 
@@ -191,11 +192,11 @@ The tables are generated from each file's frontmatter `description` (first sente
 
 | Name | Description |
 |------|-------------|
-| `/dream` | Dreaming Status Overview |
-| `/dream-apply` | List, Apply, or Reject Dreaming Proposals |
-| `/dream-digest` | Render a Dreaming Digest |
-| `/dream-review` | Review Auto-Integrated + Dwelling Rows; Veto or Revert |
-| `/dream-scorecard` | Weekly Observability Scorecard |
+| `/dream` | Show dreaming status and the slash command surface. |
+| `/dream-apply` | List pending dreaming proposals, or apply or reject one by id. |
+| `/dream-digest` | Print the dreaming digest for today or a past date. |
+| `/dream-review` | Review auto-integrated and dwelling memory rows, veto one row or revert a night's batch. |
+| `/dream-scorecard` | Render a weekly scorecard of memory read-path signals. |
 | `/dreaming` | Reference for CCGM's nightly dreaming pipeline: transcript mining, proposals, optimistic auto-integration with dwell windows and blast caps, the eval gate, digest, and rollback. |
 
 ### editorial-critique
@@ -247,7 +248,7 @@ The tables are generated from each file's frontmatter `description` (first sente
 
 | Name | Description |
 |------|-------------|
-| `/handoff` | - |
+| `/handoff` | Write a session handoff file and a copy-paste kickoff prompt for the next session. |
 | `/mawf` | Multi-Agent Workflow - take unstructured feedback, split into issues, spin up parallel agents |
 | `/workspace-setup` | Create a workspace-based multi-agent directory structure for a repo |
 
@@ -319,7 +320,7 @@ The tables are generated from each file's frontmatter `description` (first sente
 |------|-------------|
 | `/consolidate` | Maintain the learnings store via delta-first ops (supersede over rewrite) - dedup, retire stale entries, reconcile with legacy MEMORY.md |
 | `/learnings-store` | Schema, CLI, confidence decay, supersede chains, dwell window, git sync, and rollback for the personal learnings store at ~/.claude/learnings. |
-| `/reflect` | Structured Reflection |
+| `/reflect` | Run the reflection loop on the current session and record learnings in the store. |
 | `/retro` | Generate a retrospective from git history over a time window (default last 7 days) |
 
 ### session-history
@@ -350,7 +351,7 @@ The tables are generated from each file's frontmatter `description` (first sente
 
 | Name | Description |
 |------|-------------|
-| `/skillify` | Promote a Session Capability to a Durable Skill |
+| `/skillify` | Turn a capability that worked in this session into a durable skill with code and a test. |
 
 ### startup-dashboard
 

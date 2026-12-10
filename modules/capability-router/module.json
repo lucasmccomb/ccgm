@@ -7,6 +7,7 @@
   "dependencies": [],
   "files": {
     "commands/capabilities.md": { "target": "commands/capabilities.md", "type": "command", "template": false },
+    "skills/capability-map/SKILL.md": { "target": "skills/capability-map/SKILL.md", "type": "skill", "template": false },
     "rules/capability-map.md": { "target": "rules/capability-map.md", "type": "rule", "template": false }
   },
   "tags": ["commands", "navigation", "router", "discoverability", "decision-map"],

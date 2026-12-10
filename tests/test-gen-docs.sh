@@ -27,10 +27,18 @@ new_root() {
 JSON
   cat > "$r/modules/beta/module.json" <<'JSON'
 {"name":"beta","displayName":"Beta","description":"Beta helps.","category":"patterns","scope":["global"],"dependencies":["alpha"],"status":"beta",
- "files":{"skills/bsk/SKILL.md":{"target":"skills/bsk/SKILL.md","type":"skill"},"hooks/h.py":{"target":"hooks/h.py","type":"hook"}}}
+ "files":{"skills/bsk/SKILL.md":{"target":"skills/bsk/SKILL.md","type":"skill"},"hooks/h.py":{"target":"hooks/h.py","type":"hook"},"settings.partial.json":{"target":"settings.json","type":"config","merge":true}}}
 JSON
   printf -- '---\ndescription: Say hello to the user\n---\n# /hello\n' > "$r/modules/alpha/commands/hello.md"
   printf -- '---\nname: bsk\ndescription: >\n  Folded skill text\n  across lines.\n---\n# bsk\n' > "$r/modules/beta/skills/bsk/SKILL.md"
+  mkdir -p "$r/modules/beta/hooks"
+  cat > "$r/modules/beta/settings.partial.json" <<'JSON'
+{"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"python3 $HOME/.claude/hooks/h.py"}]}],"SessionStart":[{"hooks":[{"type":"command","command":"python3 $HOME/.claude/hooks/h.py"}]}]}}
+JSON
+  printf 'Intro.\n<!-- ccgm:generated hooks-table -->\n<!-- /ccgm:generated hooks-table -->\n' > "$r/docs/hooks.md"
+  cat > "$r/docs/capability-clusters.json" <<'JSON'
+{"clusters":[{"name":"Greeting","items":["hello","bsk"],"extras":[{"use":"built-in `/wave`","when":"Wave at the user."}],"decision":"Say hello with `/hello`."}]}
+JSON
   echo '["alpha"]' > "$r/presets/minimal.json"
   echo '["alpha","beta"]' > "$r/presets/full.json"
   echo '{"minimal":"Small.","full":"Everything."}' > "$r/docs/preset-descriptions.json"
@@ -85,6 +93,31 @@ run "$R" >/dev/null
 sed -i.bak 's/"Beta helps."/"Beta helps a lot."/' "$R/modules/beta/module.json"
 expect_exit "--check after manifest change exits 1" 1 "$(run "$R" --check)"
 if grep -q 'docs/modules.md' "$R/stderr"; then ok "manifest drift names docs/modules.md"; else fail "manifest drift names docs/modules.md"; fi
+
+# Hook table (docs/hooks.md): one row per hook with module and events.
+run "$R" >/dev/null
+if grep -q '| `h.py` | beta | PreToolUse, SessionStart |' "$R/docs/hooks.md"; then
+  ok "hooks table lists h.py with its module and events"; else fail "hooks table lists h.py with its module and events"; fi
+sed -i.bak 's/| beta |/| nobody |/' "$R/docs/hooks.md"
+expect_exit "--check on a hand-edited hooks table exits 1" 1 "$(run "$R" --check)"
+run "$R" >/dev/null
+
+# Capability map: generated from docs/capability-clusters.json plus frontmatter.
+MAP="$R/modules/capability-router/skills/capability-map/SKILL.md"
+if [ -f "$MAP" ] && grep -q '^name: capability-map$' "$MAP" \
+  && grep -q '| `/hello` | Say hello to the user | alpha |' "$MAP" \
+  && grep -q '| `/bsk` | Folded skill text across lines. | beta |' "$MAP" \
+  && grep -q 'Wave at the user.' "$MAP" && grep -q 'Say hello with `/hello`.' "$MAP"; then
+  ok "capability map rows come from frontmatter and the clusters file"; else fail "capability map rows come from frontmatter and the clusters file"; fi
+expect_exit "--check after generate (with the map) exits 0" 0 "$(run "$R" --check)"
+sed -i.bak 's/Say hello to the user/Greet the user/' "$R/modules/alpha/commands/hello.md"
+expect_exit "--check after a description change exits 1" 1 "$(run "$R" --check)"
+if grep -q 'capability-map/SKILL.md' "$R/stderr"; then ok "--check names the stale capability map"; else fail "--check names the stale capability map"; fi
+run "$R" >/dev/null
+if grep -q '| `/hello` | Greet the user | alpha |' "$MAP"; then ok "regenerate picks up the new description"; else fail "regenerate picks up the new description"; fi
+echo '{"clusters":[{"name":"X","items":["nosuchcommand"]}]}' > "$R/docs/capability-clusters.json"
+expect_exit "an unknown item in a cluster exits 2" 2 "$(run "$R")"
+if grep -q 'nosuchcommand' "$R/stderr"; then ok "the error names the unknown item"; else fail "the error names the unknown item"; fi
 
 # A missing marker is a usage error, not silent success.
 printf 'no markers\n' > "$R/docs/presets.md"

@@ -26,9 +26,53 @@ Hooks are registered in `settings.json` under the `hooks` key. Each hook specifi
 
 ## Installed hooks
 
-The **hooks** module installs 15 hooks, 6 Python libraries, and a settings partial. Nine other modules add the rest: **advisor-mode** 4, **self-improving** 3, **subagent-patterns** 2, **relevance-injection** 2, and one each from **branch-guard**, **ask-context**, **startup-dashboard**, **commands-preamble**, and **persist**. Total: 31 hooks across 10 modules (the **autoheal** module's 6 hooks are documented in their own section below, bringing the installed total to 37). The **dreaming** module adds one more, `dreaming-health.py`, documented in the last section.
+<!-- ccgm:generated hooks-table -->
+| Hook | Module | Fires on |
+|------|--------|----------|
+| `advisor-guard.py` | advisor-mode | PreToolUse |
+| `advisor-posture.py` | advisor-mode | UserPromptSubmit |
+| `advisor-session-end.py` | advisor-mode | SessionEnd |
+| `advisor-session-start.py` | advisor-mode | SessionStart |
+| `agent-tracking-post.py` | hooks | PostToolUse |
+| `agent-tracking-pre.py` | hooks | - |
+| `ask-context-gate.py` | ask-context | PreToolUse |
+| `auto-approve-bash.py` | hooks | - |
+| `auto-approve-file-ops.py` | hooks | PreToolUse |
+| `auto-startup.py` | startup-dashboard | SessionStart |
+| `autoheal-session-notice.py` | autoheal | SessionStart |
+| `branch-guard.py` | branch-guard | PreToolUse |
+| `ccgm-path-env.py` | settings | SessionStart |
+| `ccgm-update-check.py` | hooks | UserPromptSubmit |
+| `check-careful.py` | hooks | - |
+| `check-freeze.py` | hooks | PreToolUse |
+| `check-migration-timestamps.py` | hooks | - |
+| `dreaming-health.py` | dreaming | SessionStart |
+| `enforce-git-workflow.py` | hooks | - |
+| `enforce-issue-workflow.py` | hooks | UserPromptSubmit |
+| `failure-logger.py` | autoheal | PostToolUseFailure |
+| `inject-preamble.py` | commands-preamble | UserPromptSubmit |
+| `instructions-loaded-log.py` | relevance-injection | InstructionsLoaded |
+| `learnings-inject.py` | self-improving | SessionStart |
+| `orphan-process-check.py` | hooks | - |
+| `permission-event-logger.py` | autoheal | PermissionRequest, PostToolUse, PostToolUseFailure |
+| `permission-request-suppress.py` | autoheal | PermissionRequest |
+| `persist-stop.py` | persist | Stop |
+| `plugin-rule-inject.py` | plugin-marketplace | - |
+| `port-check.py` | hooks | - |
+| `precompact-reflection.py` | self-improving | PreCompact |
+| `pretooluse-bash-dispatch.py` | hooks | PreToolUse |
+| `read-budget.py` | hooks | PreToolUse |
+| `realtime-security-scanner.py` | autoheal | PostToolUse |
+| `reflection-trigger.py` | self-improving | PostToolUse |
+| `relevance-inject.py` | relevance-injection | SessionStart |
+| `session-log-ingest.py` | session-log | SessionEnd, SessionStart |
+| `subagent-stop-check.py` | subagent-patterns | SubagentStop |
+| `sync-ccgm-canonical.py` | hooks | PostToolUse |
+| `task-completed-check.py` | subagent-patterns | TaskCompleted |
+| `user-correction-detector.py` | autoheal | UserPromptSubmit |
+<!-- /ccgm:generated hooks-table -->
 
-This count excludes `hooks/plugin-rule-inject.py`, which brings the true `"type": "hook"` file total to 38. It is the **plugin-marketplace** module's own hook, copied into every other rules-bearing module's `hooks/` directory so each module's generated Claude Code plugin manifest can register it independently - see [plugin-marketplace](../modules/plugin-marketplace/README.md) for what it does.
+The table comes from the module manifests and settings partials. The plugin marketplace has its own rule-injection hook at `tools/marketplace/plugin-rule-inject.py`. It is not a hook a user installs, so it is not listed.
 
 ---
 

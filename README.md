@@ -191,7 +191,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **branch-guard** | core | - | Hard PreToolUse gate that blocks Edit/Write/NotebookEdit and mutating git commands (commit, add, stage, apply) while HEAD is on the repo's default branch. | settings |
 | **brand-naming** | commands | `/brand`, `/brand-check` | Slash commands for brand naming research: /brand (full naming pipeline with word exploration, domain/trademark/app store checks) and /brand-check (single-name deep verification). | - |
 | **browser-automation** | patterns | `/browser-automation` | Rules for browser automation tool selection: Chrome extension, Playwright, and WebMCP. | - |
-| **capability-router** | commands | `/capabilities` | /capabilities - a decision map for CCGM's overlapping command/skill clusters. | - |
+| **capability-router** | commands | `/capabilities`, `/capability-map` | /capabilities - a decision map for CCGM's overlapping command/skill clusters. | - |
 | **ccgm-doctor** | workflow | - | Audit tool for Claude Code installs. | - |
 | **ce-review** | commands | `/ce-review` | Unified code-review orchestrator. | compound-knowledge, pr-review-toolkit, subagent-patterns |
 | **cloud-dispatch** | workflow | `/dispatch`, `/dispatch-status`, `/dispatch-stop`, `/vm-manage` | Delegate Claude Code agent work to Hetzner Cloud VMs. | - |
@@ -373,8 +373,8 @@ The `docs/` directory contains comprehensive documentation:
 | [Getting Started](docs/getting-started.md) | Installation walkthrough, first session, prerequisites |
 | [Install via Agent](docs/install-via-agent.md) | Per-preset paste-blocks and how to dry-run them safely |
 | [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> modules |
-| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->106<!-- /ccgm:generated command-count --> slash commands and skills |
-| [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->40<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
+| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->107<!-- /ccgm:generated command-count --> slash commands and skills |
+| [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->41<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
 | [Presets](docs/presets.md) | Preset breakdowns and recommendations |
 | [Installer](docs/installer.md) | How the installer works, updating, uninstalling |
 | [Configuration](docs/configuration.md) | Customization, template variables, settings overrides |

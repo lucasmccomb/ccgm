@@ -34,7 +34,7 @@ These modules form the foundation. The **standard** preset includes all of them.
 | [identity](../modules/identity/README.md) | stable | Two foundational context files that give Claude Code a persistent identity: soul.md (AI personality and philosophy) and human-context.md (who you are, your goals, and how you work). | - | 2 | 0 | 0 | 0 | 0 |
 | [live-testing-guard](../modules/live-testing-guard/README.md) | stable | Keeps agent-driven live testing off the machine the operator works on. | - | 1 | 0 | 0 | 0 | 0 |
 | [model-vetting](../modules/model-vetting/README.md) | stable | Security vetting gate for new AI models: before any open-weights or hosted model is integrated into the Claude Code harness or local dev system, verify weights provenance and integrity, file-format… | - | 0 | 0 | 1 | 0 | 0 |
-| [plugin-marketplace](../modules/plugin-marketplace/README.md) | beta | Maintainer tooling that projects CCGM's modules into a native Claude Code plugin marketplace (.claude-plugin/marketplace.json + per-module plugin.json), additively. | - | 1 | 0 | 0 | 0 | 0 |
+| [plugin-marketplace](../modules/plugin-marketplace/README.md) | beta | Maintainer tooling that projects CCGM's modules into a native Claude Code plugin marketplace (.claude-plugin/marketplace.json + per-module plugin.json), additively. | - | 1 | 0 | 0 | 0 | 1 |
 | [settings](../modules/settings/README.md) | stable | Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. | - | 0 | 0 | 0 | 0 | 1 |
 
 ## Category: commands
@@ -45,7 +45,7 @@ Slash commands that extend Claude Code with new capabilities.
 |--------|--------|-------------|--------------|-------|----------|--------|--------|-------|
 | [brainstorm](../modules/brainstorm/README.md) | stable | /brainstorm - hard gate that forbids code, scaffolding, or implementation until a design spec is written and user-approved. | - | 0 | 0 | 1 | 0 | 0 |
 | [brand-naming](../modules/brand-naming/README.md) | stable | Slash commands for brand naming research: /brand (full naming pipeline with word exploration, domain/trademark/app store checks) and /brand-check (single-name deep verification). | - | 0 | 2 | 0 | 0 | 0 |
-| [capability-router](../modules/capability-router/README.md) | stable | /capabilities - a decision map for CCGM's overlapping command/skill clusters. | - | 1 | 1 | 0 | 0 | 0 |
+| [capability-router](../modules/capability-router/README.md) | stable | /capabilities - a decision map for CCGM's overlapping command/skill clusters. | - | 1 | 1 | 1 | 0 | 0 |
 | [ce-review](../modules/ce-review/README.md) | stable | Unified code-review orchestrator. | compound-knowledge, pr-review-toolkit, subagent-patterns | 0 | 0 | 1 | 10 | 0 |
 | [commands-core](../modules/commands-core/README.md) | stable | Essential slash commands: /commit, /pr, /cpm (commit-PR-merge), /gs (git status), /ghi (create issue). | - | 0 | 5 | 2 | 0 | 0 |
 | [commands-extra](../modules/commands-extra/README.md) | stable | Additional slash commands: /audit (codebase audit), /pwv (Playwright visual verify), /walkthrough (step-by-step guide), /promote-rule (promote repo rules to global), /freeze + /unfreeze + /guard… | - | 0 | 8 | 1 | 0 | 0 |
