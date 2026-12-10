@@ -164,27 +164,33 @@ def global_agents_md_counts_toward_cap(ctx):
     return json.dumps({"alone": alone, "both": both, "line_bytes": LINE_BYTES}).encode()
 
 
-def _loaded_lines(text, tag):
-    """How many numbered lines of this tag appear, counted as the highest number seen."""
-    nums = [int(n) for n in re.findall(rf"{tag}(\d{{5}}) x", text)]
-    return max(nums) if nums else 0
+def _loaded_bytes(text, tag, line):
+    """Bytes of the numbered file that reached the prompt, counting a cut line by its filler."""
+    found = re.findall(rf"{tag}(\d{{5}}) (x*)", text)
+    if not found:
+        return 0
+    number, run = int(found[-1][0]), len(found[-1][1])
+    filler = line - len(tag) - 5 - 1 - 1
+    head = len(tag) + 5 + 1
+    tail = head + run + (1 if run >= filler else 0)  # the newline counts once the filler is whole
+    return (number - 1) * line + tail
 
 
 def derive_global_agents_md_counts_toward_cap(evidence):
     ev = json.loads(evidence)
     line = ev["line_bytes"]
-    alone_n = _loaded_lines(ev["alone"], "P")
-    if alone_n == 0:
+    alone = _loaded_bytes(ev["alone"], "P", line)
+    if alone == 0:
         raise _error("the project AGENTS.md did not load at all")
-    if alone_n >= 400:
+    if alone >= 40000:
         raise _error("a 40000-byte project AGENTS.md loaded whole, so the cap was not reached")
-    if _loaded_lines(ev["both"], "G") < 250:
+    if _loaded_bytes(ev["both"], "G", line) < 25000:
         raise _error("the global AGENTS.md did not load whole, so its share of the cap is unknown")
-    both_n = _loaded_lines(ev["both"], "P")
+    both = _loaded_bytes(ev["both"], "P", line)
     return {
-        "project_cap_bytes_between": [alone_n * line, (alone_n + 1) * line],
-        "global_counts_toward_cap": both_n < 200,
-        "project_lines_loaded_with_25000_byte_global": both_n,
+        "project_cap_bytes": alone,
+        "global_counts_toward_cap": both < 20000,
+        "project_bytes_loaded_with_25000_byte_global": both,
     }
 
 
@@ -207,4 +213,6 @@ def exec_exit_codes_on_failure(ctx):
 
 def derive_exec_exit_codes_on_failure(evidence):
     ev = json.loads(evidence)
+    if "401" not in ev["no_credential"]["out"]:
+        raise _error("the missing-credential run shows no 401, so its exit code is not attributed to auth")
     return {k: v["code"] for k, v in sorted(ev.items())}

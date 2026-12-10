@@ -26,7 +26,7 @@ FACTS = [
     "worktree_base_branch",
     "rule_loads_in_main_agent_only",
     "rule_paths_nonmatching_loads_in_main_agent",
-    "background_agent_followup_loads_claude_ai_mcp",
+    "background_followup_mcp_with_strict_flags",
 ]
 
 # Model-free probes. --check --reprobe runs these live again.
@@ -34,15 +34,6 @@ REPROBE = ["plugin_eval_present"]
 
 MODEL = "haiku"
 CALL_CAP_USD = 0.5
-
-# What an earlier run showed, before the MCP flags existed: the follow-up turn after a
-# background agent listed 80 claude.ai tools. Kept as a constant so the fact can state
-# the contrast; the evidence file for that run is not part of the repo.
-EARLIER_RUN = {
-    "flags": "tools=Agent, setting-sources=project, no MCP flags",
-    "mcp_tools_after_background_agent": 80,
-    "evidence_sha256": "10f5012d2e7db859105886a4aae665f61485185906aecac67735698028031a7f",
-}
 
 AGENT_TOOL_NAMES = ("Agent", "Task")
 
@@ -424,15 +415,15 @@ def derive_rule_paths_nonmatching_loads_in_main_agent(evidence):
     return {"nonmatching_paths_rule_loads": ev["token"] in m.group(1)}
 
 
-def background_agent_followup_loads_claude_ai_mcp(ctx):
+def background_followup_mcp_with_strict_flags(ctx):
     """Does the turn after a background agent finishes load claude.ai connectors?
 
-    Runs with the MCP flags on (strict empty config, connectors off). The earlier run
-    without them is kept in EARLIER_RUN.
+    Runs with the MCP flags on (strict empty config, connectors off) and records what
+    that run measured. It makes no claim about runs without the flags.
     """
     with tempfile.TemporaryDirectory(prefix="ccgm-probe-claude-") as tmp:
         _, raw = _claude_p(
-            ctx, "background_agent_followup_loads_claude_ai_mcp", tmp,
+            ctx, "background_followup_mcp_with_strict_flags", tmp,
             "Call the Agent tool exactly once with a general-purpose subagent, with "
             "run_in_background set to true, and the prompt 'Reply with the word ok.' "
             "When it finishes, reply done. Use no other tool.",
@@ -441,7 +432,7 @@ def background_agent_followup_loads_claude_ai_mcp(ctx):
     return _evidence(raw=raw)
 
 
-def derive_background_agent_followup_loads_claude_ai_mcp(evidence):
+def derive_background_followup_mcp_with_strict_flags(evidence):
     inits = init_events(parse_events(json.loads(evidence)["raw"]))
     if len(inits) < 2:
         raise _error(f"no follow-up turn after the background agent ({len(inits)} init event)")
@@ -454,9 +445,4 @@ def derive_background_agent_followup_loads_claude_ai_mcp(evidence):
         "first_turn_claude_ai_mcp_tools": connectors(inits[0]),
         "followup_turn_claude_ai_mcp_tools": max(connectors(i) for i in inits[1:]),
         "flags": "tools=Agent, setting-sources=project, strict empty MCP config, claude.ai connectors off",
-        "earlier_run_without_mcp_flags": {
-            "flags": EARLIER_RUN["flags"],
-            "mcp_tools_after_background_agent": EARLIER_RUN["mcp_tools_after_background_agent"],
-            "evidence_sha256": EARLIER_RUN["evidence_sha256"],
-        },
     }

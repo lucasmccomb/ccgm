@@ -1,21 +1,16 @@
 {
   "facts": [
     {
-      "evidence_sha256": "f8df104fa79aa0cbe6caf6452cd4c5cc35c7e615e56ef2ccc8efc6081727887d",
-      "fact": "background_agent_followup_loads_claude_ai_mcp",
+      "evidence_sha256": "72056b6c6e2cf5e10ee73e2d70dff45655a307462a4645673d3177b647d83c85",
+      "fact": "background_followup_mcp_with_strict_flags",
       "harness": "claude",
       "observed": {
-        "earlier_run_without_mcp_flags": {
-          "evidence_sha256": "10f5012d2e7db859105886a4aae665f61485185906aecac67735698028031a7f",
-          "flags": "tools=Agent, setting-sources=project, no MCP flags",
-          "mcp_tools_after_background_agent": 80
-        },
         "first_turn_claude_ai_mcp_tools": 0,
         "flags": "tools=Agent, setting-sources=project, strict empty MCP config, claude.ai connectors off",
         "followup_turn_claude_ai_mcp_tools": 0,
         "turns_observed": 2
       },
-      "probed_at": "2026-12-10T17:59:38Z",
+      "probed_at": "2026-12-10T18:55:27Z",
       "version": "2.1.325"
     },
     {

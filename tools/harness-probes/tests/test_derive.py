@@ -184,17 +184,17 @@ class ConnectorFact(unittest.TestCase):
         return stream(init(["Agent"]), init(["Agent"] + mcp), result())
 
     def test_followup_without_connectors(self):
-        out = claude.derive_background_agent_followup_loads_claude_ai_mcp(ev(raw=self.raw(0)))
+        out = claude.derive_background_followup_mcp_with_strict_flags(ev(raw=self.raw(0)))
         self.assertEqual(out["followup_turn_claude_ai_mcp_tools"], 0)
-        self.assertEqual(out["earlier_run_without_mcp_flags"]["mcp_tools_after_background_agent"], 80)
+        self.assertNotIn("earlier_run_without_mcp_flags", out)
 
     def test_followup_with_connectors(self):
-        out = claude.derive_background_agent_followup_loads_claude_ai_mcp(ev(raw=self.raw(3)))
+        out = claude.derive_background_followup_mcp_with_strict_flags(ev(raw=self.raw(3)))
         self.assertEqual(out["followup_turn_claude_ai_mcp_tools"], 3)
 
     def test_no_followup_turn_is_unobservable(self):
         with self.assertRaises(probe.ProbeError):
-            claude.derive_background_agent_followup_loads_claude_ai_mcp(
+            claude.derive_background_followup_mcp_with_strict_flags(
                 ev(raw=stream(init(["Agent"]), result())))
 
 
@@ -261,18 +261,29 @@ class ClaudeCall(unittest.TestCase):
 
 
 class CodexDerive(unittest.TestCase):
-    def lines(self, tag, n):
-        return " ".join(f"{tag}{i:05d} x" for i in range(1, n + 1))
+    FILLER = "x" * 92
 
-    def cap_ev(self, alone_n=327, global_n=250, proj_both=200):
-        return ev(alone=self.lines("P", alone_n),
-                  both=self.lines("G", global_n) + " " + self.lines("P", proj_both),
+    def lines(self, tag, n, partial=0):
+        """n whole 100-byte lines, then a line cut after `partial` filler characters."""
+        out = "".join(f"{tag}{i:05d} {self.FILLER}\\n" for i in range(1, n + 1))
+        if partial:
+            out += f"{tag}{n + 1:05d} {'x' * partial}"
+        return out
+
+    def cap_ev(self, alone=None, global_n=250, proj_both=200):
+        alone = self.lines("P", 327, 61) if alone is None else alone
+        return ev(alone=alone,
+                  both=self.lines("G", global_n) + self.lines("P", proj_both),
                   line_bytes=100)
 
-    def test_cap_measured_and_global_not_counted(self):
+    def test_cap_is_measured_from_loaded_bytes_when_cut_mid_line(self):
         out = codex.derive_global_agents_md_counts_toward_cap(self.cap_ev())
-        self.assertEqual(out["project_cap_bytes_between"], [32700, 32800])
+        self.assertEqual(out["project_cap_bytes"], 32768)
         self.assertFalse(out["global_counts_toward_cap"])
+
+    def test_cap_on_a_line_boundary(self):
+        out = codex.derive_global_agents_md_counts_toward_cap(self.cap_ev(alone=self.lines("P", 327)))
+        self.assertEqual(out["project_cap_bytes"], 32700)
 
     def test_global_counted_when_project_is_cut_short(self):
         out = codex.derive_global_agents_md_counts_toward_cap(self.cap_ev(proj_both=70))
@@ -284,13 +295,21 @@ class CodexDerive(unittest.TestCase):
 
     def test_cap_not_reached_is_unobservable(self):
         with self.assertRaises(probe.ProbeError):
-            codex.derive_global_agents_md_counts_toward_cap(self.cap_ev(alone_n=400))
+            codex.derive_global_agents_md_counts_toward_cap(self.cap_ev(alone=self.lines("P", 400)))
 
     def test_exit_codes(self):
-        e = ev(no_credential={"code": 1, "out": ""}, unknown_flag={"code": 2, "out": ""},
+        e = ev(no_credential={"code": 1, "out": "unexpected status 401 Unauthorized"},
+               unknown_flag={"code": 2, "out": ""},
                strict_config_unknown_key={"code": 1, "out": ""})
         self.assertEqual(codex.derive_exec_exit_codes_on_failure(e),
                          {"no_credential": 1, "unknown_flag": 2, "strict_config_unknown_key": 1})
+
+    def test_exit_code_without_a_401_is_unobservable(self):
+        e = ev(no_credential={"code": 1, "out": "network unreachable"},
+               unknown_flag={"code": 2, "out": ""},
+               strict_config_unknown_key={"code": 1, "out": ""})
+        with self.assertRaises(probe.ProbeError):
+            codex.derive_exec_exit_codes_on_failure(e)
 
     def test_skills(self):
         self.assertEqual(codex.derive_skills_user_path(b"... probe-agents ... probe-legacy"),
