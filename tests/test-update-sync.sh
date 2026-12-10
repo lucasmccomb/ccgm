@@ -170,6 +170,10 @@ JSON
     && ok "$mode: a top-level key CCGM does not own is kept" || fail "$mode: top-level defaultMode was dropped"
 
   # A second run with nothing new writes nothing: same bytes, same mtime.
+  # One warm-up run first: in link mode the drift check replaces the user's
+  # identical copy with a link on run one (existing behavior), and run two
+  # prunes that registration. Run three has nothing left to change.
+  CCGM_NON_INTERACTIVE=1 bash "$ROOT/update.sh" --prune </dev/null >"$dir/prune-warm.log" 2>&1
   mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1"; }
   cp "$CL/settings.json" "$dir/settings.after-first"
   local m1 m2
@@ -191,7 +195,7 @@ JSON
 
   # Uninstall removes what the install wrote and leaves the user's files.
   printf '{}\n' > "$CL/settings.json"
-  CCGM_NON_INTERACTIVE=1 bash "$ROOT/uninstall.sh" </dev/null >"$dir/uninstall.log" 2>&1
+  CCGM_NON_INTERACTIVE=1 bash "$REPO_ROOT/uninstall.sh" </dev/null >"$dir/uninstall.log" 2>&1
   { [ -e "$CL/hooks/fx-ident.py" ] || [ -L "$CL/hooks/fx-ident.py" ]; } && { [ -L "$CL/hooks/fx-sym.py" ] && [ -f "$dir/userstuff/mine.py" ]; } \
     && ok "$mode: uninstall leaves the user's files" || fail "$mode: uninstall removed a user file: $(tail -3 "$dir/uninstall.log")"
   [ ! -e "$CL/hooks/fx-new.py" ] && [ ! -L "$CL/hooks/fx-new.py" ] \

@@ -22,7 +22,7 @@ Claude Code supports these hook types:
 
 Hooks are registered in `settings.json` under the `hooks` key. Each hook specifies its type, an optional matcher (e.g., `Bash` to only fire on Bash tool calls), and the command to run.
 
-`update.sh --prune` merges the registrations each installed module declares, then prunes stale ones. Known gap: a hand-added registration of a CCGM script, with different arguments, at the same event and matcher a module declares, is replaced by the module's. Workaround: call the script through a wrapper script, or use a different matcher.
+`update.sh --prune` merges the registrations each installed module declares, then prunes stale ones. Known gap: a hand-added registration of a CCGM script, with different arguments, at the same event and matcher a module declares, is replaced by the module's. Workaround: call the script through a wrapper script, or use a different matcher. Removing a CCGM hook registration by hand does not last: the next `update.sh --prune` adds it back. No global switch exists (there is no `CCGM_DISABLE_HOOKS`). Use the hook's own switch where it has one, such as `CCGM_ASK_CONTEXT_OFF=1` for ask-context, or reinstall without the module.
 
 ## Installed hooks
 

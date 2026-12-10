@@ -314,17 +314,22 @@ PRUNE=false
 # install files they ship that the install lacks, and merge the hook
 # registrations their settings partials declare that live settings lack.
 # Only absent targets are written, so hand edits stay; only the "hooks" key of
-# a partial is merged, so defaultMode and permissions stay. The manifest gains
-# the new files and merge records so uninstall still finds them. Global scope
+# a partial is merged, and settings.json is rewritten only when its hooks change,
+# so defaultMode, permissions and key order stay. The manifest gains only the
+# files this run installs and its merge records, so uninstall finds them and
+# leaves the user's files. A corrupt settings.json is an error (return 1). Global scope
 # only, like the rest of --prune. Modules outside the manifest are not touched.
 _sync_modules() {
   local claude_dir="$1" manifest="$2"; shift 2
-  local link_mode env_file="${claude_dir}/.ccgm.env" settings="${claude_dir}/settings.json"
+  local link_mode parse_err env_file="${claude_dir}/.ccgm.env" settings="${claude_dir}/settings.json"
   link_mode=$(jq -r '.linkMode // false' "$manifest")
+  if [ -f "$settings" ] && ! parse_err=$(jq empty "$settings" 2>&1); then
+    ui_error "$settings is not valid JSON: $(printf '%s' "$parse_err" | head -1)" >&2
+    return 1
+  fi
 
-  local mod src target template merge full_src full_target tmp before merged_entry
-  local new_files=() new_merged=() synced=0 recorded
-  recorded=$(jq -r '.files[]?' "$manifest")
+  local mod src target template merge full_src full_target tmp live merged_entry
+  local new_files=() new_merged=() synced=0
   for mod in "$@"; do
     [ -f "${CCGM_ROOT}/modules/${mod}/module.json" ] || continue
     get_module_scope "$mod" | grep -qx global || continue
@@ -340,28 +345,30 @@ _sync_modules() {
         # Keep only "hooks"; a partial without hooks has nothing to merge.
         if ! jq -e '.hooks' "$tmp" >/dev/null 2>&1; then rm -f "$tmp"; continue; fi
         jq '{hooks: .hooks}' "$tmp" > "${tmp}.hooks" && mv "${tmp}.hooks" "$tmp"
-        init_settings "$settings"
-        before=$(jq -c . "$settings" 2>/dev/null)
-        merge_settings "$settings" "$tmp"
-        if [ "$before" != "$(jq -c . "$settings" 2>/dev/null)" ]; then
+        # Merge into a scratch copy and write back only "hooks", and only when
+        # it changed: merge_settings re-sorts keys and drops a top-level
+        # defaultMode, which this step must not do to the live file.
+        live="${tmp}.live"
+        if [ -f "$settings" ]; then cp "$settings" "$live"; else echo '{}' > "$live"; fi
+        merge_settings "$live" "$tmp"
+        if [ "$(jq -c '.hooks' "$live")" != "$(jq -c '.hooks // null' "$settings" 2>/dev/null || echo null)" ]; then
+          if [ -f "$settings" ]; then
+            jq --slurpfile n "$live" '.hooks = $n[0].hooks' "$settings" > "${tmp}.out"
+          else
+            jq '{hooks: .hooks}' "$live" > "${tmp}.out"
+          fi
+          mv "${tmp}.out" "$settings"
           merged_entry=$(record_merged_partial "$settings" "$tmp" "$claude_dir")
           [ -n "$merged_entry" ] && new_merged+=("$merged_entry")
           ui_success "Merged new registrations from $mod"
           synced=$((synced + 1))
         fi
+        rm -f "$live"
         rm -f "$tmp"
         continue
       fi
-      if [ -e "$full_target" ] || [ -L "$full_target" ]; then
-        # Already there (the drift check above may have just installed it):
-        # claim it in the manifest when it is CCGM's own link or copy.
-        if ! printf '%s\n' "$recorded" | grep -qxF -- "$full_target" \
-           && { _link_into_root "$full_target" "$CCGM_ROOT" || cmp -s "$full_src" "$full_target"; }; then
-          new_files+=("$full_target")
-          synced=$((synced + 1))
-        fi
-        continue
-      fi
+      # Never touch or record a file that exists: it is the user's or an earlier install's.
+      { [ -e "$full_target" ] || [ -L "$full_target" ]; } && continue
       mkdir -p "$(dirname "$full_target")"
       if [ "$link_mode" = "true" ] && [ "$template" = "false" ]; then
         ln -s "$full_src" "$full_target"
@@ -401,7 +408,7 @@ _prune_only() {
   done < <(jq -r '.modules[]?' "$manifest")
 
   repair_dangling_symlinks "$claude_dir"
-  _sync_modules "$claude_dir" "$manifest" ${modules[@]+"${modules[@]}"}
+  _sync_modules "$claude_dir" "$manifest" ${modules[@]+"${modules[@]}"} || return 1
   prune_settings_hooks "${claude_dir}/settings.json" "$claude_dir" "$CCGM_ROOT" "$manifest" ${modules[@]+"${modules[@]}"} \
     && ui_success "Pruned stale hook registrations"
 }
@@ -453,8 +460,10 @@ main() {
   if [ "$local_head" = "$remote_head" ]; then
     ui_success "CCGM is up to date!"
     echo ""
+    # --prune first: _sync_modules is then the only writer of new files, so
+    # templates are expanded; the drift check's installer would not expand them.
+    [ "$PRUNE" = true ] && { _prune_only || exit 1; }
     _check_installed_drift
-    [ "$PRUNE" = true ] && _prune_only
     exit 0
   fi
 
@@ -533,7 +542,7 @@ main() {
 
   # Step 4: Re-run installer
   if [ "$PRUNE" = true ]; then
-    _prune_only
+    _prune_only || exit 1
   else
     _offer_reinstall
   fi
