@@ -584,7 +584,12 @@ def test_doctor_passes(tmp_path, mod, env, short_state):
     proc = run(mod, env, "doctor")
     out = proc.stdout + proc.stderr
     assert proc.returncode == 0, out
-    assert "FAIL" not in out and "skip" not in out
+    lines = out.splitlines()
+    assert not [l for l in lines if l.startswith("FAIL ")], out
+    # The single-user check runs on macOS only; Linux skips it by design.
+    allowed_skip = "skip single-user machine:" if sys.platform != "darwin" else None
+    skips = [l for l in lines if l.startswith("skip ")]
+    assert all(allowed_skip and l.startswith(allowed_skip) for l in skips), out
     assert "ok claude:" in out
     assert "ok claude login: logged in (claude.ai) under the agent's environment" in out
     assert "ok spawn line:" in out
