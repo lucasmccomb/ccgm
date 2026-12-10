@@ -1,0 +1,358 @@
+"""mine-misses: collectors, thresholds and proposal rendering. No network: gh and the model commands are faked."""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+from helpers import cli, load_cli
+
+M = load_cli()
+
+
+def comment(pr, login, body="needs a guard", utype="User", created="2026-02-03T10:00:00Z", reply=None, path="a.py"):
+    return {"user": {"login": login, "type": utype}, "body": body, "created_at": created, "path": path,
+            "pull_request_url": f"https://api.github.com/repos/o/r/pulls/{pr}", "html_url": f"u/{pr}",
+            "author_association": "MEMBER", "in_reply_to_id": reply}
+
+
+class FakeGh:
+    def __init__(self, pages):
+        self.pages, self.calls = list(pages), []
+
+    def __call__(self, *args):
+        self.calls.append(args)
+        return self.pages.pop(0)
+
+
+class CommentFetchTests(unittest.TestCase):
+    def setUp(self):
+        self._orig = M.gh_json
+
+    def tearDown(self):
+        M.gh_json = self._orig
+
+    def fetch(self, pages, since="2026-01-01", until=None):
+        M.gh_json = FakeGh(pages)
+        return M.fetch_review_comments("o/r", since, until)
+
+    def test_bots_are_dropped_by_type_and_by_login_suffix(self):
+        out = self.fetch([[comment(1, "alice"), comment(1, "ci", utype="Bot"), comment(2, "x[bot]")]])
+        self.assertEqual([c["author"] for c in out], ["alice"])
+
+    def test_empty_bodies_are_dropped(self):
+        self.assertEqual(self.fetch([[comment(1, "alice", body="  ")]]), [])
+
+    def test_pr_number_is_read_from_the_url_and_replies_are_flagged(self):
+        out = self.fetch([[comment(42, "alice", reply=7)]])
+        self.assertEqual((out[0]["pr"], out[0]["reply"], out[0]["path"]), (42, True, "a.py"))
+
+    def test_window_filters_on_creation_date(self):
+        rows = [comment(1, "a", created="2025-12-31T23:00:00Z"), comment(2, "a", created="2026-02-01T00:00:00Z"),
+                comment(3, "a", created="2026-03-02T00:00:00Z")]
+        out = self.fetch([rows], since="2026-01-01", until="2026-03-01")
+        self.assertEqual([c["pr"] for c in out], [2])
+
+    def test_pagination_stops_on_a_short_page(self):
+        full = [comment(i, "a") for i in range(M.COMMENT_PAGE)]
+        out = self.fetch([full, [comment(500, "a")]])
+        self.assertEqual(len(out), M.COMMENT_PAGE + 1)
+        self.assertIn("page=2", M.gh_json.calls[1][1])
+
+    def test_page_limit_is_an_error(self):
+        full = [comment(1, "a")] * M.COMMENT_PAGE
+        with self.assertRaises(M.EvalError):
+            self.fetch([full] * (M.COMMENT_PAGE_LIMIT + 1))
+
+
+class CollectTests(unittest.TestCase):
+    def test_candidates_combine_outcomes_and_comment_counts(self):
+        o = {"reverted_prs": [{"number": 7, "title": "t", "reverts": ["r"]}],
+             "rejected_prs": [{"number": 9, "title": "n", "author": "d", "closed_by": "m"}]}
+        comments = [{"pr": 7, "author": "a"}, {"pr": 7, "author": "b"}, {"pr": 3, "author": "a"}]
+        c = M.build_candidates("o/r", "2026-01-01", None, o, comments)
+        self.assertEqual(c["incident_prs"], [7, 9])
+        self.assertEqual(c["commented_prs"], {"3": 1, "7": 2})
+        self.assertEqual(c["known_prs"], [3, 7, 9])
+
+
+def pat(id_="p1", prs=(10, 11), target="checklist", **kw):
+    p = {"id": id_, "title": "Guard missing", "target": target, "prs": list(prs),
+         "trigger": {"paths": ["src/**"], "added": [r"retry\("]}, "check": "Is the retry bounded? yes or no."}
+    if target == "review-md":
+        p = {"id": id_, "title": "t", "target": target, "prs": list(prs), "review_line": "Check retries are bounded."}
+    p.update(kw)
+    return p
+
+
+class SupportTests(unittest.TestCase):
+    def test_two_distinct_prs_pass(self):
+        kept, dropped = M.support_gate([pat(prs=(10, 11))])
+        self.assertEqual((len(kept), dropped), (1, []))
+
+    def test_one_pr_cited_twice_is_one_pr(self):
+        kept, dropped = M.support_gate([pat(prs=(10, 10))])
+        self.assertEqual(kept, [])
+        self.assertIn("1 PR", dropped[0]["reason"])
+
+    def test_prs_outside_the_candidate_set_do_not_count(self):
+        kept, dropped = M.support_gate([pat(prs=(10, 99))], known={10, 11})
+        self.assertEqual(kept, [])
+        self.assertIn("99", dropped[0]["reason"])
+
+    def test_incident_prs_are_the_cited_prs_that_were_reverted_or_rejected(self):
+        kept, _ = M.support_gate([pat(prs=(10, 11))], known={10, 11}, incident={11})
+        self.assertEqual(kept[0]["incident_prs"], [11])
+
+    def test_checklist_trigger_needs_a_pattern(self):
+        p = pat()
+        p["trigger"] = {"note": "prose only"}
+        self.assertIn("trigger", M.support_gate([p])[1][0]["reason"])
+
+    def test_bad_regex_and_backticks_are_rejected(self):
+        for bad in ("(unclosed", "a`b"):
+            p = pat()
+            p["trigger"] = {"added": [bad]}
+            kept, dropped = M.support_gate([p])
+            self.assertEqual(kept, [], bad)
+            self.assertTrue(dropped, bad)
+
+    def test_checklist_needs_a_check(self):
+        self.assertEqual(M.support_gate([pat(check="")])[0], [])
+
+    def test_review_md_needs_a_single_line(self):
+        self.assertEqual(len(M.support_gate([pat(target="review-md")])[0]), 1)
+        self.assertEqual(M.support_gate([pat(target="review-md", review_line="a\nb")])[0], [])
+        self.assertEqual(M.support_gate([pat(target="review-md", review_line="")])[0], [])
+
+    def test_duplicate_ids_and_bad_target_are_rejected(self):
+        kept, dropped = M.support_gate([pat("a"), pat("a")])
+        self.assertEqual((len(kept), len(dropped)), (1, 1))
+        self.assertEqual(M.support_gate([pat(target="wiki")])[0], [])
+
+
+class DisproveTallyTests(unittest.TestCase):
+    def v(self, *flags):
+        return [{"disproved": f} if isinstance(f, bool) else {"disproved": None} for f in flags]
+
+    def test_zero_or_one_disproof_keeps_the_pattern(self):
+        self.assertTrue(M.tally_disprove(self.v(False, False, False))[0])
+        self.assertTrue(M.tally_disprove(self.v(True, False, False))[0])
+
+    def test_two_or_three_disproofs_drop_it(self):
+        self.assertFalse(M.tally_disprove(self.v(True, True, False))[0])
+        self.assertFalse(M.tally_disprove(self.v(True, True, True))[0])
+
+    def test_an_unparseable_run_cannot_confirm_the_pattern(self):
+        keep, reason = M.tally_disprove(self.v(False, False, None))
+        self.assertFalse(keep)
+        self.assertIn("unusable", reason)
+
+    def test_fewer_than_three_runs_cannot_confirm_it(self):
+        self.assertFalse(M.tally_disprove(self.v(False, False))[0])
+
+    def test_parse_takes_the_last_json_object_with_a_boolean(self):
+        text = 'thinking {"x": 1}\n{"disproved": true, "reason": "PR 5 touches src and is clean"}'
+        self.assertEqual(M.parse_disprove(text)["disproved"], True)
+        self.assertIsNone(M.parse_disprove("no verdict")["disproved"])
+        self.assertIsNone(M.parse_disprove('{"disproved": "yes"}')["disproved"])
+
+
+FAKE_DISPROVER = """import sys
+counter, disprove_first = sys.argv[1], int(sys.argv[2])
+prompt = sys.stdin.read()
+assert '"id": "p1"' in prompt, prompt
+n = int(open(counter).read() or 0) if __import__('os').path.exists(counter) else 0
+open(counter, 'w').write(str(n + 1))
+print('{"disproved": %s, "reason": "run %d"}' % ('true' if n < disprove_first else 'false', n))
+"""
+
+
+class DisproveCommandTests(unittest.TestCase):
+    def run_cmd(self, disprove_first):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        w = Path(d.name)
+        (w / "supported.json").write_text(json.dumps({"patterns": [pat("p1")]}))
+        script = w / "fake.py"
+        script.write_text(FAKE_DISPROVER)
+        cmd = f"{sys.executable} {script} {w / 'count'} {disprove_first}"
+        p = cli("disprove", "--work", w, "--cmd", cmd, "--repo-path", w)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        return w, json.loads((w / "survivors.json").read_text()), p.stdout
+
+    def test_one_of_three_disproving_still_survives(self):
+        w, surv, _ = self.run_cmd(1)
+        self.assertEqual([x["id"] for x in surv["patterns"]], ["p1"])
+        self.assertEqual(len(json.loads((w / "disprove.json").read_text())["p1"]), 3)
+        self.assertEqual((w / "count").read_text(), "3")
+
+    def test_two_of_three_disproving_drops_it(self):
+        _, surv, out = self.run_cmd(2)
+        self.assertEqual(surv["patterns"], [])
+        self.assertIn("p1", out)
+
+    def test_rerun_resumes_without_new_model_calls(self):
+        w, _, _ = self.run_cmd(0)
+        cmd = f"{sys.executable} {w / 'fake.py'} {w / 'count'} 0"
+        cli("disprove", "--work", w, "--cmd", cmd, "--repo-path", w)
+        self.assertEqual((w / "count").read_text(), "3")
+
+
+def build_runs(root, run_found, lines, failed=()):
+    """An eval set with bug examples pr-<n>, and three runs. run_found: {run_id: {example ids found}}."""
+    ev = Path(root)
+    ids = sorted(lines)
+    (ev / "evalset.json").write_text(json.dumps({"examples": [
+        {"id": i, "kind": "bug", "split": "tune", "lines_changed": lines[i]} for i in ids]}))
+    (ev / "answers.json").write_text(json.dumps({i: {"key": "k", "files": ["a.py"]} for i in ids}))
+    for run, found in run_found.items():
+        rd = ev / "runs" / run
+        judg = {}
+        for i in ids:
+            (rd / i).mkdir(parents=True)
+            st = "failed" if (run, i) in failed else "ok"
+            meta = {"id": i, "kind": "bug", "split": "tune", "elapsed_s": 1, "cost_usd": None,
+                    "stages": {"raw": {"status": "unavailable"}, "verified": {"status": "unavailable"},
+                               "final": {"status": st}}}
+            (rd / i / "meta.json").write_text(json.dumps(meta))
+            f = {"file": "a.py", "line": 1, "severity": "P1", "confidence": 1, "title": f"t-{i}", "detail": "",
+                 "reviewer": "r"}
+            (rd / i / "stage-final.json").write_text(json.dumps([f]))
+            judg[f"{i}/{M.fhash(M.norm_finding(f))}"] = {"verdict": "match" if i in found else "no_match",
+                                                         "reason": ""}
+        (rd / "judgments.json").write_text(json.dumps(judg))
+    return [ev / "runs" / r for r in run_found]
+
+
+class ReplayTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def tally(self, run_found, lines, **kw):
+        runs = build_runs(self.tmp.name, run_found, lines, **kw)
+        return {r["id"]: r for r in M.replay_tally(runs, "final", M.SMALL_DIFF_LINES, M.MIN_FOUND)}
+
+    def test_two_of_three_is_detectable(self):
+        out = self.tally({"a": {"pr-1"}, "b": {"pr-1"}, "c": set()}, {"pr-1": 50})
+        self.assertEqual((out["pr-1"]["found"], out["pr-1"]["status"]), (2, "detectable"))
+
+    def test_one_of_three_on_a_small_diff_is_a_gap(self):
+        out = self.tally({"a": {"pr-1"}, "b": set(), "c": set()}, {"pr-1": 50})
+        self.assertEqual((out["pr-1"]["found"], out["pr-1"]["status"]), (1, "gap"))
+
+    def test_a_miss_on_a_large_diff_is_not_a_gap(self):
+        out = self.tally({"a": set(), "b": set(), "c": set()}, {"pr-1": 200, "pr-2": 199})
+        self.assertEqual((out["pr-1"]["status"], out["pr-2"]["status"]), ("missed_large", "gap"))
+
+    def test_a_failed_run_counts_as_not_found(self):
+        out = self.tally({"a": {"pr-1"}, "b": {"pr-1"}, "c": set()}, {"pr-1": 50}, failed={("b", "pr-1")})
+        self.assertEqual(out["pr-1"]["found"], 1)
+
+    def test_pr_number_comes_from_the_example_id(self):
+        out = self.tally({"a": set(), "b": set(), "c": set()}, {"pr-12": 5, "other": 5})
+        self.assertEqual((out["pr-12"]["pr"], out["other"]["pr"]), (12, None))
+
+    def test_unjudged_findings_stop_the_tally(self):
+        runs = build_runs(self.tmp.name, {"a": set(), "b": set(), "c": set()}, {"pr-1": 5})
+        (runs[0] / "judgments.json").write_text("{}")
+        with self.assertRaises(M.EvalError) as cm:
+            M.replay_tally(runs, "final", 200, 2)
+        self.assertEqual(cm.exception.code, 1)
+
+    def test_it_takes_exactly_three_runs(self):
+        runs = build_runs(self.tmp.name, {"a": set(), "b": set()}, {"pr-1": 5})
+        with self.assertRaises(M.EvalError):
+            M.replay_tally(runs, "final", 200, 2)
+
+    def test_an_unavailable_stage_is_an_error(self):
+        runs = build_runs(self.tmp.name, {"a": set(), "b": set(), "c": set()}, {"pr-1": 5})
+        with self.assertRaises(M.EvalError):
+            M.replay_tally(runs, "raw", 200, 2)
+
+
+class ProposeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.w = Path(self.tmp.name)
+
+    def propose(self, patterns, replay=None):
+        (self.w / "survivors.json").write_text(json.dumps({"patterns": patterns}))
+        if replay is not None:
+            (self.w / "replay.json").write_text(json.dumps({"examples": replay}))
+        return M.propose(self.w)
+
+    def row(self, pr, status):
+        return {"id": f"pr-{pr}", "pr": pr, "status": status, "found": 0, "lines_changed": 10}
+
+    def test_a_small_diff_miss_becomes_a_checklist_proposal(self):
+        p = pat(incident_prs=[11])
+        res = self.propose([p], [self.row(11, "gap")])
+        self.assertEqual([x["id"] for x in res["proposed"]], ["p1"])
+        text = (self.w / "proposals" / "p1.md").read_text()
+        self.assertIn("## RC-NEW: Guard missing", text)
+        self.assertIn("- **Trigger:**\n  - paths: `src/**`\n  - added: `retry\\(`", text)
+        self.assertIn("- **Check:** Is the retry bounded? yes or no.", text)
+        self.assertIn("- **Incidents:** #10, #11", text)
+        self.assertIn(".claude/reliability-checklist.md", text)
+        self.assertIn("never commit to the default branch", text)
+
+    def test_a_detectable_incident_means_the_reviewer_already_covers_it(self):
+        res = self.propose([pat(incident_prs=[11])], [self.row(11, "detectable")])
+        self.assertEqual(res["proposed"], [])
+        self.assertIn("detectable", res["dropped"][0]["reason"])
+
+    def test_a_large_diff_miss_alone_is_not_a_rule(self):
+        res = self.propose([pat(incident_prs=[11])], [self.row(11, "missed_large")])
+        self.assertEqual(res["proposed"], [])
+
+    def test_one_gap_among_several_incidents_is_enough(self):
+        p = pat(incident_prs=[10, 11])
+        res = self.propose([p], [self.row(10, "detectable"), self.row(11, "gap")])
+        self.assertEqual(len(res["proposed"]), 1)
+
+    def test_an_incident_pr_never_replayed_is_an_error(self):
+        with self.assertRaises(M.EvalError):
+            self.propose([pat(incident_prs=[11])], [self.row(10, "gap")])
+
+    def test_a_pattern_with_no_incident_pr_skips_replay(self):
+        res = self.propose([pat(incident_prs=[])])
+        self.assertEqual(len(res["proposed"]), 1)
+        self.assertIn("no incident", (self.w / "proposals" / "p1.md").read_text())
+
+    def test_review_md_proposal_is_one_bullet(self):
+        res = self.propose([pat(target="review-md", incident_prs=[])])
+        text = (self.w / "proposals" / "p1.md").read_text()
+        self.assertIn("```\n- Check retries are bounded.\n```", text)
+        self.assertIn("REVIEW.md", text)
+        self.assertEqual(res["proposed"][0]["target"], "review-md")
+
+
+class CliWiringTests(unittest.TestCase):
+    def test_help_lists_the_mine_misses_commands(self):
+        out = cli("--help").stdout
+        for c in ("collect", "support", "disprove", "replay", "propose"):
+            self.assertIn(c, out)
+
+    def test_support_writes_supported_json_and_reports_drops(self):
+        with tempfile.TemporaryDirectory() as d:
+            w = Path(d)
+            (w / "candidates.json").write_text(json.dumps({"known_prs": [10, 11, 12], "incident_prs": [11]}))
+            (w / "patterns.json").write_text(json.dumps({"patterns": [pat("good", (10, 11)), pat("thin", (12,))]}))
+            p = cli("support", "--work", w)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            sup = json.loads((w / "supported.json").read_text())
+            self.assertEqual([x["id"] for x in sup["patterns"]], ["good"])
+            self.assertEqual(sup["patterns"][0]["incident_prs"], [11])
+            self.assertIn("thin", p.stdout)
+
+    def test_missing_inputs_are_usage_errors(self):
+        with tempfile.TemporaryDirectory() as d:
+            for sub in ("support", "disprove", "propose"):
+                self.assertEqual(cli(sub, "--work", d).returncode, 2, sub)
+
+
+if __name__ == "__main__":
+    unittest.main()

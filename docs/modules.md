@@ -93,7 +93,7 @@ Development workflow patterns and coordination systems.
 | [pr-feedback](../modules/pr-feedback/README.md) | stable | Structured resolver for PR review comments. | skill-authoring, subagent-patterns | 0 | 0 | 1 | 1 | 0 |
 | [relevance-injection](../modules/relevance-injection/README.md) | beta | Opt-in, backward-compatible relevance-scoped rule injection plus a tiered always-on safety core. | hooks | 1 | 1 | 0 | 0 | 2 |
 | [remote-server](../modules/remote-server/README.md) | stable | SSH access to a remote server. | - | 0 | 1 | 0 | 0 | 0 |
-| [review-eval](../modules/review-eval/README.md) | stable | Grade a code reviewer against known-bug changes. | - | 0 | 0 | 1 | 0 | 0 |
+| [review-eval](../modules/review-eval/README.md) | stable | Grade a code reviewer against known-bug changes. | - | 0 | 0 | 2 | 0 | 0 |
 | [self-improving](../modules/self-improving/README.md) | stable | Meta-learning system with a structured JSONL learnings store (confidence decay, staleness, prompt-injection-filtered), automated reflection triggers, and hooks that fire at key moments (PR merge… | - | 1 | 3 | 1 | 0 | 3 |
 | [session-history](../modules/session-history/README.md) | stable | Cross-platform session historian agent and the /recall command. | session-log | 0 | 1 | 0 | 1 | 0 |
 | [session-lifecycle](../modules/session-lifecycle/README.md) | stable | Structured session shutdown via /sds. | multi-agent, self-improving, git-workflow | 0 | 1 | 0 | 0 | 0 |

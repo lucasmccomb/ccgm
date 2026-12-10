@@ -312,6 +312,7 @@ The tables are generated from each file's frontmatter `description` (first sente
 
 | Name | Description |
 |------|-------------|
+| `/mine-misses` | Turn shipped misses into review rules. |
 | `/review-eval` | Grade a code reviewer (default ce-review) against known-bug changes. |
 
 ### rule-authoring

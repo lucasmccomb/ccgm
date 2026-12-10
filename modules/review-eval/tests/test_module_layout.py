@@ -26,6 +26,11 @@ class LayoutTests(unittest.TestCase):
         self.assertIn("{{KEY}}", text)
         self.assertIn("{{FINDING}}", text)
 
+    def test_disprove_prompt_has_the_pattern_placeholder(self):
+        text = (MODULE / "skills/mine-misses/references/disprove-prompt.md").read_text()
+        self.assertIn("{{PATTERN}}", text)
+        self.assertIn('"disproved"', text)
+
     def test_help_lists_the_commands(self):
         out = cli("--help").stdout
         for c in ("build", "controls", "run", "judge", "score", "outcomes"):

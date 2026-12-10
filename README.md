@@ -238,7 +238,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **relevance-injection** [BETA] | workflow | `/rules-scope` | Opt-in, backward-compatible relevance-scoped rule injection plus a tiered always-on safety core. | hooks |
 | **remote-server** | workflow | `/onremote` | SSH access to a remote server. | - |
 | **research** | commands | `/research` | /research - multi-channel research using parallel agents with WebSearch, WebFetch, GitHub, and Reddit. | - |
-| **review-eval** | workflow | `/review-eval` | Grade a code reviewer against known-bug changes. | - |
+| **review-eval** | workflow | `/mine-misses`, `/review-eval` | Grade a code reviewer against known-bug changes. | - |
 | **rule-authoring** | patterns | `/pressure-test` | Discipline for writing rules that hold up under pressure. | - |
 | **self-improving** | workflow | `/consolidate`, `/learnings-store`, `/reflect`, `/retro` | Meta-learning system with a structured JSONL learnings store (confidence decay, staleness, prompt-injection-filtered), automated reflection triggers, and hooks that fire at key moments (PR merge… | - |
 | **session-history** | workflow | `/recall` | Cross-platform session historian agent and the /recall command. | session-log |
