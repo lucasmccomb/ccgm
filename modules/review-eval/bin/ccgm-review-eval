@@ -6,6 +6,7 @@
   run       run a reviewer on every example and capture findings per stage
   judge     ask an LLM whether each candidate finding locates the bug
   score     recall per stage, control false-positive rate, cost and time
+  outcomes  merged PRs in a window, later reverts, maintainer rejections (gh + git)
 
 Everything here is deterministic except the judge step, whose prompt lives in
 skills/review-eval/references/judge-prompt.md. Python standard library only.
@@ -717,6 +718,153 @@ def cmd_score(a):
     return 0
 
 
+# ---------------------------------------------------------------- outcomes
+
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+PR_LIMIT = 1000
+CLOSED_QUERY = """query($q: String!, $cursor: String) {
+  search(query: $q, type: ISSUE, first: 100, after: $cursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      number title closedAt author { login }
+      timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) { nodes { ... on ClosedEvent { actor { login } } } }
+    } }
+  }
+}"""
+
+
+def gh_json(*args):
+    """Run `gh` and parse its JSON output. Tests replace this function; they never touch the network."""
+    p = subprocess.run(["gh", *args], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise EvalError(f"gh {' '.join(args[:3])} failed: {p.stderr.strip()}")
+    try:
+        return json.loads(p.stdout)
+    except ValueError as e:
+        raise EvalError(f"gh returned non-JSON output: {e}")
+
+
+def window(field, since, until):
+    return f"{field}:{since}..{until}" if until else f"{field}:>={since}"
+
+
+def login(obj):
+    return ((obj or {}).get("login") or "").lower()
+
+
+def fetch_merged(slug, since, until):
+    prs = gh_json("pr", "list", "-R", slug, "--state", "merged", "--search", window("merged", since, until),
+                  "--limit", str(PR_LIMIT), "--json", "number,title,author,mergedAt,mergeCommit")
+    if len(prs) >= PR_LIMIT:
+        raise EvalError(f"{len(prs)} merged PRs hit the {PR_LIMIT} limit; narrow the window with --until")
+    return [{"number": p["number"], "title": p.get("title", ""), "author": login(p.get("author")),
+             "merged_at": p.get("mergedAt"), "sha": (p.get("mergeCommit") or {}).get("oid")} for p in prs]
+
+
+def fetch_closed_unmerged(slug, since, until):
+    q = f"repo:{slug} is:pr is:closed is:unmerged " + window("closed", since, until)
+    out, cursor = [], None
+    while True:
+        args = ["api", "graphql", "-f", f"query={CLOSED_QUERY}", "-f", f"q={q}"]
+        if cursor:
+            args += ["-f", f"cursor={cursor}"]
+        res = gh_json(*args)["data"]["search"]
+        for n in res["nodes"]:
+            if not n:
+                continue
+            events = (n.get("timelineItems") or {}).get("nodes") or []
+            closer = login((events[-1] or {}).get("actor")) if events else ""
+            out.append({"number": n["number"], "title": n.get("title", ""), "author": login(n.get("author")),
+                        "closed_at": n.get("closedAt"), "closed_by": closer})
+        if not res["pageInfo"]["hasNextPage"]:
+            return out
+        cursor = res["pageInfo"]["endCursor"]
+
+
+def classify_rejections(closed):
+    """Split closed-unmerged PRs: rejected = closed by someone other than the author."""
+    rejected = [c for c in closed if c["closed_by"] and c["closed_by"] != c["author"]]
+    unknown = [c for c in closed if not c["closed_by"]]
+    return rejected, unknown
+
+
+def find_reverts(prs, commits):
+    """Map PR number -> revert commit shas. A revert names the PR's merge commit ('This reverts commit <sha>')
+    or has a 'Revert' subject that cites '#<number>'."""
+    found = {}
+    for pr in prs:
+        for c in commits:
+            msg = c["message"]
+            subject = msg.splitlines()[0] if msg else ""
+            m = REVERT_RE.search(msg)
+            by_sha = bool(m and pr["sha"] and (pr["sha"].startswith(m.group(1)) or m.group(1).startswith(pr["sha"])))
+            by_num = bool(re.match(r"revert\b", subject, re.I) and re.search(rf"#{pr['number']}\b", subject))
+            if by_sha or by_num:
+                found.setdefault(pr["number"], []).append(c["sha"])
+    return found
+
+
+def git_commits_since(path, since):
+    out = git(path, "log", "--first-parent", f"--since={since}", "--format=%H%x1f%B%x1e")
+    rows = []
+    for rec in out.split("\x1e"):
+        rec = rec.strip("\n")
+        if rec:
+            sha, _, msg = rec.partition("\x1f")
+            rows.append({"sha": sha.strip(), "message": msg})
+    return rows
+
+
+def build_outcomes(slug, since, until, merged, commits, closed):
+    reverts = find_reverts(merged, commits)
+    rejected, unknown = classify_rejections(closed)
+    reverted = [{"number": p["number"], "title": p["title"], "reverts": reverts[p["number"]]}
+                for p in merged if p["number"] in reverts]
+    return {"repo": slug, "since": since, "until": until,
+            "merged": len(merged), "reverted": len(reverted), "reverted_prs": reverted,
+            "revert_rate": ratio(len(reverted), len(merged)),
+            "rejected": len(rejected), "rejected_prs": [
+                {"number": c["number"], "title": c["title"], "author": c["author"], "closed_by": c["closed_by"]}
+                for c in rejected],
+            "closed_unmerged": len(closed), "closer_unknown": len(unknown)}
+
+
+def render_outcomes_md(o):
+    span = f"{o['since']} to {o['until']}" if o["until"] else f"since {o['since']}"
+    L = [f"Outcomes for {o['repo']}, PRs {span}", "",
+         "| Outcome | Count |", "|---------|-------|",
+         f"| Merged | {o['merged']} |",
+         f"| Later reverted | {o['reverted']} ({fmt(o['revert_rate'], True)}) |",
+         f"| Closed unmerged by someone other than the author | {o['rejected']} of {o['closed_unmerged']} closed |"]
+    if o["reverted_prs"]:
+        L += ["", "Reverted:"] + [f"- #{p['number']} {p['title']} (by {', '.join(s[:10] for s in p['reverts'])})"
+                                  for p in o["reverted_prs"]]
+    if o["rejected_prs"]:
+        L += ["", "Rejected:"] + [f"- #{p['number']} {p['title']} (closed by {p['closed_by']})"
+                                  for p in o["rejected_prs"]]
+    if o["closer_unknown"]:
+        L += ["", f"{o['closer_unknown']} closed PR(s) had no close event and are not counted as rejections."]
+    return "\n".join(L) + "\n"
+
+
+def cmd_outcomes(a):
+    for name, v in (("--since", a.since), ("--until", a.until)):
+        if v and not DATE_RE.match(v):
+            raise EvalError(f"{name} must be YYYY-MM-DD")
+    slug = a.repo
+    if not re.match(r"^[\w.-]+/[\w.-]+$", slug):
+        raise EvalError("--repo must be OWNER/NAME")
+    merged = fetch_merged(slug, a.since, a.until)
+    closed = fetch_closed_unmerged(slug, a.since, a.until)
+    commits = git_commits_since(Path(a.git).resolve(), a.since)
+    o = build_outcomes(slug, a.since, a.until, merged, commits, closed)
+    if a.out:
+        write_json(Path(a.out) / "outcomes.json", o)
+        (Path(a.out) / "outcomes.md").write_text(render_outcomes_md(o))
+    print(json.dumps(o, indent=2, sort_keys=True) if a.json else render_outcomes_md(o), end="\n" if a.json else "")
+    return 0
+
+
 # ---------------------------------------------------------------- cli
 
 def main(argv=None):
@@ -763,6 +911,15 @@ def main(argv=None):
     s.add_argument("--split", default="all", choices=["tune", "test", "all"])
     s.add_argument("--min-severity", choices=SEVERITIES, help="ignore findings below this severity")
     s.set_defaults(fn=cmd_score)
+
+    o = sub.add_parser("outcomes", help="count merged PRs, later reverts and maintainer rejections")
+    o.add_argument("--repo", required=True, help="GitHub OWNER/NAME")
+    o.add_argument("--since", required=True, help="YYYY-MM-DD")
+    o.add_argument("--until", help="YYYY-MM-DD (default: no upper bound)")
+    o.add_argument("--git", default=".", help="local clone used to find revert commits (default: cwd)")
+    o.add_argument("--out", help="directory for outcomes.json and outcomes.md")
+    o.add_argument("--json", action="store_true", help="print JSON instead of the table")
+    o.set_defaults(fn=cmd_outcomes)
 
     args = ap.parse_args(argv)
     try:

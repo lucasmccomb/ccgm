@@ -8,7 +8,7 @@ One end-to-end number hides where recall is lost. A reviewer can find a bug in i
 
 | Piece | What it is |
 |-------|------------|
-| `ccgm-review-eval` | Deterministic CLI: `build`, `controls`, `run`, `judge`, `score`. Python standard library only. |
+| `ccgm-review-eval` | Deterministic CLI: `build`, `controls`, `run`, `judge`, `score`, `outcomes`. Python standard library only. |
 | `skills/review-eval/SKILL.md` | The workflow, and the rules for drafting answer keys. |
 | `skills/review-eval/references/judge-prompt.md` | The prompt for the one latent step, judging a finding against a key. |
 
@@ -68,7 +68,21 @@ The reviewer reviews the change `commit^1..commit`. The worktree sits at the bug
 | `judge --run RUN [--judge-cmd CMD]` | Sends each candidate finding and its key to the judge. Resumes: judged items are skipped. |
 | `score --run RUN [--split all] [--min-severity P2]` | Writes `RUN/score.json` and `RUN/score.md`. Exits 1 while any candidate finding lacks a judgment. |
 
+| `outcomes --repo OWNER/NAME --since DATE [--until DATE] [--git PATH] [--out DIR] [--json]` | Real-world outcomes for PRs in a window. Needs `gh` logged in; `--git` is a local clone (default: cwd) used to find reverts. Prints a table, or JSON with `--json`; `--out` also writes `outcomes.json` and `outcomes.md`. |
+
 Exit codes: 0 ok, 1 a check failed, 2 usage or input error.
+
+### Outcomes
+
+Run `outcomes` before and after a reviewer change and compare the two. It reports:
+
+| Count | Definition |
+|-------|------------|
+| Merged | PRs merged in the window (`gh pr list`). More than 1000 is an error: narrow the window. |
+| Later reverted | A first-parent commit on the checked-out branch, dated on or after `--since`, whose message has `This reverts commit <sha>` naming the PR's merge commit, or whose subject starts with `Revert` and cites `#<number>`. The revert may land after `--until`. The list names each PR and its revert commits. |
+| Closed unmerged by someone other than the author | PRs closed without merging, where the last close event's actor differs from the PR author. A closed PR with no close event is counted separately, not as a rejection. |
+
+A revert whose message names neither the merge SHA nor the PR number is missed.
 
 ### Control selection
 

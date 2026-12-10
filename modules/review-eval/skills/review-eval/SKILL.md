@@ -15,6 +15,7 @@ Measure whether a reviewer finds bugs that shipped, and whether it over-flags cl
 1. **Collect known bugs.** Fix PRs, reverts, incident fixes in one repo. Aim for 10 or more. Run `gh pr view` and `git show` on each.
 2. **Draft the keys** into a keys file (JSON, format in the module README). Rules for each key:
    - Exactly one sentence naming the wrong behavior and where it lives. No second sentence for examples or side effects. No fix, no remedy, no "should be".
+   - Do not write: "apply_discount multiplies by percent instead of dividing by 100". The "instead of dividing by 100" half is the fix. Write: "apply_discount treats a 0-100 percent as a fraction, so a 10 percent discount removes ten times the amount."
    - Write it so a reviewer who never saw the fix would recognize the finding. Do not quote the fix diff.
    - `files` lists the paths where the bug lives, from the buggy diff.
    - Set `approved: false`. Only the user sets `approved: true`; `build` refuses unapproved keys.
@@ -25,7 +26,8 @@ Measure whether a reviewer finds bugs that shipped, and whether it over-flags cl
    `ccgm-review-eval build --keys K --out EVAL --isolate`. Run `controls` before the first `build`; later controls change the frozen test split.
 5. **Run on tune** while changing the reviewer: `ccgm-review-eval run --evalset EVAL --split tune`, then `judge --run RUN`, then `score --run RUN`.
 6. **Run on test** once, after tuning is done. Do not tune against test results.
-7. **Report** the table from `score.md` as is. A stage shown as n/a means the reviewer did not expose it. Do not fill it in.
+7. **Track outcomes.** Run `ccgm-review-eval outcomes --repo OWNER/NAME --since DATE` before and after a reviewer change. It counts merged PRs, later reverts and maintainer rejections.
+8. **Report** the table from `score.md` as is. A stage shown as n/a means the reviewer did not expose it. Do not fill it in.
 
 Each run costs real money (ce-review fans out to many agents per example). State the example count and ask before a run of 10 or more examples.
 
