@@ -17,6 +17,10 @@ config directory is copied to HOME/.claude. A SessionStart canary hook writes a
 nonce on every session. The scored run does not start unless every arm's canary
 shows the hook ran (issue #1195: the first 18 runs of #1182 had no hooks).
 
+--host-login runs on the host's real login and the default config directory. The runner
+writes nothing there, but Claude Code may keep its own state under that directory:
+--no-session-persistence suppresses only the session transcript.
+
 Every prompt starts with the line `ccgm-internal-run: eval`. The session-log
 ingest skips sessions whose first user line is that marker.
 
@@ -256,10 +260,11 @@ class ClaudeDriver:
 
     def host_login_command(self, prompt: str, *, model: str | None, max_cost_usd: float) -> list[str]:
         """One headless call on the host's own login. No user settings load, no hook is
-        installed, and nothing is saved: `--no-session-persistence`."""
+        installed, no tool is available (a cost pilot needs none), and no session
+        transcript is saved (`--no-session-persistence`)."""
         cmd = [self.binary, "-p", prompt, "--output-format", "json", "--no-session-persistence",
-               "--setting-sources", "project", "--strict-mcp-config", "--permission-mode", "default",
-               "--allowedTools", "Read,Glob,Grep", "--max-budget-usd", f"{max_cost_usd:g}"]
+               "--setting-sources", "project", "--strict-mcp-config", "--tools", "",
+               "--max-budget-usd", f"{max_cost_usd:g}"]
         if model:
             cmd += ["--model", model]
         return cmd
@@ -418,21 +423,27 @@ URL_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://\S+")
 TOKEN_SPLIT_RE = re.compile(r"""[\s;|&"'`()<>=:,{}\[\]]+""")
 
 
-def _strings(value):
+# Tool-input fields that carry a path or a command. Content fields (Edit and Write text,
+# Grep patterns) are code or search text, not reads, and a `/` in them is not a path.
+PATH_FIELDS = {"file_path", "path", "notebook_path", "glob", "command"}
+
+
+def _path_strings(tool: str, value, key: str | None = None):
     if isinstance(value, str):
-        yield value
+        if key in PATH_FIELDS or (key == "pattern" and tool == "Glob"):
+            yield value
     elif isinstance(value, dict):
-        for v in value.values():
-            yield from _strings(v)
+        for k, v in value.items():
+            yield from _path_strings(tool, v, k)
     elif isinstance(value, list):
         for v in value:
-            yield from _strings(v)
+            yield from _path_strings(tool, v, key)
 
 
 def audit_reads(transcript_text: str, roots: list[str], cwd: str | None = None) -> list[str]:
     """Paths a session's tool calls named that resolve outside the sandbox roots. Every
-    string in a tool input, nested ones included, is split into words and each word is
-    resolved against the trial cwd: `/`, `/**` globs, `~` and `..` escapes all count. It
+    path-bearing field (PATH_FIELDS, nested ones included) is split into words and each
+    word is resolved against the trial cwd: `/`, `/**` globs, `~` and `..` escapes all count. It
     over-flags on purpose. Runs after the fact: it flags a run, it does not prevent a read."""
     allowed = set(roots) | {os.path.realpath(r) for r in roots}
     base = cwd or roots[0]
@@ -446,7 +457,7 @@ def audit_reads(transcript_text: str, roots: list[str], cwd: str | None = None) 
         for block in content if isinstance(content, list) else []:
             if not (isinstance(block, dict) and block.get("type") == "tool_use"):
                 continue
-            for text in _strings(block.get("input") or {}):
+            for text in _path_strings(block.get("name") or "", block.get("input") or {}):
                 for word in TOKEN_SPLIT_RE.split(URL_RE.sub(" ", text)):
                     if not word:
                         continue
@@ -822,8 +833,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--seed", type=int, default=DEFAULT_SEED)
     p.add_argument("--pilot", type=int, metavar="N", help="run N cases once (N >= 1), report cost; no scored run")
     p.add_argument("--host-login", action="store_true",
-                   help="pilot only: call the claude driver directly on the host login, with no canary "
-                        "(needs CCGM_HOME outside ~/.claude); refuses scored runs")
+                   help="pilot only: call the claude driver directly on the host login, with no canary and "
+                        "no tools (needs an absolute CCGM_HOME outside ~/.claude); refuses scored runs. The "
+                        "runner writes nothing under ~/.claude, but Claude Code may keep its own state under "
+                        "the default config directory: --no-session-persistence suppresses only the session "
+                        "transcript")
     p.add_argument("--billing", action="store_true", help="report the billing source; no run")
     p.add_argument("--results", help="results file path (default: the run directory)")
     p.add_argument("--unsafe-skip-permissions", action="store_true",
@@ -868,6 +882,8 @@ def main(argv: list[str] | None = None, *, drivers: dict | None = None, env: dic
         if args.engine == "plugin-eval" and args.pilot is None:
             raise EvalError("scored runs on the plugin-eval engine are refused: its JSON output is not parsed, "
                             "so no mean, interval or run count can be reported. Use the native engine, or --pilot N")
+        if env.get("CCGM_HOME") and not Path(env["CCGM_HOME"]).is_absolute():
+            raise EvalError(f"CCGM_HOME must be an absolute path, got {env['CCGM_HOME']!r}")
         if args.prereg_sha and env.get("CCGM_EVAL_TEST") != "1":
             raise EvalError("--prereg-sha is a test-only override and needs CCGM_EVAL_TEST=1")
         cases = load_cases(Path(args.cases))

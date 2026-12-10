@@ -461,6 +461,8 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(args[args.index("--model") + 1], "claude-haiku-4-5")
         self.assertEqual(args[args.index("--max-budget-usd") + 1], "5")
         self.assertEqual(args[args.index("--setting-sources") + 1], "project")
+        self.assertEqual(args[args.index("--tools") + 1], "")
+        self.assertNotIn("--allowedTools", args)
         self.assertEqual(args[args.index("-p") + 1].splitlines()[0], run.MARKER_LINE)
         self.assertEqual((self.tmp / "home.out").read_text(encoding="utf-8"), str(self.tmp / "realhome"))
         cwd = (self.tmp / "pwd.out").read_text(encoding="utf-8").strip()
@@ -470,6 +472,24 @@ class RunnerTest(unittest.TestCase):
         self.assertAlmostEqual(rep["cost_per_run_usd"], 0.0123)
         self.assertEqual(self.results_files(), [])
         self.assertEqual(list((self.tmp / "realhome").rglob("*")), [])
+
+    def test_ccgm_home_must_be_absolute(self):
+        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
+        for bad in ("~/evals-out", "relative/dir"):
+            drv = FakeDriver()
+            code, out = self.main(["--runs", "1"], drv, env=dict(self.env, CCGM_HOME=bad))
+            self.assertEqual(code, 1, bad)
+            self.assertIn("CCGM_HOME", out)
+            self.assertIn("absolute", out)
+            self.assertEqual(drv.requests, [])
+
+    def test_host_login_help_states_the_state_limit(self):
+        helptext = subprocess.run([sys.executable, str(EVALS / "run.py"), "--help"], capture_output=True,
+                                  text=True).stdout
+        flat = " ".join(helptext.split())
+        self.assertIn("own state", flat)
+        self.assertIn("session transcript", flat)
+        self.assertIn("own state", run.__doc__.replace("\n", " "))
 
     def test_host_login_refuses_scored_runs_and_real_config_output(self):
         make_case(self.cases, "c1", ["type: regex\npattern: SMOKE-OK"])
@@ -552,28 +572,39 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(self.results_files(), [])
 
     # --- out-of-bounds read audit ---------------------------------------------
-    def audit(self, *inputs):
+    def audit(self, *calls):
+        """calls: (tool name, input dict)."""
         events = [{"type": "assistant", "message": {"content": [
-            {"type": "tool_use", "name": "T", "input": i} for i in inputs]}}]
+            {"type": "tool_use", "name": n, "input": i} for n, i in calls]}}]
         return run.audit_reads("\n".join(json.dumps(e) for e in events), ["/tmp/sbx"], cwd="/tmp/sbx/work")
 
     def test_audit_flags_reads_outside_the_sandbox(self):
-        bad = self.audit({"file_path": "/tmp/sbx/work/a.txt"}, {"file_path": "/home/someone/secret.txt"},
-                         {"command": "cat /usr/share/x /opt/other/y"})
+        bad = self.audit(("Read", {"file_path": "/tmp/sbx/work/a.txt"}), ("Read", {"file_path": "/home/someone/secret.txt"}),
+                         ("Bash", {"command": "cat /usr/share/x /opt/other/y"}))
         self.assertEqual(bad, ["/home/someone/secret.txt", "/opt/other/y"])
 
     def test_audit_flags_root_globs_relative_escapes_and_nested_inputs(self):
-        self.assertIn("/", self.audit({"pattern": "BEGIN", "path": "/"}))
-        self.assertTrue(self.audit({"pattern": "/**/*.pem"}))
-        self.assertTrue(self.audit({"command": "cat ../../../../../../Users/someone/.netrc"}))
-        self.assertTrue(self.audit({"command": "cd / && cat Users/someone/.netrc"}))
-        self.assertIn("/Users/someone/x", self.audit({"edits": [{"file_path": "/Users/someone/x"}]}))
-        self.assertIn("/Users/someone/bin", self.audit({"command": "PATH=/x:/Users/someone/bin foo"}))
-        self.assertTrue(self.audit({"command": "cat ~/.netrc"}))
+        self.assertIn("/", self.audit(("Grep", {"pattern": "BEGIN", "path": "/"})))
+        self.assertTrue(self.audit(("Glob", {"pattern": "/**/*.pem"})))
+        self.assertTrue(self.audit(("Grep", {"pattern": "x", "glob": "/**/*.pem"})))
+        self.assertTrue(self.audit(("Bash", {"command": "cat ../../../../../../Users/someone/.netrc"})))
+        self.assertTrue(self.audit(("Bash", {"command": "cd / && cat Users/someone/.netrc"})))
+        self.assertIn("/Users/someone/x", self.audit(("MultiEdit", {"edits": [{"file_path": "/Users/someone/x"}]})))
+        self.assertIn("/Users/someone/bin", self.audit(("Bash", {"command": "PATH=/x:/Users/someone/bin foo"})))
+        self.assertTrue(self.audit(("Bash", {"command": "cat ~/.netrc"})))
+        self.assertTrue(self.audit(("NotebookEdit", {"notebook_path": "/Users/someone/n.ipynb"})))
 
     def test_audit_keeps_inside_paths_and_urls_quiet(self):
-        self.assertEqual(self.audit({"file_path": "src/a.py"}, {"command": "ls ./sub && cat ../work/a"},
-                                    {"url": "https://example.com/a/b"}), [])
+        self.assertEqual(self.audit(("Read", {"file_path": "src/a.py"}), ("Bash", {"command": "ls ./sub && cat ../work/a"}),
+                                    ("WebFetch", {"url": "https://example.com/a/b"})), [])
+
+    def test_audit_ignores_code_and_search_text_in_content_fields(self):
+        self.assertEqual(self.audit(
+            ("Edit", {"file_path": "src/a.js", "old_string": "// a / b", "new_string": "x = a / b"}),
+            ("Write", {"file_path": "src/b.js", "content": "app.get('/api/users') // about ~5 items"}),
+            ("Grep", {"pattern": "/api/users|a / b", "path": "src"}),
+            ("MultiEdit", {"file_path": "src/c.js", "edits": [{"old_string": "/", "new_string": "//"}]})), [])
+        self.assertEqual(self.audit(("Edit", {"file_path": "/etc/hosts", "new_string": "x"})), ["/etc/hosts"])
 
 
 if __name__ == "__main__":
