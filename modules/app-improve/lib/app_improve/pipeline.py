@@ -26,7 +26,6 @@ import re
 import shutil
 import threading
 import time
-from pathlib import Path
 
 from . import checks, config, gitutil, github, land, prompt, queue, recovery, registry, risk, runner, settings, undo
 from .redact import redact
@@ -242,7 +241,6 @@ class Pipeline:
         self.bus = EventBus()
         self._wake = threading.Condition()  # guards intake, scheduling and undo starts
         self._running = {}  # job id -> (app id, thread)
-        self._undos = {}  # job id -> thread
         self._screenshots = {}  # job id -> PNG bytes, until the job writes them
         self._stopping = threading.Event()
         self._worker = None
@@ -422,12 +420,10 @@ class Pipeline:
     def _remove_worktree(self, job):
         if not job or not job["worktree"]:
             return
-        repo = None
         entry = registry.lookup(job["app_id"]) if job["app_id"] else None
-        if entry:
-            repo = entry["repo"]
         try:
-            checks.remove_worktree(repo or checks.repo_of_git_dir(job["git_dir"]), job["worktree"], pgid=job["pgid"])
+            repo = entry["repo"] if entry else checks.repo_of_git_dir(job["git_dir"])
+            checks.remove_worktree(repo, job["worktree"], pgid=job["pgid"])
         except Exception as exc:  # reported in the log; recovery retries on the next start
             self.log(f"job {job['id']}: could not remove worktree: {type(exc).__name__}: {exc}")
 
@@ -437,9 +433,7 @@ class Pipeline:
         job_dir = self._job_dir(job_id)
         try:
             self._run(job_id, job, request, job_dir)
-        except _JobFailed as exc:
-            self._fail(job_id, str(exc))
-        except (checks.WorktreeTampered, checks.CommitRefused, checks.SandboxError, config.ConfigError) as exc:
+        except (_JobFailed, checks.WorktreeTampered, checks.CommitRefused, checks.SandboxError, config.ConfigError) as exc:
             self._fail(job_id, str(exc))
         except _Cancelled:
             pass
@@ -477,8 +471,7 @@ class Pipeline:
         if not res.ok:
             raise _JobFailed(_command_failure("worktree setup failed", res))
 
-        brief_request = {k: request.get(k) for k in ("text", "route", "selector", "buildSha",
-                                                     "domSubtree", "consoleErrors")}
+        brief_request = {k: request.get(k) for k in ("text", *FIELD_CAPS)}
         shot = self._screenshots.pop(job_id, None)
         if shot is not None:
             shot_path = job_dir / "screenshot.png"
@@ -580,7 +573,7 @@ class Pipeline:
                                           "request, so the issue is closed.")
             except (github.GitHubError, OSError) as close_exc:
                 self.log(f"could not close {issue_url}: {close_exc}")
-            raise exc
+            raise
         return issue_url, pr_url
 
     # --- undo ---
@@ -599,7 +592,6 @@ class Pipeline:
             self.bus.emit(job_id, {"type": "undo", "status": "running", "message": "Undoing", "terminal": False})
             thread = threading.Thread(target=self._undo_thread, args=(job_id,), daemon=True,
                                       name=f"app-improve-undo-{job_id[:8]}")
-            self._undos[job_id] = thread
             thread.start()
 
     def _undo_thread(self, job_id):
@@ -611,8 +603,6 @@ class Pipeline:
         reason = redact(reason, REASON_CAP) if reason else None
         self.store.update(job_id, undo_status=status, undo_reason=reason)
         self.bus.emit(job_id, {"type": "undo", "status": status, "message": reason or "Undone", "terminal": True})
-        with self._wake:
-            self._undos.pop(job_id, None)
 
     def _undo(self, job):
         entry = registry.lookup(job["app_id"])
@@ -650,4 +640,3 @@ def _write_private(path, data):
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "wb") as fh:
         fh.write(data)
-    return Path(path)
