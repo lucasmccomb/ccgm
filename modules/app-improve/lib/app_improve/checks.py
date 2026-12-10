@@ -1,0 +1,245 @@
+"""Job worktrees and sandboxed setup/check commands (D5, D11).
+
+Commands are argv lists run under a sandbox: `sandbox-exec` with a generated
+profile on macOS, `bwrap` elsewhere, and a refusal when neither is available.
+The environment is reset to an allowlist. Checks get no network; setup gets
+network (package installs) but the same write and read limits.
+
+Test-only escape: APP_IMPROVE_TEST_NO_SANDBOX=1 runs commands unwrapped, and
+only when APP_IMPROVE_TESTING=1 is also set. It exists for the test suite on
+machines without a sandbox and must never be set by the daemon.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import gitutil
+from .queue import state_dir
+from .redact import redact
+from .runner import kill_group
+
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+DEFAULT_TIMEOUT_S = 600
+OUTPUT_CAP = 8000
+JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
+
+# Home-relative paths no setup or check command may read.
+SECRET_PATHS = [
+    ".ssh", ".aws", ".config/gh", ".config/app-improve", ".claude", ".wrangler",
+    "Library/Keychains", ".gnupg", ".docker", ".kube", ".netrc", ".npmrc",
+]
+# Home-relative package-manager caches setup may write.
+CACHE_PATHS = [".npm", ".cache", "Library/Caches", ".local/share/pnpm", "Library/pnpm", ".bun", ".yarn"]
+
+
+class SandboxError(RuntimeError):
+    """No usable sandbox: the command is refused (fail closed)."""
+
+
+@dataclass
+class CheckResult:
+    ok: bool
+    output: str = ""
+    failed_command: list = field(default_factory=list)
+    exit_code: int | None = None
+    timed_out: bool = False
+
+
+# --- worktrees ---------------------------------------------------------------
+
+def worktrees_root():
+    return state_dir() / "worktrees"
+
+
+def create_worktree(repo, job_id, branch, base_sha):
+    """`git worktree add -b <branch> <state>/worktrees/<job_id> <base_sha>` (D11)."""
+    if not JOB_ID_RE.match(job_id or ""):
+        raise ValueError(f"bad job id for a worktree: {job_id!r}")
+    gitutil.safe_ref(base_sha)
+    if branch.startswith("-") or gitutil.run(repo, "check-ref-format", "--branch", branch, check=False).returncode:
+        raise ValueError(f"bad branch name: {branch!r}")
+    root = worktrees_root()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = root / job_id
+    gitutil.run(repo, "worktree", "add", "-q", "-b", branch, str(path), base_sha)
+    return path
+
+
+def _inside(child, parent):
+    child, parent = os.path.realpath(child), os.path.realpath(parent)
+    return child != parent and os.path.commonpath([child, parent]) == parent
+
+
+def remove_worktree(repo, path):
+    """Remove a job worktree (dirty or not). The branch is kept."""
+    if not _inside(path, worktrees_root()):
+        raise ValueError(f"refusing to remove {path}: not under {worktrees_root()}")
+    proc = gitutil.run(repo, "worktree", "remove", "--force", str(path), check=False)
+    if proc.returncode != 0 and os.path.exists(path):
+        shutil.rmtree(path)
+    gitutil.run(repo, "worktree", "prune", check=False)
+
+
+def copy_env_files(repo, worktree, files):
+    """Copy listed env files from the checkout into the worktree, mode 0400.
+
+    Missing files are skipped; a path or symlink leading outside the repo is refused.
+    """
+    copied = []
+    for rel in files:
+        if rel.startswith("/") or ".." in rel.split("/"):
+            raise ValueError(f"env file {rel!r} must be a path inside the repo")
+        src = os.path.join(repo, rel)
+        if not os.path.lexists(src):
+            continue
+        if not _inside(src, repo):
+            raise ValueError(f"env file {rel!r} resolves outside the repo")
+        dst = Path(worktree) / rel
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        if dst.exists():
+            dst.chmod(0o600)
+        shutil.copyfile(os.path.realpath(src), dst)
+        dst.chmod(0o400)
+        copied.append(rel)
+    return copied
+
+
+# --- sandbox -----------------------------------------------------------------
+
+def _q(path):
+    return '"' + str(path).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _real(path):
+    return os.path.realpath(str(path))
+
+
+def sbpl_profile(worktree, tmpdir, home, network, extra_write=()):
+    """A sandbox-exec profile: no network (unless `network`), writes only in
+    the worktree, tmpdir, /dev and `extra_write`, no reads of home secrets."""
+    writable = [_real(worktree), _real(tmpdir)] + [_real(p) for p in extra_write]
+    lines = ["(version 1)", "(allow default)"]
+    if not network:
+        lines.append("(deny network*)")
+    lines.append("(deny file-write*)")
+    lines.append("(allow file-write* " + " ".join(f"(subpath {_q(p)})" for p in writable) + ' (subpath "/dev"))')
+    home = _real(home)
+    secrets = " ".join(f"(subpath {_q(os.path.join(home, s))})" for s in SECRET_PATHS)
+    lines.append(f"(deny file-read* file-write* {secrets})")
+    return "\n".join(lines) + "\n"
+
+
+def bwrap_argv(bwrap, argv, worktree, tmpdir, home, network, extra_write=()):
+    out = [bwrap, "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    for p in [str(worktree), str(tmpdir), *map(str, extra_write)]:
+        out += ["--bind", p, p]
+    for s in SECRET_PATHS:
+        target = os.path.join(str(home), s)
+        if os.path.isdir(target):
+            out += ["--tmpfs", target]
+        elif os.path.exists(target):
+            out += ["--ro-bind", "/dev/null", target]
+    if not network:
+        out.append("--unshare-net")
+    out += ["--chdir", str(worktree), "--", *argv]
+    return out
+
+
+def _test_escape():
+    if os.environ.get("APP_IMPROVE_TEST_NO_SANDBOX") != "1":
+        return False
+    if os.environ.get("APP_IMPROVE_TESTING") != "1":
+        raise SandboxError(
+            "APP_IMPROVE_TEST_NO_SANDBOX is test-only and needs APP_IMPROVE_TESTING=1; refusing to run unsandboxed"
+        )
+    return True
+
+
+def sandbox_argv(argv, worktree, tmpdir, home, network, extra_write=()):
+    """Wrap `argv` in the platform sandbox or raise SandboxError."""
+    if _test_escape():
+        return list(argv)
+    if sys.platform == "darwin":
+        if not os.access(SANDBOX_EXEC, os.X_OK):
+            raise SandboxError(f"{SANDBOX_EXEC} is missing; refusing to run unsandboxed")
+        profile = sbpl_profile(worktree, tmpdir, home, network, extra_write)
+        return [SANDBOX_EXEC, "-p", profile, *argv]
+    bwrap = shutil.which("bwrap")
+    if bwrap:
+        return bwrap_argv(bwrap, argv, worktree, tmpdir, home, network, extra_write)
+    raise SandboxError(f"no sandbox on {sys.platform}: install bwrap (bubblewrap); refusing to run unsandboxed")
+
+
+# --- running -----------------------------------------------------------------
+
+def command_env(home, tmpdir):
+    env = {k: os.environ[k] for k in ("PATH", "LANG") if k in os.environ}
+    env.update({"HOME": str(home), "TMPDIR": str(tmpdir), "CI": "1"})
+    return env
+
+
+def run_commands(cmds, worktree, *, network=False, home=None, tmpdir=None, extra_write=(),
+                 timeout=DEFAULT_TIMEOUT_S, on_start=None):
+    """Run argv lists in order in `worktree`, sandboxed; stop at the first failure.
+
+    `on_start(pgid)` is called for each command so the caller can record it.
+    Output is combined, redacted and capped (the tail is kept).
+    """
+    home = str(home or os.path.expanduser("~"))
+    own_tmp = tmpdir is None
+    tmpdir = tempfile.mkdtemp(prefix="app-improve-") if own_tmp else str(tmpdir)
+    os.makedirs(tmpdir, exist_ok=True)
+    chunks = []
+    try:
+        for argv in cmds:
+            chunks.append("$ " + " ".join(argv))
+            wrapped = sandbox_argv(argv, worktree, tmpdir, home, network, extra_write)
+            try:
+                proc = subprocess.Popen(
+                    wrapped, cwd=str(worktree), env=command_env(home, tmpdir), start_new_session=True,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                )
+            except OSError as exc:
+                chunks.append(f"could not start {argv[0]}: {exc}")
+                return CheckResult(False, redact("\n".join(chunks), OUTPUT_CAP, keep="tail"), list(argv), 127)
+            if on_start:
+                on_start(proc.pid)
+            try:
+                out, _ = proc.communicate(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                kill_group(proc.pid, proc=proc)
+                out, _ = proc.communicate()
+                chunks.append(out.decode("utf-8", errors="replace"))
+                chunks.append(f"timed out after {timeout}s")
+                return CheckResult(False, redact("\n".join(chunks), OUTPUT_CAP, keep="tail"),
+                                   list(argv), proc.returncode, timed_out=True)
+            kill_group(proc.pid, grace=1, proc=proc)
+            chunks.append(out.decode("utf-8", errors="replace"))
+            if proc.returncode != 0:
+                chunks.append(f"exit status {proc.returncode}")
+                return CheckResult(False, redact("\n".join(chunks), OUTPUT_CAP, keep="tail"),
+                                   list(argv), proc.returncode)
+        return CheckResult(True, redact("\n".join(chunks), OUTPUT_CAP, keep="tail"), [], 0)
+    finally:
+        if own_tmp:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def run_setup(config, worktree, **kw):
+    """worktreeSetup: network allowed for installs; package caches writable."""
+    home = str(kw.pop("home", None) or os.path.expanduser("~"))
+    caches = [os.path.join(home, c) for c in CACHE_PATHS]
+    return run_commands(config["worktreeSetup"], worktree, network=True, home=home, extra_write=caches, **kw)
+
+
+def run_checks(config, worktree, **kw):
+    """checks: no network, writes in the worktree and tmpdir only."""
+    return run_commands(config["checks"], worktree, network=False, **kw)

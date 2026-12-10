@@ -1,0 +1,28 @@
+{
+  "name": "app-improve",
+  "displayName": "App Improve",
+  "description": "An 'Improve this app' box for the owner's own dev apps: a request becomes a sandboxed Claude Code job in a git worktree, the app's checks run in a sandbox, and the change lands as a draft PR or, opt-in, a fast-forward of the dev checkout, with undo. This release ships the core library only; the daemon, widget and CLI follow.",
+  "category": "workflow",
+  "status": "beta",
+  "scope": ["global"],
+  "dependencies": [],
+  "files": {
+    "lib/app_improve/__init__.py": { "target": "lib/app_improve/__init__.py", "type": "lib", "template": false },
+    "lib/app_improve/checks.py": { "target": "lib/app_improve/checks.py", "type": "lib", "template": false },
+    "lib/app_improve/config.py": { "target": "lib/app_improve/config.py", "type": "lib", "template": false },
+    "lib/app_improve/github.py": { "target": "lib/app_improve/github.py", "type": "lib", "template": false },
+    "lib/app_improve/gitutil.py": { "target": "lib/app_improve/gitutil.py", "type": "lib", "template": false },
+    "lib/app_improve/land.py": { "target": "lib/app_improve/land.py", "type": "lib", "template": false },
+    "lib/app_improve/prompt.py": { "target": "lib/app_improve/prompt.py", "type": "lib", "template": false },
+    "lib/app_improve/queue.py": { "target": "lib/app_improve/queue.py", "type": "lib", "template": false },
+    "lib/app_improve/recovery.py": { "target": "lib/app_improve/recovery.py", "type": "lib", "template": false },
+    "lib/app_improve/redact.py": { "target": "lib/app_improve/redact.py", "type": "lib", "template": false },
+    "lib/app_improve/registry.py": { "target": "lib/app_improve/registry.py", "type": "lib", "template": false },
+    "lib/app_improve/risk.py": { "target": "lib/app_improve/risk.py", "type": "lib", "template": false },
+    "lib/app_improve/runner.py": { "target": "lib/app_improve/runner.py", "type": "lib", "template": false },
+    "lib/app_improve/settings.py": { "target": "lib/app_improve/settings.py", "type": "lib", "template": false },
+    "lib/app_improve/undo.py": { "target": "lib/app_improve/undo.py", "type": "lib", "template": false }
+  },
+  "tags": ["agent", "dev-server", "sandbox", "worktree", "self-improving-apps"],
+  "configPrompts": []
+}
