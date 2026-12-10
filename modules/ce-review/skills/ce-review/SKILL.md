@@ -64,6 +64,8 @@ Concretely, the orchestrator MUST and MUST NOT pass the following to any reviewe
 - The **diff or changed-file paths**: `diff_files`, `diff_stat`, and the refs needed to read them. Reviewers read the files themselves.
 - **Build / test output**: fresh results of the project's verification suite (lint, type-check, tests, build), captured by the orchestrator.
 - Phase 1 prior-learnings and the Phase 2 scope-drift audit (these are independent grounding, not author rationale).
+- `review_md`: the base-branch repo focus file, written by maintainers, not the author of this diff.
+- `prior_round`: earlier rounds' findings and dispositions. A `rejected` reason is the user's words, never implementer rationale; strip anything else.
 
 **Forbidden inputs (never forward to a reviewer):**
 
@@ -170,6 +172,7 @@ Use the parallel-research pattern from `modules/subagent-patterns/rules/subagent
 - The scope-drift audit from Phase 2
 - `review_md` and `prior_round` from Phase 0 (when present)
 - The reviewer's role name
+- Permission to grade a finding `pre_existing` when the problem is present unchanged at `git show {base_ref}:{file}` and the diff neither introduces nor worsens it
 - `run_id` and the output path `.context/ce-review/reviewers/{run_id}/{reviewer-name}.json` the reviewer must write to
 
 Do NOT pass the implementer's conversation, completion report, or commit-message bodies to any reviewer. If you find yourself about to paste "the author says…" into a reviewer prompt, stop - that is the rationale leak this phase exists to prevent.
