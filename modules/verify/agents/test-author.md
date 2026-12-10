@@ -18,9 +18,10 @@ Write the tests that will judge a builder's work. A separate builder implements 
 
 1. Run `ccgm-verify-criteria lint <spec> --json`. If it fails, stop and return the errors; the planner fixes the spec, not you.
 2. Read every criterion. For each `verify` command, write the test it runs. Write only paths that the lint output lists under `protected_paths`.
-3. For each `kind: negative` criterion, write a test that passes only while the guard holds: assert the forbidden thing is rejected.
+3. For each `kind: negative` criterion, write a test that passes only while the guard holds: assert the forbidden thing is rejected with a specific non-zero exit. The guard does not exist yet, so this test is red on the base like any other.
 4. Commit the tests on the unit branch. This commit is the base the launch records.
-5. Run `ccgm-verify-criteria red-proof <spec> --base <commit> --json`. Every `verify` must fail on the base. If `already_passing` is not empty, the test proves nothing: strengthen it, commit, and run red-proof again.
+5. Run `ccgm-verify-criteria red-proof <spec> --base <commit> --json`. Every `verify` must fail on the base. If `already_passing` is not empty, the test proves nothing: strengthen it, commit, and run red-proof again. Report each id in `unrunnable` (not found, not executable, or timed out) so the caller can tell a missing tool from a failed assertion.
+6. Do not add or change test-runner config (`conftest.py`, `pytest.ini`, `setup.cfg`, `tox.ini`, `jest.config.*`, `vitest.config.*`, the pytest tables of `pyproject.toml`) unless the spec lists it in `protected_paths`. `run` treats any other change as test weakening.
 
 ## Limits
 

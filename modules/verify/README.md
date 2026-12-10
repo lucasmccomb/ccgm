@@ -2,7 +2,7 @@
 
 A machine-checkable contract between a plan, a builder and a merge. A criteria file states what "done" means as commands with expected exit codes. A runner script runs them and writes a receipt. A checker re-derives what it can from git before anything merges. The builder writes none of these.
 
-This is tamper evidence, not a sandbox. The builder runs as the same user as the runner. The design makes a forged pass cost more and leave traces.
+This is tamper evidence, not a sandbox. The builder runs as the same user as the runner. See "What the checker trusts" for what a forgery still costs.
 
 ## Flow
 
@@ -12,23 +12,68 @@ test author     tests + commit     ── ccgm-verify-criteria red-proof --base 
 orchestrator    launch record      ── ccgm-verify-criteria launch <spec> --unit <id>
 builder         source commits
 verifier        receipt            ── ccgm-verify-criteria run <spec>
-merge gate      exit 0 or reject   ── ccgm-verify-receipt --unit <id>
+merge gate      exit 0 or reject   ── ccgm-verify-receipt --unit <id> --base <commit>
 ```
+
+The orchestrator keeps the test-author commit it launched from and passes it as `--base` at merge time. That value is the one anchor the builder cannot write.
 
 ## Commands
 
 | Command | What it does |
 |---------|--------------|
-| `ccgm-verify-criteria lint <spec> [--json]` | Fails when a criterion has neither `verify` nor `rubric`, when no criterion is `kind: negative`, when `protected_paths` is empty, or on duplicate ids. The spec file itself is always protected; `--json` lists the effective paths. |
-| `ccgm-verify-criteria launch <spec> --unit <id>` | Records `base_sha` (HEAD, the test-author commit), `spec_sha256`, the protected paths and a byte copy of the spec. The spec must be committed unchanged at HEAD. Refuses to overwrite an earlier launch. |
-| `ccgm-verify-criteria red-proof <spec> --base <sha> [--json]` | Runs each `verify` in a temporary worktree at the base commit. Fails if any already passes. |
-| `ccgm-verify-criteria run <spec> [--timeout S]` | The only receipt writer. Runs each command in a clean working tree, logs its output, and records exit code, start time and output hash. Records the protected-path diff and any weakened tests: deleted test files, or added `skip`, `only` or `xfail` markers. |
+| `ccgm-verify-criteria lint <spec> [--json]` | Fails when a criterion has neither `verify` nor `rubric`, when no criterion is `kind: negative`, when `protected_paths` is empty, or on duplicate ids. The spec file itself is always protected; `--json` lists the effective paths. It warns about each rubric-only criterion, because that criterion blocks the receipt until judge verdicts exist. |
+| `ccgm-verify-criteria launch <spec> --unit <id>` | Records `base_sha` (HEAD, the test-author commit), `spec_sha256`, `spec_path` and a byte copy of the spec. The spec must be committed unchanged at HEAD. Refuses to overwrite an earlier launch. |
+| `ccgm-verify-criteria red-proof <spec> --base <sha> [--json] [--timeout S]` | Runs each `verify` in a temporary worktree at the base commit and labels it `red`, `green` or `unrunnable` (exit 126 or 127, or a timeout). Fails only if one is `green`, that is, already passes. |
+| `ccgm-verify-criteria run <spec> [--timeout S]` | The only receipt writer. Runs the commands of the launched spec copy, never the current spec file; an edited spec only changes the recorded hash. Writes each command's output to a log whose first line records the criterion, command, exit, timeout flag and cleared environment. Records the protected-path diff and any weakened tests. |
 | `ccgm-verify-criteria baseline [--write-baseline] [--check NAME=CMD] [--json]` | The behaviour of `ccgm-verify-baseline`: record failing checks once, then gate on new failures only. |
-| `ccgm-verify-receipt --unit <id> [--json]` | Exit 0 only when `head_sha` is HEAD, the spec hash and base match the launch, the protected diff recomputed from git is empty, no test was weakened, every log hashes to its record, and every criterion passed with a recorded exit equal to `expect_exit`. |
+| `ccgm-verify-receipt --unit <id> [--base <sha>] [--json]` | Exit 0 only when every check in "What the checker trusts" holds. |
 
 Exit codes: 0 ok, 1 a check failed, 2 usage or setup error.
 
-A missing command (exit 126 or 127) or a timed-out command yields `incomplete`, never `pass`. A `kind: judge` criterion with only a rubric stays `incomplete` in the receipt; this runner produces no judge verdicts.
+A missing command (exit 126 or 127) or a timed-out command yields `incomplete`, never `pass`. A `kind: judge` criterion with only a rubric stays `incomplete`, because this runner produces no judge verdicts.
+
+## Criteria
+
+A criterion passes when its command exits with `expect_exit`. A `kind: negative` criterion asserts that a forbidden thing is rejected: for example, a test that deleting another user's item fails with a specific non-zero exit. It runs like any other criterion, and it must be red on the base commit, because the guard it tests does not exist yet. A regression guard that already holds on base cannot be a criterion here, since `red-proof` would report it `green`.
+
+## What `run` refuses
+
+`run` exits 2 and writes no receipt in either of these cases:
+
+- **Uncommitted changes.** Anything `git status --porcelain` lists.
+- **Untracked files outside dependency and cache directories.** This includes files hidden by `.gitignore`, `.git/info/exclude` or a global excludes file. Such a file, for example a root `unittest/__main__.py` that shadows the standard library, could change a result without a trace in git. The accepted directories are `node_modules`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`, `.nox`, `.next`, `.turbo`, `.gradle`, `target`, `dist`, `build`, `coverage` and `.coverage-data`. Anything else untracked must be committed or removed.
+
+`run` also removes test-runner override variables from the commands' environment: `PYTEST_*`, `UNITTEST_*`, `JEST_*`, `VITEST_*`, `MOCHA_*`, `NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONINSPECT` and `PYTHONWARNINGS`. It records the names it removed in `env_cleared`. A spec that needs one of them sets it inside its own command, where the protected spec covers it.
+
+## Test weakening
+
+`run` and the checker both flag these changes between the base and HEAD:
+
+- a deleted test file;
+- an added skip, only or xfail form in a test file: `@pytest.mark.skip`, `pytestmark = pytest.mark.skip`, `@unittest.skip*`, `raise SkipTest`, `pytest.importorskip`, `self.skipTest`, a `skip` imported and then used as a decorator, `it.only`, `describe.skip`, `xit`, `t.Skip`, `#[ignore]`, and bats `skip`;
+- any change to `conftest.py`, `pytest.ini`, `setup.cfg`, `tox.ini`, `jest.config.*` or `vitest.config.*`, or to the `[tool.pytest]` tables of `pyproject.toml`. A file the spec protects is reported in the protected diff instead.
+
+A flagged change turns every `pass` into `fail`.
+
+## What the checker trusts
+
+`ccgm-verify-receipt` reads only `base_sha`, `spec_sha256` and `spec_path` from `launch.json`. It takes the criteria and protected paths from `spec.json`, which must hash to `spec_sha256`. It fails unless all of the following hold:
+
+- `--base`, when given, resolves to the launch base.
+- The spec at the launch base hashes to `spec_sha256`.
+- The base is an ancestor of HEAD.
+- The receipt's `unit`, `base_sha`, `head_sha` and `spec_sha256` match the launch record and HEAD.
+- The protected diff and the weakening scan, recomputed from git, are empty.
+- Every log hashes to its recorded `stdout_sha256`.
+- For each criterion, the receipt says `pass` and the log header shows the launched command with an exit equal to `expect_exit`. The checker derives the result from the log and does not take the receipt's word for it.
+
+Known limits:
+
+- **Without `--base`, the run folder is the only anchor.** A builder who deletes the run folder and relaunches after weakening a test, or who rewrites `launch.json`'s `base_sha`, passes the check. With `--base`, both fail.
+- **The whole run folder can be forged.** Same-user code can write a log with a forged header and record its hash in the receipt. Hashing makes that deliberate rather than accidental. Only an out-of-band record, such as the orchestrator keeping the receipt's sha256, would close it.
+- **Code under test can patch the test framework,** for example a committed shadow of `unittest` or a monkeypatched assertion. Such changes show in the diff, and a reviewer has to catch them.
+- **The weakening scan reads lines of text.** It does not catch a loosened assertion or an early `return`.
+- **`red-proof` runs in a fresh worktree without installed dependencies.** A project whose tests need them reads `red` or `unrunnable` for the wrong reason.
 
 ## Run folder
 
@@ -61,4 +106,4 @@ cp schemas/verdict.schema.json ~/.claude/lib/verify/schemas/verdict.schema.json
 
 ## Tests
 
-`python3 -m unittest discover modules/verify/tests` builds a fixture git repo in a temp directory per test.
+`python3 -m unittest discover modules/verify/tests` builds a fixture git repo in a temp directory per test. `test_forgery.py` holds one test per forgery found in review, and `test_quoted_paths.py` covers paths git would quote.
