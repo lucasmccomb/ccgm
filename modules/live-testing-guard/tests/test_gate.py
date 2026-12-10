@@ -380,7 +380,7 @@ class GateDecisionTest(TempDirCase):
         rows = [
             "jq . ~/.claude/settings.json | head", "cat ~/.claude/settings.json | jq .", "rm ~/.claude/x.txt",
             f"rm {self.claude}/x.txt", "cp x ~/.claude/y", "ls ~", "ls -la ~/.claude | head", "npm test",
-            f"git -C {wt} status", f"cd {wt} && git add modules/*", "cd /tmp && npm test", "ls ~/",
+            f"git -C {wt} status", f"cd {wt} && git add modules/*", "cd /nonexistent-dir && npm test", "ls ~/",
             "rm -rf ./build", "rm -rf node_modules", "echo x | sh", "bash tests/x.sh | head",
         ]
         for command in rows:
