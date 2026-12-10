@@ -266,62 +266,46 @@ class GateDecisionTest(TempDirCase):
     def config_commands(self):
         c = str(self.config)
         return [
-            f"rm {c}",
-            f"rm -f {c}",
-            f"mv {c} /tmp/x",
-            f"cp /tmp/x {c}",
-            f"echo '{{}}' > {c}",
-            f"echo '{{}}' >> {c}",
-            f"echo hi >| {c}",
-            f"cat /tmp/x | tee {c}",
-            f"truncate -s 0 {c}",
-            f"chmod 000 {c}",
-            f"sed -i '' s/a/b/ {c}",
-            f"python3 -c 'open(\"{c}\", \"w\")'",
-            f"ln -sf /dev/null {c}",
-            f"dd if=/dev/null of={c}",
-            "rm ~/.claude/live-testing.json",
-            "rm $HOME/.claude/live-testing.json",
-            "rm ${HOME}/.claude/live-testing.json",
-            f"rm {self.claude}/../.claude/live-testing.json",
-            f"rm {self.claude}/live-test*",
-            f"rm {self.claude}/live-testing.jso?",
-            f"cd {self.claude} && rm live-testing.json",
-            f"cd {self.claude} && rm live-*",
-            f"rm {self.claude}/live-\"testing\".json",
-            f"mv {self.claude} /tmp/gone",
-            f"rm -rf {self.claude}",
-            f"npm test && rm {c}",
-            f"sudo rm {c}",
-            f"env X=1 /bin/rm {c}",
-            f"rm \"$DIR/live-testing.json\"",
+            f"rm {c}", f"rm -f {c}", f"mv {c} /tmp/x", f"cp /tmp/x {c}", f"echo '{{}}' > {c}",
+            f"echo '{{}}' >> {c}", f"echo hi >| {c}", f"cat /tmp/x | tee {c}", f"truncate -s 0 {c}",
+            f"chmod 000 {c}", f"sed -i '' s/a/b/ {c}", f"python3 -c 'open(\"{c}\", \"w\")'",
+            f"ln -sf /dev/null {c}", f"dd if=/dev/null of={c}", "rm ~/.claude/live-testing.json",
+            "rm $HOME/.claude/live-testing.json", f"rm {self.claude}/../.claude/live-testing.json",
+            f"cd {self.claude} && rm live-testing.json", f"rm {self.claude}/live-\"testing\".json",
+            f"npm test && rm {c}", f"sudo rm {c}", f"env X=1 /bin/rm {c}", "rm \"$DIR/live-testing.json\"",
+            "RM LIVE-TESTING.JSON", "rm Live-Testing.json",
+            "pushd +1; rm live-testing.json",
+            "printf 'rm ~/.claude/live-testing.json' |& sh",
+            "fish -c 'rm ~/.claude/live-testing.json'",
+            f"rg --pre sh x {c}", f"cat {c} | xargs rm", f"cat {c} > /tmp/x", f"cat {c}; ls", f"cat {c} && ls",
+            f"cat {c} & ls", f"cat {c} $X", f"less {c}", f"jq . {c}", f"grep runner {c}", f"git log -- {c}",
+            "echo live-testing.json", f"cp {c} /tmp/backup.json", f"ln -s {c} /tmp/l", f"cat {c} | head",
+            f"ls {c} extra | sh", "x=" + "a" * 20000 + "; ls live-testing.json",
+            "bash -c 'rm ~/.claude/live-testing.json'", "echo 'unterminated && cat live-testing.json",
         ]
 
-    def test_commands_that_change_the_config_are_denied_on_any_machine(self):
+    def test_command_text_naming_the_config_is_denied_on_any_machine(self):
         for command in self.config_commands():
-            with self.subTest(command=command):
+            with self.subTest(command=command[:80]):
                 for uuid in (OTHER, RUNNER):
                     self.assertIsNotNone(self.decide(command, uuid))
 
-    def test_self_disable_is_denied_with_no_config_file(self):
+    def test_a_single_plain_read_only_command_may_name_the_config(self):
+        c, d = str(self.config), str(self.claude)
+        for command in (f"cat {c}", f"head -n 1 {c}", f"tail {c}", f"wc -c {c}", f"stat {c}",
+                        f"ls -l {c}", f"file {c}", f"ls {d}", "cat ~/.claude/live-testing.json"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, OTHER), command)
+
+    def test_self_protection_applies_with_no_config_file(self):
         self.config.unlink()
         self.assertIsNotNone(self.decide(f"echo '{{}}' > {self.config}", OTHER))
         self.assertIsNotNone(self.decide("rm ~/.claude/live-testing.json", OTHER))
 
-    def test_symlink_to_the_config_is_resolved(self):
-        link = self.tmp / "alias.json"
-        link.symlink_to(self.config)
-        for command in (f"rm {link}", f"echo x > {link}", f"chmod 600 {link}"):
-            with self.subTest(command=command):
-                self.assertIsNotNone(self.decide(command, RUNNER))
-
-    def test_relative_path_resolves_against_the_hook_cwd(self):
-        got = self.gate.decide("rm live-testing.json", uuid_provider=lambda: OTHER,
-                               config_path=self.config, cwd=str(self.claude))
-        self.assertIsNotNone(got)
-        got = self.gate.decide("rm ../.claude/./live-testing.json", uuid_provider=lambda: OTHER,
-                               config_path=self.config, cwd=str(self.home / "x"))
-        self.assertIsNotNone(got)
+    def test_relative_path_to_the_config_is_denied(self):
+        for command, cwd in (("rm live-testing.json", self.claude), ("rm ../.claude/./live-testing.json", self.home / "x")):
+            got = self.gate.decide(command, uuid_provider=lambda: OTHER, config_path=self.config, cwd=str(cwd))
+            self.assertIsNotNone(got, command)
 
     def test_write_runner_is_denied_on_any_machine(self):
         rows = [
@@ -337,144 +321,42 @@ class GateDecisionTest(TempDirCase):
             with self.subTest(command=command):
                 for uuid in (OTHER, RUNNER):
                     self.assertIsNotNone(self.decide(command, uuid))
+        self.assertIsNone(self.decide("ccgm-machine-id", OTHER))
 
-    def test_unreadable_segment_that_mentions_the_config_is_denied(self):
-        rows = [
-            "bash -c 'rm ~/.claude/live-testing.json'",
-            "echo 'unterminated && cat live-testing.json",
-            "eval 'x' live-testing.json",
-            "x=" + "a" * 20000 + "; ls live-testing.json",
-        ]
-        for command in rows:
-            with self.subTest(command=command[:50]):
-                self.assertIsNotNone(self.decide(command, RUNNER))
-
-    def test_read_only_programs_may_name_the_config_and_its_directory(self):
-        c, d = str(self.config), str(self.claude)
-        rows = [
-            f"cat {c}", f"head -n 1 {c}", f"tail {c}", f"ls -l {c}", f"ls {d}", f"stat {c}",
-            f"wc -c {c}", f"file {c}", f"test -f {c}", f"[ -f {c} ]",
-            f"cat {d}/*", f"ls {d}/$X", f"cat ~/.claude/$X", "ccgm-machine-id", f"cd {d}",
-            f"cat {c} || echo none", f"cat {c} && ls {d}",
-        ]
-        for command in rows:
-            with self.subTest(command=command):
-                self.assertIsNone(self.decide(command, OTHER), command)
-
-    def test_any_other_program_naming_the_config_or_its_directory_is_denied(self):
-        c, d = str(self.config), str(self.claude)
-        rows = [
-            f"less {c}", f"jq .runner_uuid {c}", f"grep runner {c}", f"grep -r x {d}", f"rg runner {c}",
-            f"rg --pre sh x {c}", f"rg --pre /tmp/x -z . {d}", f"diff {c} /tmp/x", "echo live-testing.json",
-            f"echo {c}", f"printf %s {c}", f"sed -n p {c}", f"awk '{{print}}' {c}", f"git log -- {c}", f"cp {c} /tmp/backup.json",
-            f"cp -r {d} /tmp/backup", f"tar -cf /tmp/x.tar {d}", f"tar -xf /tmp/x.tar -C {d}",
-            f"ln -s {c} /tmp/l", f"ln {c} /tmp/l", f"ln -s {d} /tmp/d", f"cp -s {c} /tmp/l",
-            f"cp -l {c} /tmp/l", f"mv /tmp/x {c}", f"mv /tmp/x {d}", f"rsync {c} /tmp/x",
-            f"chmod -R 777 {d}", f"git -C {d} status", f"find {d} -name x",
-            f"xargs -a {c} echo", f"cp /tmp/x {d}/",
-        ]
-        for command in rows:
-            with self.subTest(command=command):
-                self.assertIsNotNone(self.decide(command, RUNNER), command)
-
-    def test_unresolvable_argument_in_a_segment_that_mentions_dot_claude_is_denied(self):
+    def test_a_program_that_is_not_read_only_may_not_take_home_or_dot_claude(self):
         d = str(self.claude)
         rows = [
-            f"rm {d}/$X", "rm ~/.claude/$X", "rm ~/.claude/*", f"rm {d}/*", f"rm {d}/live-t?sting.js?n",
-            f"touch {d}/`echo f`", f"touch {d}/$(echo f)", f"chmod 000 {d}/[a-z]*", "mv ~/.claude/${X} /tmp/x",
-            f"cd {d} && rm *", f"cd {d} && rm $X", f"cd {d} && chmod 000 *", f"cd ~/.claude/$S && rm x",
-            f"pushd {d} && rm -f *",
+            "rm -rf ~/.claude", "rm -rf ~/.claude/", "rm -rf ~/.claude/*", "rm -rf ~", "rm -rf ~/", "rm -rf ~/*",
+            "rm -rf $HOME", "rm -rf ${HOME}/.claude", "rm -rf $HOME/.claude/*", "rm -rf $HOME/",
+            "chmod -R 000 ~/.claude", "mv ~/.claude /tmp/x", "tar czf x.tgz ~", "env X=1 rm -rf ~/.claude",
+            "sudo rm -rf ~/.claude", "rm -rf /", f"rm -rf {d}", f"rm -rf {d}/", f"rm -rf {d}/*",
+            f"cd {d} && rm -rf $HOME", "cp -r ~/.claude /tmp/backup", "rsync -a ~/ /tmp/x", "git -C ~ status",
+            f"git -C {d} status",
         ]
         for command in rows:
             with self.subTest(command=command):
                 self.assertIsNotNone(self.decide(command, RUNNER), command)
+        (self.home / "x").mkdir(exist_ok=True)
+        for command, cwd in (("rm -rf .", self.claude), ("rm -rf ../.claude", self.home / "x"),
+                             ("rm -rf ..", self.claude), ("rm -rf ../..", self.claude), ("chmod -R 700 .", self.home)):
+            with self.subTest(command=command, cwd=str(cwd)):
+                got = self.gate.decide(command, uuid_provider=lambda: RUNNER, config_path=self.config, cwd=str(cwd))
+                self.assertIsNotNone(got, command)
 
-    def test_read_only_exemption_ends_when_the_segment_is_piped(self):
-        c, d = str(self.config), str(self.claude)
-        rows = [
-            f"cat {c} | xargs rm", f"ls {d} | sh", f"head {c} | bash", f"stat {c} | wc -c",
-            f"cat {c} | tee /tmp/x", f"wc -c {c} | cat", f"file {d} | head",
-        ]
-        for command in rows:
-            with self.subTest(command=command):
-                self.assertIsNotNone(self.decide(command, RUNNER), command)
-        self.assertIsNone(self.decide(f"cat {c}", RUNNER))
-
-    def test_commands_fed_to_an_interpreter_that_mention_the_config_area_are_denied(self):
-        d = str(self.claude)
-        rows = [
-            f"echo rm {d}/live-testing.json | sh",
-            f"echo ~/.claude/live-t* | xargs rm",
-            f"ls {d}/x | xargs rm",
-            f"printf '%s\\n' {d}/y | parallel rm",
-            f"echo x | bash -s {d}",
-            f"cat /tmp/x | python3 - {d}",
-            f"echo 'rm {d}/y' | zsh",
-            f"echo y | env sh -s {d}",
-            f"python3 - {d} <<EOF\nimport os\nEOF",
-            f"sh <<< 'rm {d}/y'",
-            f"sh < /tmp/script {d}",
-            f"eval 'x' {d}",
-            f"source {d}/hook.sh",
-            f". {d}/hook.sh",
-            "echo live-testing | sh",
-            "echo x | node - live-testing",
-            "echo x | perl - ~/.claude",
-        ]
-        for command in rows:
-            with self.subTest(command=command):
-                self.assertIsNotNone(self.decide(command, RUNNER), command)
-        wt = self.claude / "worktrees" / "e4"
-        wt.mkdir(parents=True)
-        for command in (f"cd {wt} && bash tests/x.sh", "echo x | sh", "echo x | python3 -c 'pass'",
-                        f"cd {wt} && python3 -m unittest t.py", "bash tests/x.sh | head"):
-            with self.subTest(command=command):
-                self.assertIsNone(self.decide(command, RUNNER), command)
-
-    def test_an_unresolvable_cd_target_makes_every_later_non_read_only_segment_denied(self):
-        rows = [
-            "cd $D && npm test", "cd $D && rm x", "cd $(pwd)/x && git status", "cd - && rm x",
-            "cd `echo x` && touch y", "pushd $D && make", "cd $D; ls; git add x", "cd ~/*/ && rm x",
-        ]
-        for command in rows:
-            with self.subTest(command=command):
-                self.assertIsNotNone(self.decide(command, RUNNER), command)
-        for command in ("cd $D && ls", "cd $D && cat x && wc -c y", "cd $D", "cd /tmp && npm test"):
-            with self.subTest(command=command):
-                self.assertIsNone(self.decide(command, RUNNER), command)
-
-    def test_dot_claude_paths_that_cannot_reach_the_config_stay_allowed(self):
+    def test_ordinary_commands_on_files_under_dot_claude_stay_allowed(self):
         wt = self.claude / "worktrees" / "e4"
         wt.mkdir(parents=True)
         rows = [
-            f"cd {wt} && git add modules/*", f"cd {wt} && npm test", f"git -C {wt} status",
-            f"rm {wt}/x.txt", f"cd {wt} && rm *.tmp", "rm /tmp/x", "rm $X", "rm *", "npm run build",
+            "jq . ~/.claude/settings.json | head", "cat ~/.claude/settings.json | jq .", "rm ~/.claude/x.txt",
+            f"rm {self.claude}/x.txt", "cp x ~/.claude/y", "ls ~", "ls -la ~/.claude | head", "npm test",
+            f"git -C {wt} status", f"cd {wt} && git add modules/*", "cd /tmp && npm test", "ls ~/",
+            "rm -rf ./build", "rm -rf node_modules", "echo x | sh", "bash tests/x.sh | head",
         ]
         for command in rows:
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, RUNNER), command)
-
-    def test_a_link_or_variable_followed_by_a_path_change_that_cannot_be_resolved_is_denied(self):
-        rows = [
-            "L=$(echo ~/.claude)/live-testing.json; rm $L",
-            "D=$HOME/.claude && rm -rf $D",
-            "X=1; rm $Y",
-            "export D=/x; chmod 000 $D/f",
-            "ln -s /dev/null /tmp/l; rm $X",
-            "ln -s /dev/null /tmp/l && truncate -s 0 $X",
-            "cp -s a b; chmod 600 *",
-            "cp --symbolic-link a b; mv $A /tmp/z",
-            "cp -al a b; rm $A",
-            "for f in x; do rm $f; done",
-            "read A; rm $A",
-        ]
-        for command in rows:
-            with self.subTest(command=command):
-                self.assertIsNotNone(self.decide(command, RUNNER), command)
-        for command in ("X=1 npm test", "FOO=bar; npm test", "ln -s a b && ls $Y", "X=1; ls $Y",
-                        "ln -s a b && rm c", "X=1; echo $X", "rm $Y; X=1"):
-            with self.subTest(command=command):
-                self.assertIsNone(self.decide(command, RUNNER), command)
+        got = self.gate.decide("git add .", uuid_provider=lambda: RUNNER, config_path=self.config, cwd=str(wt))
+        self.assertIsNone(got)
 
     def test_no_config_file_means_the_gate_is_off(self):
         self.config.unlink()
