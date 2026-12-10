@@ -318,7 +318,7 @@ The tables are generated from each file's frontmatter `description` (first sente
 
 | Name | Description |
 |------|-------------|
-| `/consolidate` | Maintain the learnings store via delta-first ops (supersede over rewrite) - dedup, retire stale entries, reconcile with legacy MEMORY.md |
+| `/consolidate` | Maintain the learnings store via delta-first ops (supersede over rewrite) - dedup, retire stale entries, reconcile with legacy MEMORY.md. |
 | `/learnings-store` | Schema, CLI, confidence decay, supersede chains, dwell window, git sync, and rollback for the personal learnings store at ~/.claude/learnings. |
 | `/reflect` | Run the reflection loop on the current session and record learnings in the store. |
 | `/retro` | Generate a retrospective from git history over a time window (default last 7 days) |

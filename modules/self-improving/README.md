@@ -34,7 +34,7 @@ Full schema and model: `skills/learnings-store/SKILL.md`.
 | Command | Description |
 |---------|-------------|
 | `/reflect` | Run the reflection checklist inline; dual-writes learnings to JSONL and MEMORY.md index |
-| `/consolidate` | Review the JSONL store and legacy MEMORY.md; dedup, deprecate stale, reconcile |
+| `/consolidate` | Review the JSONL store and legacy MEMORY.md; dedup, deprecate stale, reconcile. `/consolidate rules` proposes pruning of checklist items, `REVIEW.md`, rule files, and tests |
 | `/retro` | Generate a retrospective from git history over a time window (default 7d); supports `/retro global` across all repos |
 
 ### Bin
@@ -90,12 +90,14 @@ mkdir -p ~/.claude/bin
 cp bin/ccgm-learnings-log ~/.claude/bin/ccgm-learnings-log
 cp bin/ccgm-learnings-search ~/.claude/bin/ccgm-learnings-search
 cp bin/ccgm-learnings-sync ~/.claude/bin/ccgm-learnings-sync
+cp bin/ccgm-prune-scan ~/.claude/bin/ccgm-prune-scan
 cp bin/memory-setup.sh ~/.claude/bin/memory-setup.sh
-chmod +x ~/.claude/bin/ccgm-learnings-log ~/.claude/bin/ccgm-learnings-search ~/.claude/bin/ccgm-learnings-sync ~/.claude/bin/memory-setup.sh
+chmod +x ~/.claude/bin/ccgm-prune-scan ~/.claude/bin/ccgm-learnings-log ~/.claude/bin/ccgm-learnings-search ~/.claude/bin/ccgm-learnings-sync ~/.claude/bin/memory-setup.sh
 
 # Lib (imported by bin scripts)
 mkdir -p ~/.claude/lib
 cp lib/learnings_store.py ~/.claude/lib/learnings_store.py
+cp lib/prune_scan.py ~/.claude/lib/prune_scan.py
 
 # Hooks
 mkdir -p ~/.claude/hooks
@@ -125,12 +127,15 @@ export PATH="$HOME/.claude/bin:$PATH"
 | `bin/ccgm-learnings-log` | script | CLI to append, verify, contradict, deprecate, configure learnings |
 | `bin/ccgm-learnings-search` | script | CLI to search, rank, filter, and inject learnings |
 | `bin/ccgm-learnings-sync` | script | Git-substrate versioning for the learnings store: `init`, `commit`, `pull`, `push`, `revert <sha>`, `status` |
+| `bin/ccgm-prune-scan` | script | Prune proposal for checklist items, `REVIEW.md`, rule files, and tests; read-only, prints markdown or JSON |
+| `lib/prune_scan.py` | lib | Scanners behind `ccgm-prune-scan` |
 | `bin/memory-setup.sh` | script | Interactive activation entrypoint for the read path (and, with `dreaming` installed, the write path + optimistic auto-integration) |
 | `lib/learnings_store.py` | lib | Shared library (schema, decay math, sanitizer, search) |
 | `hooks/reflection-trigger.py` | hook | PostToolUse detection for PR merge and issue close |
 | `hooks/precompact-reflection.py` | hook | PreCompact reminder to capture patterns |
 | `hooks/learnings-inject.py` | hook | Opt-in SessionStart injection of top-ranked learnings for the current project |
 | `settings.partial.json` | config | Hook registration (PostToolUse:Bash, PreCompact, SessionStart) |
+| `tests/test_prune_scan.py` | test | Scanner tests on fixtures (checklist fire counts, REVIEW.md, rule duplicates, slow and stale tests) |
 | `tests/test_learnings_store.py` | test | Unit tests for store (schema, sanitizer, decay, search, updates) |
 
 ## Running Tests

@@ -1,0 +1,15 @@
+import pytest
+
+
+@pytest.mark.skip(reason="flaky since the migration")
+def test_old_skip():
+    pass
+
+
+@pytest.mark.xfail
+def test_old_xfail():
+    pass
+
+
+def test_plain():
+    pass
