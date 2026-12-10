@@ -1,3 +1,6 @@
+---
+description: Write a session handoff file and a copy-paste kickoff prompt for the next session.
+---
 # /handoff — Write a session handoff with copy-paste kickoff prompt
 
 Write a structured markdown handoff to disk AND emit a copy-paste-ready kickoff prompt the next session can paste into a fresh Claude Code conversation. Solves the problem of context bloat: end a session before it degrades, paste the prompt into a new session, the next agent reads the handoff and picks up cleanly.

@@ -1,3 +1,6 @@
+---
+description: Accept, edit, reject or snooze each ready autoheal fix, one question per fix.
+---
 # /autoheal-review - Accept, Edit, Reject or Snooze Ready Fixes
 
 The one place a user accepts an autoheal fix. Each ready fix is one

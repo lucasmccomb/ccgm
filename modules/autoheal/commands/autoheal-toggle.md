@@ -1,3 +1,6 @@
+---
+description: Enable, disable or inspect autoheal feature flags in the config file.
+---
 # /autoheal-toggle - Flip Autoheal Config Flags
 
 Edit `~/.claude/autoheal/config.json` to enable, disable, or inspect

@@ -1,3 +1,7 @@
+---
+name: audit
+description: Audit a codebase, write a findings document and create GitHub issues for the findings.
+---
 # Codebase Audit
 
 Comprehensive codebase audit. Produces a findings document and creates GitHub issues. Prompts for configuration when invoked.

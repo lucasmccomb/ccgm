@@ -1,3 +1,6 @@
+---
+description: Simulate user testing of a deployed web app with Chrome automation and write problem and solution docs.
+---
 # /user-test - Browser-Based User Testing Simulation
 
 Simulate real user testing of a deployed web app using Chrome automation. Generates a problem-space doc and solution-space doc, then optionally auto-iterates.

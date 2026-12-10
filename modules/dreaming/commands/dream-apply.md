@@ -1,3 +1,6 @@
+---
+description: List pending dreaming proposals, or apply or reject one by id.
+---
 # /dream-apply - List, Apply, or Reject Dreaming Proposals
 
 Inspect the queue of pending dreaming proposals, or accept/reject a single

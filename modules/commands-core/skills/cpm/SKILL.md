@@ -1,3 +1,7 @@
+---
+name: cpm
+description: Commit all changes, open a PR, merge it, close the issue and rebase on main.
+---
 # /cpm — Commit, PR, Merge
 
 One-shot workflow: commit all changes, create a PR, merge it, close the issue, and rebase on main.

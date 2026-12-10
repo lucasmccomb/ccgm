@@ -1,3 +1,6 @@
+---
+description: Show autoheal status and the slash command surface. Read-only except doctor repairs.
+---
 # /autoheal - Self-Healing Observability Loop Overview
 
 Inspect autoheal status and learn the slash command surface. Read-only:

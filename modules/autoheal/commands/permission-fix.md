@@ -1,3 +1,6 @@
+---
+description: Inspect one permission-friction event, list pending proposals, or apply a proposed fix.
+---
 # /permission-fix - Inspect Recent Friction and Apply Targeted Fixes
 
 Surface a single permission-friction event (or list pending proposals)

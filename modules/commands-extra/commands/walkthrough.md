@@ -1,3 +1,6 @@
+---
+description: Guide a task one step at a time, waiting for confirmation before each next step.
+---
 # /walkthrough - Step-by-Step Guide Mode
 
 Enter guided walkthrough mode where Claude presents one step at a time and waits for confirmation before advancing.

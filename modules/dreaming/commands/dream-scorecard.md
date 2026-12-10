@@ -1,3 +1,6 @@
+---
+description: Render a weekly scorecard of memory read-path signals.
+---
 # /dream-scorecard - Weekly Observability Scorecard
 
 Render a deterministic weekly scorecard over the memory system's read-path

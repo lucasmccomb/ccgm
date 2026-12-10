@@ -1,3 +1,6 @@
+---
+description: Print the autoheal digest for today or a past date.
+---
 # /autoheal-digest - Render an Autoheal Digest
 
 Print the markdown digest for today (default) or a specific past date.
