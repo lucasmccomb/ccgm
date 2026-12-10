@@ -369,21 +369,62 @@ def _git(args: list[str], cwd: Path, env: dict) -> None:
                    stdin=subprocess.DEVNULL)
 
 
-def check_arm_dir(arm: Path) -> None:
+PERMISSIVE_MODES = ("bypassPermissions", "dontAsk", "acceptEdits")
+SECRET_ENV_RE = re.compile(r"(_API_KEY|_TOKEN)$")
+
+
+def _load_settings(path: Path) -> dict | None:
+    try:
+        body = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def check_arm_dir(arm: Path, unsafe: bool = False) -> None:
     settings = Path(arm) / "settings.json"
     if settings.exists():
         real, root = settings.resolve(), Path(arm).resolve()
         if root != real and root not in real.parents:
             raise EvalError(f"arm {arm}: settings.json resolves outside the arm directory ({real.parent}); "
                             "copy the file into the arm directory first")
+        body = _load_settings(settings) or {}
+        modes = {body.get("defaultMode"), (body.get("permissions") or {}).get("defaultMode")}
+        bad = sorted(m for m in modes if m in PERMISSIVE_MODES)
+        if bad and not unsafe:
+            raise EvalError(f"arm {arm}: settings.json sets defaultMode {bad[0]!r}, which overrides the safe "
+                            "permission mode; remove it or pass --unsafe-skip-permissions")
+
+
+def strip_permission_overrides(config_dir: Path) -> None:
+    """Safe mode: the copied arm settings.json keeps its hooks but loses every key that
+    would widen what a trial may do. Malformed JSON is left for the canary to reject."""
+    path = Path(config_dir) / "settings.json"
+    body = _load_settings(path) if path.is_file() else None
+    if body is None:
+        return
+    perms = body.get("permissions")
+    if isinstance(perms, dict):
+        for key in ("allow", "defaultMode", "additionalDirectories"):
+            perms.pop(key, None)
+    for key in ("defaultMode", "additionalDirectories"):
+        body.pop(key, None)
+    path.write_text(json.dumps(body, indent=2), encoding="utf-8")
+
+
+def strip_scaffold_settings(work: Path) -> None:
+    """A case scaffold must not carry project settings that could widen permissions."""
+    for path in (Path(work) / ".claude").glob("settings*.json"):
+        path.unlink()
 
 
 class Sandbox:
     """root/{home/.claude, work, tmp, canary.marker}: a clean git repo and a temp HOME."""
 
     def __init__(self, parent_env: dict, driver, arm_config: Path | None, case: Case | None):
+        unsafe = bool(getattr(driver, "unsafe", False))
         if arm_config is not None:
-            check_arm_dir(arm_config)
+            check_arm_dir(arm_config, unsafe)
         self.root = Path(tempfile.mkdtemp(prefix="ccgm-eval-"))
         self.home, self.work, self.tmp = self.root / "home", self.root / "work", self.root / "tmp"
         self.config = self.home / ".claude"
@@ -396,8 +437,11 @@ class Sandbox:
             # into the live install it points at.
             shutil.copytree(arm_config, self.config, dirs_exist_ok=True, symlinks=False,
                             ignore_dangling_symlinks=True)
+        if arm_config is not None and not unsafe:
+            strip_permission_overrides(self.config)
         self.canary_ok = driver.install_canary(self.config, self.marker)
-        env = {k: parent_env[k] for k in ENV_ALLOWLIST if k in parent_env}
+        # Only the driver's own auth variables pass; any other *_API_KEY or *_TOKEN is dropped.
+        env = {k: parent_env[k] for k in ENV_ALLOWLIST if k in parent_env and not SECRET_ENV_RE.search(k)}
         env.update({k: parent_env[k] for k in driver.auth_env if parent_env.get(k)})
         env.update(GIT_ENV)
         env.update({"HOME": str(self.home), "CLAUDE_CONFIG_DIR": str(self.config), "CCGM_HOME": str(self.config),
@@ -409,6 +453,7 @@ class Sandbox:
         _git(["init", "-q", "-b", "main"], self.work, env)
         if scaffold and scaffold.is_dir():
             shutil.copytree(scaffold, self.work, dirs_exist_ok=True, symlinks=True)
+            strip_scaffold_settings(self.work)
         _git(["add", "-A"], self.work, env)
         _git(["commit", "-q", "--allow-empty", "--no-verify", "-m", "base"], self.work, env)
 
