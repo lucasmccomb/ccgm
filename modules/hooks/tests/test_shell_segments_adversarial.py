@@ -513,6 +513,30 @@ ROUND23 = [
     *both_modes("unknown-C-tilde-user-commit-guard", "git -C ~nobody/r commit -m x", "main", AT_LEAST_ASK, "deny", via="guard"),
     *both_modes("unknown-C-backtick-commit-dispatch", "git -C `pwd` commit -m x", "main", AT_LEAST_ASK, "deny", via="dispatch"),
 ]
+# 24. Capped segments: continuations joined, every token scanned for a
+#     policy subcommand, an unknown one asks (denies in bypass). Every
+#     `-C` counts. An unknown repo or message file fails closed.
+ROUND24 = [
+    *both_modes("capped-pad-commit-main-dispatch", "git " + "a" * 20_000 + " commit -m x", "main", AT_LEAST_ASK, "deny", via="dispatch"),
+    *both_modes("capped-pad-commit-main-guard", "git " + "a" * 20_000 + " commit -m x", "main", AT_LEAST_ASK, "deny", via="guard"),
+    *both_modes("capped-quoted-pad-commit-main", "git " + chr(34) + "a" * 20_000 + chr(34) + " commit -m x", "main", AT_LEAST_ASK, "deny"),
+    *both_modes("capped-cont-commit-main", "gi" + chr(92) + chr(10) + "t " + "a" * 20_000 + " com" + chr(92) + chr(10) + "mit -m x", "main", AT_LEAST_ASK, "deny"),
+    *both_modes("capped-pad-unknown-sub-main", "git " + "a" * 20_000 + " frobnicate", "main", AT_LEAST_ASK, "deny"),
+    *both_modes("capped-pad-force-delete", "git " + "a" * 20_000 + " branch -D feat-x", "feat", AT_LEAST_ASK, "deny", via="dispatch"),
+    *both_modes("two-C-unknown-last-guard", 'git -C a -C "$D" commit -m x', "main", AT_LEAST_ASK, "deny", via="guard"),
+    *both_modes("two-C-unknown-first-guard", 'git -C "$D" -C a commit -m x', "main", AT_LEAST_ASK, "deny", via="guard"),
+    *both_modes("two-C-unknown-first-dispatch", 'git -C "$D" -C a commit -m x', "main", AT_LEAST_ASK, "deny", via="dispatch"),
+    row("unknown-C-missing-file-trailer", 'git -C "$D" commit -F missing.txt -m "x\n\nCo-Authored-By: Claude <noreply@anthropic.com>"', "feat", "deny", via="dispatch", why="attribution"),
+    row("unknown-C-missing-file-trailer-bypass", 'git -C "$D" commit -F missing.txt -m "x\n\nCo-Authored-By: Claude <noreply@anthropic.com>"', "feat", "deny", via="dispatch", mode=BYPASS, why="attribution"),
+    row("trailer-option-missing-file", 'git commit -F missing.txt --trailer "Co-Authored-By: Claude <noreply@anthropic.com>"', "feat", "deny", via="dispatch", why="attribution"),
+    row("trailer-option-missing-file-bypass", 'git commit -F missing.txt --trailer "Co-Authored-By: Claude <noreply@anthropic.com>"', "feat", "deny", via="dispatch", mode=BYPASS, why="attribution"),
+    *both_modes("unreadable-message-file", "git commit -F /nonexistent-dir/msg.txt", "feat", AT_LEAST_ASK, "deny", via="dispatch"),
+    *both_modes("unknown-C-readonly-branch", 'git -C "$D" branch --show-current', "feat", ("allow", "ask"), ("allow", "ask"), via="dispatch"),
+    *both_modes("unknown-C-readonly-status", 'git -C "$D" status --short', "feat", ("allow", "ask"), ("allow", "ask"), via="dispatch"),
+    *both_modes("unknown-C-readonly-restore-staged", 'git -C "$D" restore --staged x', "feat", ("allow", "ask"), ("allow", "ask"), via="dispatch"),
+    *both_modes("unknown-C-readonly-clean-dry", 'git -C "$D" clean -n', "feat", ("allow", "ask"), ("allow", "ask"), via="dispatch"),
+    *both_modes("unknown-C-reset-keep", 'git -C "$D" checkout -- .', "feat", AT_LEAST_ASK, "deny", via="dispatch"),
+]
 # Each hook call in a CAPS row must finish inside this bound (seconds).
 HOOK_BOUND = 1.0
 # Lexer-level shapes; each must return within the wall-clock bound.
@@ -614,6 +638,9 @@ class Test01AdversarialRows(tc.TableCase):
 
     def test_round23_rows(self):
         self.check_rows(ROUND23)
+
+    def test_round24_rows(self):
+        self.check_rows(ROUND24)
 
     def test_one_quote_parser_and_git_config(self):
         self.check_rows(ONE_QUOTE)

@@ -135,6 +135,10 @@ def git_workflow_check(data: dict) -> "hd.Result":
     try:
         with redirect_stderr(buf):
             egw.evaluate_segment(command, data.get("cwd"))
+    except egw.Uncertain as exc:
+        # Undecidable now: ask, or hard-block in bypass mode (fail closed).
+        bypass = data.get("permission_mode") == "bypassPermissions"
+        return hd.Result(hd.HARD_BLOCK if bypass else hd.ASK, str(exc))
     except SystemExit as exc:
         if exc.code == 2:
             return hd.Result(hd.HARD_BLOCK, buf.getvalue().rstrip("\n"))

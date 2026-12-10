@@ -98,6 +98,7 @@ __all__ = [
     "segment_words",
     "git_command",
     "static_path",
+    "capped_git_subcommands",
 ]
 
 _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
@@ -617,8 +618,10 @@ def segment_words(segment: str) -> tuple | None:
 # without a word naming it is read from the first of these (git_command).
 _GIT_POLICY_SUBCOMMANDS = frozenset({
     "add", "am", "apply", "branch", "checkout", "cherry-pick", "clean",
-    "commit", "merge", "mv", "pull", "push", "rebase", "reset", "restore",
-    "revert", "rm", "stash", "switch", "tag",
+    "commit", "filter-branch", "gc", "merge", "mv", "notes", "prune", "pull",
+    "push", "rebase", "reflog", "replace", "reset", "restore", "revert", "rm",
+    "stage", "stash", "switch", "symbolic-ref", "tag", "update-index",
+    "update-ref", "worktree",
 })
 _UNKNOWN_PATH = re.compile(r"[$`*?\[{]|^~[^/]")
 
@@ -629,19 +632,40 @@ def static_path(value: str | None) -> bool:
     return value is not None and not _UNKNOWN_PATH.search(value)
 
 
+def _coarse_tokens(segment: str) -> list[str]:
+    """Whitespace words of a capped segment, continuations joined first,
+    quotes and backslashes removed."""
+    text = _join_continuations(segment)[0]
+    return [re.sub(r"[\"'\\]", "", t) for t in re.findall(r"\S+", text)]
+
+
 def _coarse_git_command(segment: str) -> tuple[list[str], list[str]] | None:
-    """git_command for a segment past a lexer cap: whitespace words with
-    quotes and backslashes removed, argv from the first word naming git. If
-    no word names git but the text holds `git`, a git command whose
-    subcommand is the first word that is one the hooks act on."""
-    tokens = [re.sub(r"[\"'\\]", "", t) for t in re.findall(r"\S+", segment)]
-    for k, token in enumerate(tokens):
-        if token.rsplit("/", 1)[-1] == "git":
-            return [], tokens[k:]
-    if "git" not in segment:
+    """git_command for a segment past a lexer cap. Padding can sit anywhere,
+    so the subcommand is not read by position: argv is `git`, the `-C`
+    options seen after the first word naming git, then everything from the
+    first word that is a subcommand the hooks act on. None when the text
+    does not mention git."""
+    tokens = _coarse_tokens(segment)
+    if not any("git" in t for t in tokens):
         return None
-    at = next((k for k, t in enumerate(tokens) if t in _GIT_POLICY_SUBCOMMANDS), len(tokens))
-    return [], ["git", *tokens[at:]]
+    start = next((k for k, t in enumerate(tokens) if t.rsplit("/", 1)[-1] == "git"), 0)
+    rest = tokens[start:]
+    dirs = [x for k, t in enumerate(rest[:-1]) if t == "-C" for x in ("-C", rest[k + 1])]
+    at = next((k for k, t in enumerate(rest) if t in _GIT_POLICY_SUBCOMMANDS), len(rest))
+    return [], ["git", *dirs, *rest[at:]]
+
+
+def capped_git_subcommands(segment: str) -> list[str] | None:
+    """For a segment past the lexer's cap that mentions git: every word that
+    is a git subcommand a policy hook acts on (possibly none, which callers
+    treat as an unknown mutation). None when the segment is not capped or
+    does not mention git."""
+    if segment_words(segment) is not None:
+        return None
+    tokens = _coarse_tokens(segment)
+    if not any("git" in t for t in tokens):
+        return None
+    return [t for t in tokens if t in _GIT_POLICY_SUBCOMMANDS]
 
 
 def git_command(segment: str) -> tuple[list[str], list[str]] | None:

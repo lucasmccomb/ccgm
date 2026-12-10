@@ -86,6 +86,7 @@ sys.path.append(str(Path(__file__).resolve().parents[2] / "hooks" / "lib"))
 try:
     from shell_segments import (
         advisory_decision,
+        capped_git_subcommands,
         git_command,
         leading_assignments,
         policy_segments,
@@ -94,6 +95,9 @@ try:
         static_path,
     )
 except ImportError:  # plugin install without the hooks module
+
+    def capped_git_subcommands(segment: str) -> list[str] | None:
+        return None
 
     def static_path(value: str | None) -> bool:
         return value is not None and not re.search(r"[$`*?\[{]|^~[^/]", value)
@@ -409,25 +413,52 @@ def _mutation(segment: str) -> list[tuple[str, str | None]]:
         return found
     tokens = command[1]
     i = 1
-    c_path: str | None = None
+    dirs: list[str] = []  # every -C, in order
     while i < len(tokens):
         tok = tokens[i]
         if tok in _GIT_FLAGS_WITH_ARG and i + 1 < len(tokens):
             if tok == "-C":
-                c_path = tokens[i + 1].strip("'\"")
+                dirs.append(tokens[i + 1])
             i += 2
             continue
         if tok.startswith("-C") and len(tok) > 2:
-            c_path = tok[2:].strip("'\"")
+            dirs.append(tok[2:])
             i += 1
             continue
         if tok.startswith("-"):
             i += 1
             continue
         break
+    c_path = _compose_dirs(dirs)
+    capped = capped_git_subcommands(segment)
+    if capped is not None:
+        # Past the lexer's cap the words cannot be read by position: every
+        # mutating subcommand seen counts, and none seen at all is unknown.
+        hits = [s for s in dict.fromkeys(capped) if s in MUTATING_GIT_SUBCOMMANDS]
+        if not capped:
+            hits = [UNKNOWN_SUBCOMMAND]
+        return [(s, c_path) for s in hits]
     if i < len(tokens) and tokens[i] in MUTATING_GIT_SUBCOMMANDS:
         found.append((tokens[i], c_path))
     return found
+
+
+# The subcommand of a capped segment that mentions git but names none the
+# hooks know: asks outside bypass mode, blocks in it.
+UNKNOWN_SUBCOMMAND = "<unknown subcommand>"
+
+
+def _compose_dirs(dirs: list[str]) -> str | None:
+    """The directory several `-C` options name, each relative to the one
+    before (as git reads them). The first path not known before the command
+    runs is returned as is, so _violation fails closed on it."""
+    path: str | None = None
+    for d in dirs:
+        if not static_path(d):
+            return d
+        d = os.path.expanduser(d)
+        path = d if path is None or os.path.isabs(d) else os.path.join(path, d)
+    return path
 
 
 def _violation(c_path: str | None, cwd: str) -> tuple[str, str] | None:
@@ -495,9 +526,12 @@ def main() -> None:
     if tool_name == "Bash":
         command = tool_input.get("command", "") or ""
         blocking, advisory = git_mutations(command)
+        bypass = data.get("permission_mode") == "bypassPermissions"
         for subcommand, c_path in blocking:
             violation = _violation(c_path, cwd)
-            if violation:
+            if violation and subcommand == UNKNOWN_SUBCOMMAND and not bypass:
+                ask(f"`git` ({subcommand})", *violation)
+            elif violation:
                 deny(f"`git {subcommand}`", *violation)
         if advisory_decision(data.get("permission_mode") == "bypassPermissions"):
             for subcommand, c_path in advisory:
