@@ -6,7 +6,7 @@ set -uo pipefail
 #
 #   - permissions.defaultMode is one of the six documented values
 #   - the installer prompt offers only documented values
-#   - ~/.claude/bin reaches PATH through the settings env block
+#   - ~/.claude/bin reaches PATH through a SessionStart hook, never env.PATH
 #   - no deny entry names a command that does not exist (Bash(DROP:*))
 #
 # #1199 already normalizes defaultMode and picks bypassPermissions as the
@@ -114,29 +114,57 @@ else
   ok "start.sh offers no 'ask' prompt option"
 fi
 
-echo "--- ~/.claude/bin reaches PATH through the env block ---"
+echo "--- ~/.claude/bin reaches PATH through a SessionStart hook ---"
+# An env.PATH entry replaces the user's PATH (Claude Code copies env values as
+# written and expands no $PATH), which hides nvm, ~/.local/bin and the rest.
+# The documented way to extend PATH is a SessionStart hook that appends an
+# export line to $CLAUDE_ENV_FILE. The installer must register such a hook and
+# write no env.PATH.
 install_into path
-path_value="$(jq -r '.env.PATH // empty' "$(S)")"
-if [ -z "$path_value" ]; then
-  fail "settings.json has no env.PATH, so bare ccgm-* tool calls fail (#1163)"
+if jq -e '.env.PATH // empty' "$(S)" >/dev/null 2>&1 && [ -n "$(jq -r '.env.PATH // empty' "$(S)")" ]; then
+  fail "settings.json holds env.PATH, which replaces the user's PATH"
 else
-  if printf '%s' "$path_value" | tr ':' '\n' | grep -qx "$HOME/.claude/bin"; then
-    ok "env.PATH lists \$HOME/.claude/bin"
-  else
-    fail "env.PATH does not list $HOME/.claude/bin (value: $path_value)"
+  ok "settings-only install writes no env.PATH"
+fi
+# The hook may live in any module, so install a real preset and look through it.
+ROOT_REAL="$REPO_ROOT"
+HOME="$WORK/path-full/home"
+export HOME
+mkdir -p "$HOME/.claude"
+env CCGM_NON_INTERACTIVE=1 CCGM_USERNAME=testuser CCGM_CODE_DIR="$HOME/code" CCGM_TIMEZONE=UTC \
+  bash "$ROOT_REAL/start.sh" --preset standard --scope global --link </dev/null >"$WORK/install-full.log" 2>&1 \
+  && ok "standard preset installs in a temp home" || fail "standard preset installs in a temp home"
+if [ -n "$(jq -r '.env.PATH // empty' "$(S)")" ]; then
+  fail "standard preset writes env.PATH"
+else
+  ok "standard preset writes no env.PATH"
+fi
+
+SENTINEL="$WORK/sentinel-bin"
+mkdir -p "$SENTINEL"
+found=0
+while IFS= read -r cmd; do
+  expanded="${cmd//\$HOME/$HOME}"
+  script="${expanded##* }"
+  script="${script//\"/}"
+  [ -f "$script" ] && grep -q CLAUDE_ENV_FILE "$script" || continue
+  found=$((found + 1))
+  envfile="$WORK/claude-env-$found"
+  : > "$envfile"
+  CLAUDE_ENV_FILE="$envfile" PATH="$SENTINEL:/usr/bin:/bin" bash -c "$cmd" </dev/null >/dev/null 2>&1
+  if [ ! -s "$envfile" ]; then
+    fail "SessionStart hook ($script) wrote nothing to CLAUDE_ENV_FILE"
+    continue
   fi
-  # Claude Code does not expand $PATH inside env values, so the system
-  # directories must be spelled out. A PATH of only .claude/bin would hide git.
-  if printf '%s' "$path_value" | tr ':' '\n' | grep -qx '/usr/bin'; then
-    ok "env.PATH keeps /usr/bin"
-  else
-    fail "env.PATH drops /usr/bin (value: $path_value)"
-  fi
-  if printf '%s' "$path_value" | grep -q '__HOME__\|\$HOME\|\$PATH'; then
-    fail "env.PATH holds an unexpanded variable (value: $path_value)"
-  else
-    ok "env.PATH holds no unexpanded variable"
-  fi
+  resulting="$( PATH="$SENTINEL:/usr/bin:/bin"; . "$envfile"; printf '%s' "$PATH" )"
+  first="${resulting%%:*}"
+  if [ "$first" = "$HOME/.claude/bin" ]; then ok "env file puts \$HOME/.claude/bin first on PATH"
+  else fail "env file leaves '$first' first on PATH, expected $HOME/.claude/bin"; fi
+  case ":$resulting:" in *":$SENTINEL:"*) ok "env file keeps the existing PATH entries" ;;
+    *) fail "env file drops the existing PATH (sentinel directory missing from: $resulting)" ;; esac
+done < <(jq -r '.hooks.SessionStart[]?.hooks[]?.command' "$(S)")
+if [ "$found" -eq 0 ]; then
+  fail "no registered SessionStart hook writes to CLAUDE_ENV_FILE, so bare ccgm-* calls fail (#1163)"
 fi
 
 echo "--- deny entries name real commands ---"

@@ -103,6 +103,70 @@ check_mode() {
 check_mode link --link
 check_mode copy ""
 
+# cmd_exact <command>: how many registrations hold exactly this command.
+cmd_exact() {
+  jq --arg s "$1" '[.hooks[]?[]?.hooks[]?.command | select(. == $s)] | length' "$HOME/.claude/settings.json"
+}
+
+# expect_exact <label> <command> <count>
+expect_exact() {
+  local n
+  n="$(cmd_exact "$2")"
+  [ "$n" = "$3" ] && ok "$1" || fail "$1 (found $n of: $2, expected $3)"
+}
+
+echo "--- Foreign hooks are never pruned ---"
+new_home foreign
+root="$WORK/foreign/root"
+mini_root_build "$REPO_ROOT" "$root"
+mini_root_install "$root" --link >"$WORK/foreign/install1.log" 2>&1
+H='$HOME/.claude/hooks'
+printf '#!/bin/sh\n' > "$HOME/.claude/hooks/my hook.py"
+printf '#!/bin/sh\n' > "$HOME/.claude/hooks/my other.py"
+printf '#!/bin/sh\n' > "$HOME/.claude/hooks/notify.sh"
+# Two scripts whose names hold a space and share the prefix "my ".
+add_hook Stop "" "sh \"$H/my hook.py\""
+add_hook Stop "" "sh \"$H/my other.py\""
+# One script, two argument lists: two registrations.
+add_hook Stop "" "$H/notify.sh success"
+add_hook Stop "" "$H/notify.sh failure"
+# A project-level hooks directory is not the install directory.
+add_hook Stop "" 'python3 $CLAUDE_PROJECT_DIR/.claude/hooks/fx-c.py'
+# CCGM's script under a matcher CCGM never wrote.
+add_hook PreToolUse Edit 'python3 $HOME/.claude/hooks/fx-a.py'
+# The one real duplicate: the same script with and without the interpreter.
+add_hook PreToolUse Bash '$HOME/.claude/hooks/fx-c.py'
+
+mini_root_write_module "$root" a b c
+mini_root_install "$root" --link >"$WORK/foreign/install2.log" 2>&1 \
+  && ok "foreign: update exits 0" || fail "foreign: update exits 0"
+
+expect_exact "foreign: 'my hook.py' survives" "sh \"$H/my hook.py\"" 1
+expect_exact "foreign: 'my other.py' survives" "sh \"$H/my other.py\"" 1
+expect_exact "foreign: notify.sh success survives" "$H/notify.sh success" 1
+expect_exact "foreign: notify.sh failure survives" "$H/notify.sh failure" 1
+expect_exact "foreign: \$CLAUDE_PROJECT_DIR hook survives" 'python3 $CLAUDE_PROJECT_DIR/.claude/hooks/fx-c.py' 1
+n="$(jq '[.hooks.PreToolUse[]? | select(.matcher == "Edit") | .hooks[]?.command | select(contains("fx-a.py"))] | length' "$HOME/.claude/settings.json")"
+[ "$n" = "1" ] && ok "foreign: CCGM script under the Edit matcher survives" \
+  || fail "foreign: CCGM script under the Edit matcher survives (found $n)"
+n="$(jq '[.hooks.PreToolUse[]? | select(.matcher == "Bash") | .hooks[]?.command | select(test("fx-c\\.py$"))] | length' "$HOME/.claude/settings.json")"
+[ "$n" = "1" ] && ok "foreign: interpreter-prefix spellings of fx-c collapse to one" \
+  || fail "foreign: interpreter-prefix spellings of fx-c collapse to one (found $n)"
+expect_exact "foreign: the module's own fx-a Bash registration stays" 'python3 $HOME/.claude/hooks/fx-a.py' 1
+
+echo "--- Changed hook arguments replace the old command ---"
+new_home args
+root="$WORK/args/root"
+mini_root_build "$REPO_ROOT" "$root"
+mini_root_install "$root" --link >"$WORK/args/install1.log" 2>&1
+sed -i.bak 's|fx-a.py"|fx-a.py --strict"|' "$root/modules/fx-guard/settings.partial.json" && rm -f "$root/modules/fx-guard/settings.partial.json.bak"
+mini_root_install "$root" --link >"$WORK/args/install2.log" 2>&1 \
+  && ok "args: update exits 0" || fail "args: update exits 0"
+expect_exact "args: the new command is registered" 'python3 $HOME/.claude/hooks/fx-a.py --strict' 1
+expect_exact "args: the old command is gone" 'python3 $HOME/.claude/hooks/fx-a.py' 0
+n="$(cmd_count fx-a.py)"
+[ "$n" = "1" ] && ok "args: fx-a has exactly one registration" || fail "args: fx-a has exactly one registration (found $n)"
+
 echo "--- Prune on the legacy install fixture ---"
 FIX="$REPO_ROOT/tests/fixtures/legacy-install/home"
 if [ ! -d "$FIX/.claude" ]; then
