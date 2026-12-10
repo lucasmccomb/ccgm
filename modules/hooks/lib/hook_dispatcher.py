@@ -138,6 +138,10 @@ class Result:
     decision: str = PASS
     reason: str = ""
     advisory: str = ""
+    # A rewritten Bash command. Sent as updatedInput only when the final
+    # verdict is allow or ask (or pass in bypass mode), so a rewrite never
+    # approves a command nothing else approved.
+    updated_command: str = ""
 
     def __post_init__(self) -> None:
         if self.decision not in DECISION_RANK:
@@ -225,7 +229,8 @@ class Manifest:
         return sorted(self.checks, key=lambda c: c.priority)
 
 
-def _emit_and_exit(decision: str, reason: str) -> None:
+def _emit_and_exit(decision: str, reason: str, updated_input: Optional[dict] = None,
+                   bypass: bool = False) -> None:
     """Emit a decision through the hook_utils primitives and terminate.
 
     hard_block → exit 2 (bypass-proof). deny/allow/ask → JSON on stdout,
@@ -234,6 +239,12 @@ def _emit_and_exit(decision: str, reason: str) -> None:
     """
     if decision == HARD_BLOCK:
         hook_utils.hard_block(reason or "hard-blocked")
+    if updated_input is not None:
+        if decision in (ALLOW, ASK):
+            hook_utils.emit_decision(decision, reason, updated_input)
+        if decision == PASS and bypass:
+            # Bypass mode already allows the command; the rewrite adds nothing.
+            hook_utils.emit_decision(ALLOW, "command rewritten by a hook", updated_input)
     if decision in (ALLOW, DENY, ASK):
         hook_utils.emit_decision(decision, reason)
     # PASS: no output, exit 0.
@@ -283,8 +294,12 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
     def runnable(check: "Check") -> bool:
         return check.matches(data) and not (bypass and not check.runs_in_bypass)
 
+    rewritten = [""]
+
     def run(check: "Check", unit: dict) -> "Result":
         result = check.handler(unit)
+        if result.updated_command:
+            rewritten[0] = result.updated_command
         if result.advisory:
             sys.stderr.write(result.advisory.rstrip("\n") + "\n")
             sys.stderr.flush()
@@ -337,4 +352,7 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
             if result.decision != PASS and _stricter(result.decision, chain_decision):
                 chain_decision, chain_reason = result.decision, result.reason
 
-    _emit_and_exit(chain_decision or PASS, chain_reason)
+    updated_input = None
+    if rewritten[0]:
+        updated_input = {**(data.get("tool_input") or {}), "command": rewritten[0]}
+    _emit_and_exit(chain_decision or PASS, chain_reason, updated_input, bypass)

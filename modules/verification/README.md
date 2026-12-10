@@ -25,7 +25,7 @@ Covers tests, linting, builds, bug fixes, deployments, and type checking. Preven
 mkdir -p ~/.claude/rules
 cp rules/verification.md ~/.claude/rules/verification.md
 cp rules/config-change-detection.md ~/.claude/rules/config-change-detection.md
-mkdir -p ~/.claude/bin && cp bin/ccgm-verify-baseline ~/.claude/bin/ && chmod +x ~/.claude/bin/ccgm-verify-baseline
+mkdir -p ~/.claude/bin && cp bin/ccgm-verify-baseline ~/.claude/bin/ && cp bin/ccgm-verify-stamps ~/.claude/bin/ && chmod +x ~/.claude/bin/ccgm-verify-baseline ~/.claude/bin/ccgm-verify-stamps
 mkdir -p ~/.claude/commands ~/.claude/lib
 cp commands/verify-setup.md ~/.claude/commands/verify-setup.md
 cp lib/verify-setup-platforms.md ~/.claude/lib/verify-setup-platforms.md
@@ -50,3 +50,4 @@ cp lib/verify-setup-platforms.md ~/.claude/lib/verify-setup-platforms.md
 | `commands/verify-setup.md` | `/verify-setup`: detect the platform, write and stress-test the repo's `verify` skill |
 | `lib/verify-setup-platforms.md` | Per-platform templates (web, backend, CLI, iOS/Android/desktop) that `/verify-setup` reads on demand |
 | `bin/ccgm-verify-baseline` | Records which checks fail before work starts, then gates on new failures by exit code (0 none new, 1 new, 2 setup error). Checks come from `--check NAME=COMMAND`, `package.json` scripts, or `.ccgm-verify.json`. The baseline lives in the repo's git directory, per worktree. Failures are compared by test identifier when the output matches vitest/jest, pytest, bats or `FAIL:` formats, otherwise by exit code only. |
+| `bin/ccgm-verify-stamps` | Lists commits whose `Verified:` trailer is `none` or missing (`--repo PATH`, `--since DATE`) and summarizes the gate log, including how many commits would be blocked. The trailer and the log come from the commit verification hook in the `hooks` module; see its README. |
