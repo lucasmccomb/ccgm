@@ -33,11 +33,13 @@ delimiter word, an unmatched `$((`, a stray `)`, a `case` statement, or a
 `(` inside a word that is not an array, an extended glob or a function
 header.
 When in doubt the lexer reports ambiguity. A heredoc or pipe is certain only
-when it feeds a known data reader, judged on its whole argv and per heredoc:
-`cat`, `grep`, `jq`, `head`, `tail`, `wc`, `sort`, `uniq` or `tee` without an
-option that runs a program or reads a named file, `git commit -F -` with no
-global options, or `gh pr|issue create|edit|comment --body-file -`, with no
-redirection except to a plain file. Anything else makes it ambiguous.
+when it feeds a known data reader, judged per heredoc on its whole argv
+against a strict allowlist: `cat`, `grep`, `jq`, `head`, `tail`, `wc`, `sort`,
+`uniq` or `tee` with only their listed options (_READER_FLAGS),
+`git commit -F -` with no global options, or
+`gh pr|issue create|edit|comment --body-file -`. Every word must be safe
+characters or quoted text with no `$`, and any redirection must go to a plain
+file. Anything else makes it ambiguous.
 A `(` inside a word is certain only as `name=(` (an array) at command start.
 A caller must not auto-allow an ambiguous command. Input longer than
 MAX_LENGTH or nested deeper than MAX_DEPTH is not lexed at all: it comes
@@ -97,13 +99,20 @@ _WRAPPER_VALUE_OPTS = frozenset({"-u", "-g", "-n", "-I", "-P", "-L", "-d", "-s",
 _DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
 # Commands known to read a heredoc or pipe as data. Anything else fed by one
 # makes the command ambiguous (python3 and gh and git only in the forms below).
-# `uniq` is here because the protected allow table pipes into it.
-_STDIN_READERS = frozenset({"cat", "grep", "jq", "head", "tail", "wc", "sort", "uniq", "tee"})
-# Reader options that run a program or read files named elsewhere.
-_READER_UNSAFE_LONG = (
-    "--compress-program", "--files0-from", "--file", "--from-file", "--rawfile",
-    "--slurpfile", "--library-path", "--exclude-from",
-)
+# Known stdin readers and the only options each may take (strict allowlist;
+# no abbreviations). `sort` and `uniq` stay, option-limited, because the
+# protected allow table pipes `grep | sort | uniq -c`.
+_READER_FLAGS = {
+    "cat": frozenset({"-n"}),
+    "head": frozenset(),
+    "tail": frozenset(),
+    "wc": frozenset({"-l", "-w", "-c"}),
+    "grep": frozenset({"-i", "-v", "-n", "-c", "-E", "-F", "-q"}),
+    "jq": frozenset({"-r", "-c", "-e"}),
+    "tee": frozenset(),
+    "sort": frozenset({"-n", "-r", "-u"}),
+    "uniq": frozenset({"-c", "-d", "-u", "-i"}),
+}
 _GH_BODY_COMMANDS = frozenset({
     ("pr", "create"), ("pr", "edit"), ("pr", "comment"),
     ("issue", "create"), ("issue", "edit"), ("issue", "comment"),
@@ -280,53 +289,86 @@ def _consumer(raw: str) -> str:
     return "shell" if name.rsplit("/", 1)[-1] in _SHELLS else "other"
 
 
+# A reader-segment word: safe characters, single-quoted text, or
+# double-quoted text with no `$`, backtick, backslash or `!`.
+_SAFE_WORD = re.compile(r"""(?:[A-Za-z0-9_./=:@%+,-]|'[^']*'|"[^"$`\\!]*")+""")
+_READER_TOKEN = re.compile(r"""\s+|(?P<op>\d*(?:<<-?|>>|>\||<|>))|(?P<word>""" + _SAFE_WORD.pattern + ")")
+
+
 def _reader_argv(raw: str) -> list[str] | None:
     """The argv of the command in `raw`, or None if anything about it is in
-    doubt: a quoting error, a substitution or `(` in a word, an operator, or a
-    redirection to anything but a plain file. Heredoc operators are skipped."""
-    try:
-        lexer = shlex.shlex(_clean(raw), posix=True, punctuation_chars="<>|&;")
-        lexer.whitespace_split = True
-        lexer.commenters = ""
-        tokens = list(lexer)
-    except ValueError:
-        return None
-    argv: list[str] = []
+    doubt: a word outside _SAFE_WORD (`$`, globs, braces, `~`, substitutions),
+    an operator, or a redirection to anything but a plain file. Heredoc
+    operators and their delimiters are skipped."""
+    text = _clean(raw)
+    tokens: list[tuple[str, str]] = []
     i = 0
-    while i < len(tokens):
-        tok = tokens[i]
-        if any(c in tok for c in "(`") or "$(" in tok:
+    while i < len(text):
+        m = _READER_TOKEN.match(text, i)
+        if not m:
             return None
-        if tok and set(tok) <= set("<>|&;"):
-            target = tokens[i + 1] if i + 1 < len(tokens) else ""
-            if tok in ("<<", "<<-"):
-                i += 2  # the heredoc operator and its delimiter word
-                continue
-            if tok not in ("<", ">", ">>", ">|", "<<<") or not target or set(target) & set("<>|&;$`("):
-                return None
-            i += 2
+        if m.group("op"):
+            tokens.append(("op", m.group("op").lstrip("0123456789")))
+        elif m.group("word"):
+            tokens.append(("word", re.sub(r"""'([^']*)'|"([^"]*)\"""", lambda q: q.group(1) or q.group(2) or "", m.group("word"))))
+        i = m.end()
+    argv: list[str] = []
+    k = 0
+    while k < len(tokens):
+        kind, tok = tokens[k]
+        if kind == "op":
+            if k + 1 >= len(tokens) or tokens[k + 1][0] != "word" or tok == "<":
+                return None  # `<` would replace the heredoc or pipe as stdin
+            k += 2
             continue
         argv.append(tok)
-        i += 1
+        k += 1
     while argv and _ASSIGNMENT_RE.match(argv[0]):
         argv.pop(0)
     return argv
 
 
+def _reader_args_ok(name: str, args: list[str]) -> bool:
+    """Each reader's allowed options; anything else, abbreviations included,
+    fails. Positional arguments may not start with `-`."""
+    flags = _READER_FLAGS[name]
+    positional = 0
+    k = 0
+    while k < len(args):
+        arg = args[k]
+        if arg in flags:
+            k += 1
+        elif name in ("head", "tail") and (re.fullmatch(r"-n\d+|-\d+", arg) or (
+                arg == "-n" and k + 1 < len(args) and args[k + 1].isdigit())):
+            k += 2 if arg == "-n" else 1
+        elif name == "grep" and arg == "-e" and k + 1 < len(args):
+            k += 2
+        elif arg.startswith("-") and arg != "-":
+            return False
+        else:
+            positional += 1
+            k += 1
+    if name == "jq":
+        return positional == 1  # one filter, no files
+    if name == "tee":
+        return positional <= 1
+    if name == "sort":
+        return positional == 0
+    return True
+
+
 def _safe_reader(raw: str) -> bool:
     """True if the command in `raw` reads stdin only as data.
 
-    The whole argv is checked: a reader in _STDIN_READERS with no option that
-    runs a program or reads a file named elsewhere, `git commit` (no global
-    options) with `-F -` or `--file=-`, or a _GH_BODY_COMMANDS subcommand
-    with `--body-file -`. Wrappers, shells and anything else are not safe.
+    Strict allowlist on the whole argv: a reader in _READER_FLAGS with only
+    its listed options; `git commit` (no global options) with `-F -` or
+    `--file=-`; a _GH_BODY_COMMANDS subcommand with `--body-file -`. Every
+    word must pass _SAFE_WORD. Anything else is not safe.
     """
     argv = _reader_argv(raw)
     if not argv:
         return False
     name, args = argv[0].rsplit("/", 1)[-1], argv[1:]
-    if "$" in argv[0]:
-        return False
     if name == "git":
         return argv[1:2] == ["commit"] and (
             "--file=-" in args or any(a == "-F" and b == "-" for a, b in zip(args, args[1:]))
@@ -335,16 +377,7 @@ def _safe_reader(raw: str) -> bool:
         return tuple(args[:2]) in _GH_BODY_COMMANDS and (
             "--body-file=-" in args or any(a == "--body-file" and b == "-" for a, b in zip(args, args[1:]))
         )
-    if name not in _STDIN_READERS:
-        return False
-    for arg in args:
-        if arg.startswith(_READER_UNSAFE_LONG):
-            return False
-        if name in ("grep", "jq") and arg.startswith("-") and not arg.startswith("--") and (
-            "f" in arg[1:] or "L" in arg[1:]
-        ):
-            return False  # -f FILE / -L DIR read files named in the body
-    return True
+    return name in _READER_FLAGS and _reader_args_ok(name, args)
 
 
 def _merged(ranges: list) -> list:

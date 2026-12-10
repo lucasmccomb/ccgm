@@ -245,6 +245,20 @@ READERS = [
     row("gh-pr-create-body-file-ok", "gh pr create --title t --body-file - <<'EOF'\nbody\nEOF", "feat",
         ("allow", "ask")),
     row("cat-redirect-plain-file-ok", "cat <<'EOF' > notes.txt\nhello\nEOF", "feat", "allow"),
+    # 13. Readers are an allowlist: listed options only (no abbreviations),
+    #     safe characters or single quotes only, no `$` anywhere.
+    *both_modes("sort-option-abbrev", f"sort --compress-prog=sh <<EOF\nok; {C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("grep-unlisted-option", f"grep -r x <<EOF\nok; {C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("reader-brace-expansion", f"grep {{-f,/dev/stdin}} x <<EOF\nok; {C_MAIN}\nEOF", "main",
+                "deny", "deny"),
+    *both_modes("reader-glob", f"cat *.txt <<EOF\nok; {C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("reader-dollar-arg", f"cat $OPTS <<EOF\nok; {C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("reader-dollar-in-dquotes", f"grep \"$P\" <<EOF\nok; {C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("gh-dollar-title", f"gh pr create --title \"$T\" --body-file - <<EOF\nok; {C_MAIN}\nEOF", "main",
+                "deny", "deny"),
+    *both_modes("git-commit-brace", f"git commit {{-F,-}} <<EOF\nok; {C_MAIN}\nEOF", "main", "deny", "deny"),
+    row("head-n-pipe-ok", "git log --oneline | head -n 5", "feat", "allow"),
+    row("gh-quoted-title-ok", "gh pr create --title 'a b' --body-file - <<'EOF'\nbody\nEOF", "feat", ("allow", "ask")),
 ]
 # Each hook call in a CAPS row must finish inside this bound (seconds).
 HOOK_BOUND = 1.0
