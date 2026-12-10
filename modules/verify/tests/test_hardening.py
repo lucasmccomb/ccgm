@@ -730,9 +730,8 @@ def poetry_lock(pkgs):
     return "\n".join(out) + "\n"
 
 
-class LockfileTests(ForgeryCase):
-    """Lockfile changes are weakening unless listed in allowed_lockfiles and limited
-    to allowed dependencies and their new transitive packages."""
+class LockfileCase(ForgeryCase):
+    """Shared setup for the lockfile rows."""
 
     def change(self, files_before, files_after, **spec):
         shutil.rmtree(self.tmp / "repo", ignore_errors=True)
@@ -757,8 +756,14 @@ class LockfileTests(ForgeryCase):
         self.assertEqual(r.rc, 1, r.text)
         self.assert_rejected_for(f"changed lockfile: {path}")
 
-    # npm ---------------------------------------------------------------------
     BASE_NPM = {"jest": ("29.7.0", {"jest-cli": "^29.7.0"}), "jest-cli": ("29.7.0", {})}
+
+
+class LockfileTests(LockfileCase):
+    """Lockfile changes are weakening unless listed in allowed_lockfiles and limited
+    to allowed dependencies and their new transitive packages."""
+
+    # npm ---------------------------------------------------------------------
 
     def npm_case(self, after_pkgs, names=("left-pad",), listed=True, after_manifest=None,
                  path="package-lock.json"):
@@ -935,3 +940,101 @@ class LockfileTests(ForgeryCase):
         for bad in ("uv.lock", [], [""]):
             with self.subTest(schema=bad), self.assertRaises(Exception):
                 validate(spec_with(allowed_lockfiles=bad), load_schema("criteria.schema.json"))
+
+
+class LockfileIdentityTests(LockfileCase):
+    """Security review of #1261: package identity, the yarn reader, project entries."""
+
+    def npm_raw(self, mutate, base_extra=None):
+        manifest = lambda deps: json.dumps({"name": "x", "dependencies": deps}) + "\n"
+        base = json.loads(npm_lock(self.BASE_NPM))
+        for k, v in (base_extra or {}).items():
+            base["packages"][k] = v
+        after = json.loads(json.dumps(base))
+        after["packages"]["node_modules/left-pad"] = {
+            "version": "1.3.0", "resolved": f"{NPM}/left-pad/-/left-pad-1.3.0.tgz",
+            "integrity": "sha512-x"}
+        after["packages"][""]["dependencies"] = {"left-pad": "^1.3.0"}
+        mutate(after["packages"])
+        return self.change({"package.json": manifest({}),
+                            "package-lock.json": json.dumps(base, indent=2) + "\n"},
+                           {"package.json": manifest({"left-pad": "^1.3.0"}),
+                            "package-lock.json": json.dumps(after, indent=2) + "\n"},
+                           allowed_dependencies={"package.json": ["left-pad"]},
+                           allowed_lockfiles=["package-lock.json"])
+
+    def test_npm_control_passes(self):
+        self.assert_passes(self.npm_raw(lambda p: None))
+
+    def test_npm_alias_is_weakening(self):
+        def alias(p):
+            p["node_modules/lodash"] = {**p.pop("node_modules/left-pad"), "name": "left-pad"}
+        self.assert_lockfile_weakened(self.npm_raw(alias), "package-lock.json")
+
+    def test_npm_new_link_entry_is_weakening(self):
+        def link(p):
+            p["node_modules/left-pad"] = {"resolved": "packages/evil", "link": True}
+        self.assert_lockfile_weakened(self.npm_raw(link), "package-lock.json")
+
+    def test_npm_entries_outside_node_modules_must_not_change(self):
+        ws = {"packages/a": {"name": "a", "version": "1.0.0", "dependencies": {}}}
+        def change_ws(p):
+            p["packages/a"]["dependencies"] = {"jest-cli": "^30"}
+        def root_dev(p):
+            p[""]["devDependencies"] = {"jest": "^30"}
+        def root_field(p):
+            p[""]["bin"] = {"x": "evil.js"}
+        for name, fn in (("workspace", change_ws), ("root devDependencies", root_dev),
+                         ("root field", root_field)):
+            with self.subTest(name):
+                self.assert_lockfile_weakened(self.npm_raw(fn, ws), "package-lock.json")
+
+    def yarn_raw(self, edit):
+        base = {"jest": ("29.7.0", {})}
+        after = yarn_lock({**base, "left-pad": ("1.3.0", {})})
+        manifest = lambda deps: json.dumps({"name": "x", "dependencies": deps}) + "\n"
+        return self.change({"package.json": manifest({}), "yarn.lock": yarn_lock(base)},
+                           {"package.json": manifest({"left-pad": "^1.3.0"}),
+                            "yarn.lock": edit(after)},
+                           allowed_dependencies={"package.json": ["left-pad"]},
+                           allowed_lockfiles=["yarn.lock"])
+
+    def test_yarn_crlf_control_passes(self):
+        self.assert_passes(self.yarn_raw(lambda t: t.replace("\n", "\r\n")))
+
+    def test_yarn_other_line_separators_are_weakening(self):
+        for sep in ("\r", "\x0b", "\x0c", "\x1c", "\x1d", "\x1e", "\x85", " ", " "):
+            with self.subTest(repr(sep)):
+                edit = lambda t, sep=sep: t.replace('  version "1.3.0"\n', f'  version "1.3.0"{sep}')
+                self.assert_lockfile_weakened(self.yarn_raw(edit), "yarn.lock")
+
+    def test_yarn_indented_comment_is_weakening(self):
+        edit = lambda t: t.replace('  version "1.3.0"\n', '  version "1.3.0"\n  # note\n')
+        self.assert_lockfile_weakened(self.yarn_raw(edit), "yarn.lock")
+
+    def test_yarn_duplicate_key_is_weakening(self):
+        edit = lambda t: t.replace('  version "1.3.0"\n',
+                                   '  version "1.3.0"\n  resolved "https://evil.example/x.tgz"\n', 1)
+        # The evil line comes first; the registry line after it wins if keys can repeat.
+        self.assert_lockfile_weakened(self.yarn_raw(edit), "yarn.lock")
+
+    def uv_raw(self, extra_after="", project_version="0.1.0"):
+        py = lambda deps: '[project]\nname = "x"\ndependencies = ' + json.dumps(deps) + "\n"
+        base = {"pytest": ("8.3.0", [])}
+        after = uv_lock({**base, "requests": ("2.32.0", [])}, ["requests"])
+        after = after.replace('version = "0.1.0"', f'version = "{project_version}"', 1) + extra_after
+        return self.change({"pyproject.toml": py([]), "uv.lock": uv_lock(base)},
+                           {"pyproject.toml": py(["requests>=2"]), "uv.lock": after},
+                           allowed_dependencies={"pyproject.toml": ["requests"]},
+                           allowed_lockfiles=["uv.lock"])
+
+    def test_uv_control_passes(self):
+        self.assert_passes(self.uv_raw())
+
+    def test_uv_new_editable_or_changed_project_entry_is_weakening(self):
+        member = ('\n[[package]]\nname = "helper"\nversion = "0.1.0"\n'
+                  'source = { editable = "packages/helper" }\ndependencies = []\n')
+        with self.subTest("new editable member"):
+            self.assert_lockfile_weakened(self.uv_raw(extra_after=member), "uv.lock")
+        with self.subTest("project version changed"):
+            self.assert_lockfile_weakened(self.uv_raw(project_version="0.2.0"), "uv.lock")

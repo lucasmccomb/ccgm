@@ -64,6 +64,13 @@ A listed lockfile is parsed at base and HEAD, and its change must pass three rul
 - **Runners.** No test-runner package may change, even an allowed or new one. That covers `jest`, `vitest`, `mocha`, `ava`, `karma`, `jasmine` and their `-*` plugins, `@jest/*`, `@vitest/*`, `*-jest`, `pytest`, `pytest-*`, `pluggy`, `nose` and `iniconfig`.
 - **Registry.** Every package must come from the default registry. For npm and yarn, `resolved` must start with `https://registry.npmjs.org/` or `https://registry.yarnpkg.com/`. For uv, `source` must be `https://pypi.org/simple` and file URLs must start with `https://files.pythonhosted.org/`. A `poetry.lock` entry may not have a `source` table.
 
+Entries that are not registry packages are held still:
+
+- **npm names.** A package's name is the part of its key after the last `node_modules/`. A different `name` field is an npm alias, which makes the file unreadable.
+- **Links and workspaces.** npm `link` entries, npm keys outside `node_modules/`, and uv editable or virtual workspace members must match the base lockfile exactly.
+- **The project entry.** npm's root `""` entry and uv's `"."` entry may change only in their dependency fields, and only for allowed names.
+- **yarn v1 reader.** Lines split on `\n` only, with one trailing `\r` removed. A file is unreadable if it holds another control character or line separator, an indented `#` line, or a repeated key in one entry.
+
 The parsed formats are npm lockfile versions 2 and 3, yarn v1, `uv.lock` and `poetry.lock`. They use the standard library and a small yarn v1 reader. Any other lockfile, `pnpm-lock.yaml` included, has no parser here, so a change to it is weakening even when listed. So is a listed file that fails to parse. Lint warns when `allowed_lockfiles` lists one of those.
 
 ### Flags that name files

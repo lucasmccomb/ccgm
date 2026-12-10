@@ -795,33 +795,60 @@ class LockfileError(ValueError):
     """The lockfile cannot be read, or pins something the rules never allow."""
 
 
+class LockedPackages:
+    """What a lockfile pins, in the shape lockfile_change_problem() compares.
+
+    ids: {package name: set of identities}; graph: {name: dependency names};
+    fixed: entries that may not change at all (npm links and workspace
+    folders, uv editable or virtual members); roots: the project's own entry,
+    which may change only in its dependency fields and only by allowed names."""
+
+    def __init__(self):
+        self.ids, self.graph, self.fixed, self.roots = {}, {}, {}, {}
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True)
+
+
+NPM_DEP_TABLES = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+
+
 def npm_packages(data):
-    """{name: {identity}} and {name: {dependency names}} from a lockfileVersion 2 or 3 file."""
+    """LockedPackages from a lockfileVersion 2 or 3 file. A package's name is
+    the key segment after the last node_modules/; a different `name` field is
+    an npm alias and makes the file unreadable."""
     doc = json.loads(data)
     if not isinstance(doc, dict) or doc.get("lockfileVersion") not in (2, 3):
         raise LockfileError("only lockfileVersion 2 and 3 are read")
     packages = doc.get("packages")
     if not isinstance(packages, dict):
         raise LockfileError("no packages table")
-    ids, graph = {}, {}
+    out = LockedPackages()
     for key, entry in packages.items():
-        if "node_modules/" not in key:
-            continue  # the root project and workspace folders; their manifests are checked
         if not isinstance(entry, dict):
-            raise LockfileError(f"{key} is not a table")
-        name = entry.get("name") or key.rsplit("node_modules/", 1)[1]
-        resolved = entry.get("resolved")
+            raise LockfileError(f"{key or 'root'} is not a table")
+        if "node_modules/" not in key:
+            if key == "":
+                out.roots[""] = entry
+            else:
+                out.fixed[key] = canonical(entry)  # a workspace folder
+            continue
+        name = key.rsplit("node_modules/", 1)[1]
+        if "name" in entry and entry["name"] != name:
+            raise LockfileError(f"{key} is an alias for {entry['name']}")
         if entry.get("link"):
-            ident = ("link", resolved)
-        else:
-            if not (isinstance(resolved, str) and resolved.startswith(NPM_REGISTRIES)):
-                raise LockfileError(f"{name} resolves outside the default registry: {resolved}")
-            ident = (entry.get("version"), resolved, entry.get("integrity"))
-        ids.setdefault(name, set()).add(json.dumps(ident))
-        deps = graph.setdefault(name, set())
+            out.fixed[key] = canonical(entry)
+            continue
+        resolved = entry.get("resolved")
+        if not (isinstance(resolved, str) and resolved.startswith(NPM_REGISTRIES)):
+            raise LockfileError(f"{name} resolves outside the default registry: {resolved}")
+        out.ids.setdefault(name, set()).add(
+            canonical([entry.get("version"), resolved, entry.get("integrity")]))
+        deps = out.graph.setdefault(name, set())
         for table in ("dependencies", "optionalDependencies", "peerDependencies"):
             deps.update((entry.get(table) or {}).keys())
-    return ids, graph
+    return out
 
 
 def _yarn_unquote(text):
@@ -829,18 +856,27 @@ def _yarn_unquote(text):
     return text[1:-1] if len(text) >= 2 and text[0] == text[-1] == '"' else text
 
 
-def yarn_packages(data):
-    """The same maps from a yarn v1 lockfile.
+# Characters that end a line for some readers but not for yarn's own: a yarn v1
+# file holding one could read differently here and at install time.
+YARN_BAD_CHARS = re.compile("[\x00-\x08\x0a-\x1f\x7f\x85  ]")
 
-    The reader knows only the v1 shape: an entry header at column 0
-    (`"name@range", "name@range2":`), fields at two spaces, and dependency
-    blocks at four. Any other line makes the file unreadable, which also
-    refuses a yarn 2+ (YAML) lockfile."""
-    lines = data.decode("utf-8").splitlines()
+
+def yarn_packages(data):
+    """LockedPackages from a yarn v1 lockfile.
+
+    Lines split on \n only, with one trailing \r removed. The reader knows
+    only the v1 shape: an entry header at column 0 (`"name@range", ...:`),
+    fields at two spaces, dependency blocks at four, comments at column 0.
+    Any other line, a control character, or a repeated key makes the file
+    unreadable, which also refuses a yarn 2+ (YAML) lockfile."""
+    lines = [l[:-1] if l.endswith("\r") else l for l in data.decode("utf-8").split("\n")]
+    for number, line in enumerate(lines, 1):
+        if YARN_BAD_CHARS.search(line):
+            raise LockfileError(f"line {number} holds a control character or line separator")
     if not any(l.strip() == "# yarn lockfile v1" for l in lines[:3]):
         raise LockfileError("not a yarn v1 lockfile")
-    ids, graph = {}, {}
-    name, fields, block = None, None, None
+    out = LockedPackages()
+    name, fields, block, blocks = None, None, None, None
 
     def close():
         if name is None:
@@ -848,14 +884,18 @@ def yarn_packages(data):
         resolved = fields.get("resolved")
         if not (resolved and resolved.startswith(NPM_REGISTRIES)):
             raise LockfileError(f"{name} resolves outside the default registry: {resolved}")
-        ids.setdefault(name, set()).add(json.dumps(
-            (fields.get("version"), resolved, fields.get("integrity"))))
+        out.ids.setdefault(name, set()).add(
+            canonical([fields.get("version"), resolved, fields.get("integrity")]))
 
     for line in lines:
-        if not line.strip() or line.startswith("#"):
+        if not line.strip():
             continue
         indent = len(line) - len(line.lstrip(" "))
         body = line.strip()
+        if body.startswith("#"):
+            if indent != 0:
+                raise LockfileError(f"indented comment: {body}")
+            continue
         if indent == 0:
             close()
             if not body.endswith(":"):
@@ -869,24 +909,31 @@ def yarn_packages(data):
                 names.add(spec[:at])
             if len(names) != 1:
                 raise LockfileError(f"one entry names two packages: {body}")
-            name, fields, block = names.pop(), {}, None
-            graph.setdefault(name, set())
+            name, fields, block, blocks = names.pop(), {}, None, {}
+            out.graph.setdefault(name, set())
         elif name is None:
             raise LockfileError(f"field outside an entry: {body}")
         elif indent == 2 and body.endswith(":"):
             block = body[:-1]
-            if block not in ("dependencies", "optionalDependencies"):
-                raise LockfileError(f"unexpected block: {block}")
+            if block not in ("dependencies", "optionalDependencies") or block in blocks:
+                raise LockfileError(f"unexpected or repeated block in {name}: {block}")
+            blocks[block] = set()
         elif indent == 2:
             block = None
             key, _, value = body.partition(" ")
+            if key in fields or key in blocks:
+                raise LockfileError(f"repeated key in {name}: {key}")
             fields[key] = _yarn_unquote(value)
         elif indent == 4 and block:
-            graph[name].add(_yarn_unquote(body.partition(" ")[0]))
+            dep = _yarn_unquote(body.partition(" ")[0])
+            if dep in blocks[block]:
+                raise LockfileError(f"repeated dependency in {name}: {dep}")
+            blocks[block].add(dep)
+            out.graph[name].add(dep)
         else:
             raise LockfileError(f"unexpected line: {body}")
     close()
-    return ids, graph
+    return out
 
 
 def uv_packages(data):
@@ -895,19 +942,23 @@ def uv_packages(data):
     entries = doc.get("package")
     if not isinstance(entries, list):
         raise LockfileError("no [[package]] entries")
-    ids, graph = {}, {}
+    out = LockedPackages()
     for e in entries:
         if not isinstance(e, dict) or not isinstance(e.get("name"), str):
             raise LockfileError("malformed [[package]] entry")
         name, source = py_name(e["name"]), e.get("source") or {}
-        deps = graph.setdefault(name, set())
+        deps = out.graph.setdefault(name, set())
         lists = [e.get("dependencies") or []]
         for table in ("optional-dependencies", "dev-dependencies"):
             lists += list((e.get(table) or {}).values())
         for lst in lists:
             deps.update(py_name(d["name"]) for d in lst if isinstance(d, dict) and "name" in d)
         if set(source) & {"editable", "virtual"}:
-            continue  # the project or a workspace member; its manifest is checked
+            if source in ({"editable": "."}, {"virtual": "."}):
+                out.roots[name] = e
+            else:
+                out.fixed[f"{name} {canonical(source)}"] = canonical(e)  # a workspace member
+            continue
         if source != {"registry": PYPI_INDEX}:
             raise LockfileError(f"{name} comes from outside the default index: {source}")
         files = [e.get("sdist") or {}] + list(e.get("wheels") or [])
@@ -915,9 +966,9 @@ def uv_packages(data):
             url = f.get("url") if isinstance(f, dict) else None
             if url is not None and not url.startswith(PYPI_FILES):
                 raise LockfileError(f"{name} downloads from outside the default index: {url}")
-        ids.setdefault(name, set()).add(json.dumps(
-            [e.get("version"), e.get("sdist"), e.get("wheels")], sort_keys=True))
-    return ids, graph
+        out.ids.setdefault(name, set()).add(
+            canonical([e.get("version"), e.get("sdist"), e.get("wheels")]))
+    return out
 
 
 def poetry_packages(data):
@@ -926,17 +977,16 @@ def poetry_packages(data):
     entries = doc.get("package")
     if not isinstance(entries, list):
         raise LockfileError("no [[package]] entries")
-    ids, graph = {}, {}
+    out = LockedPackages()
     for e in entries:
         if not isinstance(e, dict) or not isinstance(e.get("name"), str):
             raise LockfileError("malformed [[package]] entry")
         name = py_name(e["name"])
         if "source" in e:
             raise LockfileError(f"{name} comes from outside the default index: {e['source']}")
-        graph.setdefault(name, set()).update(py_name(d) for d in (e.get("dependencies") or {}))
-        ids.setdefault(name, set()).add(json.dumps(
-            [e.get("version"), e.get("files")], sort_keys=True))
-    return ids, graph
+        out.graph.setdefault(name, set()).update(py_name(d) for d in (e.get("dependencies") or {}))
+        out.ids.setdefault(name, set()).add(canonical([e.get("version"), e.get("files")]))
+    return out
 
 
 LOCK_READERS = {"npm": npm_packages, "yarn": yarn_packages, "uv": uv_packages,
@@ -954,6 +1004,42 @@ def allowed_names(allowed, kind):
     return names
 
 
+ROOT_DEP_FIELDS = {"npm": NPM_DEP_TABLES,
+                   "uv": ("dependencies", "optional-dependencies", "dev-dependencies", "metadata")}
+
+
+def dep_items(value, path=()):
+    """(path..., dependency name) -> canonical value, for every dependency a
+    project entry's dependency fields name, however they nest."""
+    if isinstance(value, dict) and isinstance(value.get("name"), str):
+        yield (*path, value["name"]), canonical(value)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            if isinstance(v, (dict, list)):
+                yield from dep_items(v, (*path, k))
+            else:
+                yield (*path, k), canonical(v)
+    elif isinstance(value, list):
+        for v in value:
+            if isinstance(v, (dict, list)):
+                yield from dep_items(v, path)
+            else:
+                yield (*path, str(v)), canonical(v)
+
+
+def root_change_problem(old, new, fields, roots, norm):
+    """Why the project's own entry changed in a way the rules do not allow."""
+    rest = lambda e: {k: v for k, v in e.items() if k not in fields}
+    if rest(old) != rest(new):
+        return "changes a field of the project entry"
+    pick = lambda e: {k: e[k] for k in fields if k in e}
+    for item in set(dep_items(pick(old))) ^ set(dep_items(pick(new))):
+        name = norm(item[0][-1])
+        if name not in roots:
+            return f"the project entry changes dependency {name}"
+    return None
+
+
 def lockfile_change_problem(root, base, head, path, allowed):
     """Why a listed lockfile's change is weakening, or None when it is allowed.
 
@@ -968,13 +1054,25 @@ def lockfile_change_problem(root, base, head, path, allowed):
     if new_data is None:
         return "deleted"
     try:
-        old_ids, _ = reader(old_data) if old_data is not None else ({}, {})
-        new_ids, graph = reader(new_data)
+        old = reader(old_data) if old_data is not None else LockedPackages()
+        new = reader(new_data)
     except (LockfileError, ValueError, UnicodeDecodeError, KeyError, TypeError,
             AttributeError) as e:
         return f"cannot be read ({e})"
     runner = RUNNER_NPM if kind in ("npm", "yarn") else RUNNER_PY
     roots = allowed_names(allowed, kind)
+    old_ids, new_ids, graph = old.ids, new.ids, new.graph
+    if old.fixed != new.fixed:
+        changed = sorted(set(old.fixed) ^ set(new.fixed)
+                         | {k for k in old.fixed if new.fixed.get(k, old.fixed[k]) != old.fixed[k]})
+        return f"adds, removes or changes a link or workspace entry: {', '.join(changed[:5])}"
+    if set(old.roots) != set(new.roots):
+        return "adds or removes a project entry"
+    norm = (lambda n: n) if kind in ("npm", "yarn") else py_name
+    for key, entry in new.roots.items():
+        why = root_change_problem(old.roots[key], entry, ROOT_DEP_FIELDS[kind], roots, norm)
+        if why:
+            return why
     reachable, todo = set(), [n for n in roots if n in graph]
     while todo:
         n = todo.pop()
