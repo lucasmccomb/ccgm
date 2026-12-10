@@ -1,6 +1,6 @@
 # Commands Reference
 
-CCGM installs slash commands as `.md` files in `~/.claude/commands/` and skills as `SKILL.md` files in `~/.claude/skills/`. Type `/name` in a Claude Code session to run one. The catalog lists <!-- ccgm:generated command-count -->107<!-- /ccgm:generated command-count --> commands and skills, grouped by the module that installs them.
+CCGM installs slash commands as `.md` files in `~/.claude/commands/` and skills as `SKILL.md` files in `~/.claude/skills/`. Type `/name` in a Claude Code session to run one. The catalog lists <!-- ccgm:generated command-count -->108<!-- /ccgm:generated command-count --> commands and skills, grouped by the module that installs them.
 
 Unlike commands, skills may carry supporting assets (sub-docs, scripts, reference material) next to the `SKILL.md` entry point. A few names ship as both a command and a skill; the catalog counts each name once per module.
 
@@ -379,6 +379,12 @@ The tables are generated from each file's frontmatter `description` (first sente
 | `/todo-create` | Capture a review finding, PR comment, or tech-debt item as a file under .claude/todos/ in the current repo. |
 | `/todo-resolve` | Batch-resolve ready todos in .claude/todos/. |
 | `/todo-triage` | Walk every pending todo in .claude/todos/ one at a time. |
+
+### verification
+
+| Name | Description |
+|------|-------------|
+| `/verify-setup` | Scaffold and stress-test a per-repo `verify` skill that runs the change (boot, drive, inspect), headless by default. |
 
 ### writing-system
 

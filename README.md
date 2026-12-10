@@ -257,7 +257,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **test-driven-development** | patterns | - | Strict red-green-refactor TDD discipline. | - |
 | **test-vision** | workflow | `/e2e`, `/test-vision` | Vision-driven e2e test suite generation. | browser-automation, multi-agent |
 | **todos** | workflow | `/todo-create`, `/todo-resolve`, `/todo-triage` | File-based review-finding tracker. | skill-authoring, subagent-patterns |
-| **verification** | patterns | - | Evidence-before-claims methodology. | - |
+| **verification** | patterns | `/verify-setup` | Evidence-before-claims methodology. | - |
 | **verify** | workflow | - | Executable acceptance criteria and receipts that only the runner writes. | - |
 | **writing-system** | patterns | `/rewrite` | Orwell's six writing rules (1946) as an always-on prose standard for docs, PR text, commit messages, reports, and copy, plus a /rewrite command that applies them to existing text. | - |
 | **xplan** | workflow | `/etp`, `/xplan`, `/xplan-resume`, `/xplan-status`, `/xplana` | Research, planning and execution with an upfront choice of 1–3 adversarial reviews, default one. | multi-agent, adversarial-review, cross-agent-review |
@@ -372,7 +372,7 @@ The `docs/` directory contains comprehensive documentation:
 | [Getting Started](docs/getting-started.md) | Installation walkthrough, first session, prerequisites |
 | [Install via Agent](docs/install-via-agent.md) | Per-preset paste-blocks and how to dry-run them safely |
 | [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->85<!-- /ccgm:generated module-count --> modules |
-| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->107<!-- /ccgm:generated command-count --> slash commands and skills |
+| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->108<!-- /ccgm:generated command-count --> slash commands and skills |
 | [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->40<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
 | [Presets](docs/presets.md) | Preset breakdowns and recommendations |
 | [Installer](docs/installer.md) | How the installer works, updating, uninstalling |

@@ -124,7 +124,7 @@ Reusable development patterns and methodologies.
 | [skill-authoring](../modules/skill-authoring/README.md) | stable | Discipline for writing skills and slash commands that stay efficient, portable, and context-safe. | - | 1 | 0 | 0 | 0 | 0 |
 | [systematic-debugging](../modules/systematic-debugging/README.md) | stable | 4-phase root cause investigation methodology: investigate, analyze patterns, test hypotheses, implement fix. | debugging | 2 | 0 | 1 | 0 | 0 |
 | [test-driven-development](../modules/test-driven-development/README.md) | stable | Strict red-green-refactor TDD discipline. | - | 2 | 0 | 0 | 0 | 0 |
-| [verification](../modules/verification/README.md) | stable | Evidence-before-claims methodology. | - | 2 | 0 | 0 | 0 | 0 |
+| [verification](../modules/verification/README.md) | stable | Evidence-before-claims methodology. | - | 2 | 1 | 0 | 0 | 0 |
 | [writing-system](../modules/writing-system/README.md) | stable | Orwell's six writing rules (1946) as an always-on prose standard for docs, PR text, commit messages, reports, and copy, plus a /rewrite command that applies them to existing text. | - | 1 | 1 | 0 | 0 | 0 |
 
 ## Category: tech-specific
