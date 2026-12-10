@@ -354,6 +354,26 @@ FAIL_CLOSED = [
     row("failclosed-gh-title-body-ok", "gh pr create --title 'a; b' --body 'c | d'", "feat", ("allow", "ask", "pass")),
     row("failclosed-grep-pattern-ok", "grep -E 'a|b' file.txt", "feat", ("allow", "ask", "pass")),
 ]
+# 17. One quote parser: the lexer records every quoted word. Any quoted
+#     argument is ambiguous unless the command is a reader, echo/printf,
+#     or an exact git commit / gh pr|issue message form; any git config
+#     option (-c, --config-env, --exec-path) is ambiguous.
+NOT_BLOCKED = ("allow", "ask")
+ONE_QUOTE = [
+    *both_modes("onequote-ansi-c-escaped-backslash", "true $'\\\\' '; git commit -m y; ' \\'", "main", "deny", "deny"),
+    *both_modes("gitcfg-alias-case-variant", "git -c ALIAS.x=!date x", "feat", AT_LEAST_ASK, NOT_BLOCKED),
+    *both_modes("gitcfg-ssh-command", "git -c core.sshCommand=date fetch", "feat", AT_LEAST_ASK, NOT_BLOCKED),
+    *both_modes("gitcfg-pager", "git -c core.pager=date log", "feat", AT_LEAST_ASK, NOT_BLOCKED),
+    *both_modes("gitcfg-attached", "git -ccore.pager=date log", "feat", AT_LEAST_ASK, NOT_BLOCKED),
+    *both_modes("gitcfg-config-env", "git --config-env=core.pager=P log", "feat", AT_LEAST_ASK, NOT_BLOCKED),
+    *both_modes("gitcfg-exec-path", "git --exec-path=/tmp/x status", "feat", AT_LEAST_ASK, NOT_BLOCKED),
+    *both_modes("quoted-lua-payload", "lua5.4 'os.execute(1)'", "feat", AT_LEAST_ASK, NOT_BLOCKED),
+    *both_modes("quoted-vim-payload", "vim -c '!git commit -m y'", "main", AT_LEAST_ASK, NOT_BLOCKED),
+    *both_modes("quoted-gdb-payload", "gdb -ex 'shell git commit -m y'", "main", AT_LEAST_ASK, NOT_BLOCKED),
+    row("onequote-commit-message-ok", "git commit -m '#1217: a; b'", "feat", ("allow", "ask", "pass")),
+    row("onequote-echo-ok", "echo 'hello world'", "feat", "allow"),
+    row("onequote-echo-redirect-fd", "echo 'x' >&3", "feat", AT_LEAST_ASK),
+]
 # Each hook call in a CAPS row must finish inside this bound (seconds).
 HOOK_BOUND = 1.0
 # Lexer-level shapes; each must return within the wall-clock bound.
@@ -410,6 +430,9 @@ class Test01AdversarialRows(tc.TableCase):
 
     def test_when_in_doubt_ambiguous(self):
         self.check_rows(DOUBT)
+
+    def test_one_quote_parser_and_git_config(self):
+        self.check_rows(ONE_QUOTE)
 
     def test_quoted_metacharacters_fail_closed(self):
         self.check_rows(FAIL_CLOSED)

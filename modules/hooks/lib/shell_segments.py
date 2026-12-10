@@ -42,13 +42,15 @@ against a strict allowlist: `cat`, `grep`, `jq`, `head`, `tail`, `wc`, `sort`,
 characters or quoted text with no `$`, and any redirection must go to a plain
 file. Anything else makes it ambiguous.
 A `(` inside a word is certain only as `name=(` (an array) at command start.
-Fail closed on payloads: a quoted argument holding a shell metacharacter
-(`;|&$`, a backtick, `<>()` or a newline) makes the command ambiguous unless
-the command is an allowlisted reader, `echo` or `printf`, or the argument is
-the message of `git [-C dir] commit` or the title or body of `gh pr|issue`. As a second
-layer, a known payload runner (eval, trap, watch, xargs, ssh, su, a shell
-with -c, find -exec, an interpreter's -c or -e, `git -c alias.x=!`) or a
-wrapper option the lexer does not know is ambiguous too.
+Fail closed on payloads: any quoted argument makes the command ambiguous
+unless the command is an allowlisted reader, `echo`, `printf`, grep or find
+with a literal pattern, or the argument is the message of `git [-C dir] commit` or the title or body of
+`gh pr|issue create|edit|comment`. The lexer is the one quote parser: it
+marks every quoted piece and the checks read its words. As a second layer, a
+known payload runner (eval, trap, watch, xargs, ssh, su, a shell with -c,
+find -exec, an interpreter's -c or -e), any git config option (-c,
+--config-env, --exec-path) or a wrapper option the lexer does not know is
+ambiguous too.
 A caller must not auto-allow an ambiguous command. Input longer than
 MAX_LENGTH or nested deeper than MAX_DEPTH is not lexed at all: it comes
 back as `([], True)` at once, so a hostile input can neither crash the hook
@@ -264,44 +266,108 @@ def _clean(text: str) -> str:
     return text
 
 
-def _unquote(word: str) -> str:
-    return word.replace("\\", "").replace("'", "").replace('"', "")
+class _Quoted(str):
+    """A quoted piece of a word in the lexer's output: `'...'`, `"..."`,
+    `$'...'` or a backslash escape. The lexer is the only quote parser; the
+    word checks below read these pieces instead of re-parsing quotes."""
 
 
-def _consumer(raw: str) -> str:
-    """What the command in `raw` is: "shell", "unknown" or "other".
+class _Word(tuple):
+    """(value, quoted, text): value is the word with quotes removed, or None
+    when a quoted piece expands at run time (`$`, a backtick or a backslash
+    inside double quotes, any escape inside `$'...'`)."""
 
-    Skips assignments and wrappers (`env`, `sudo -u x`, `xargs`, ...),
-    unquotes the name and takes its basename. A name the lexer cannot know
-    statically (`$SH`, a substitution) is "unknown".
+    value = property(lambda self: self[0])
+    quoted = property(lambda self: self[1])
+    text = property(lambda self: self[2])
+
+
+def _piece_value(piece: str) -> str | None:
+    if not isinstance(piece, _Quoted):
+        return piece
+    if piece.startswith("$'"):
+        body = piece[2:-1]
+        return None if "\\" in body else body
+    if piece.startswith("'"):
+        return piece[1:-1]
+    if piece.startswith('"'):
+        body = piece[1:-1]
+        return None if set(body) & set("$`\\!") else body
+    return piece[1:]  # a backslash escape
+
+
+def _words(pieces: list) -> list:
+    """The words of one segment from the lexer's pieces, leading keywords
+    (`then`, `!`, `time -p`, ...) dropped. Heredoc bodies are skipped."""
+    words: list = []
+    value: list = []
+    text: list = []
+    quoted = False
+
+    def end() -> None:
+        nonlocal value, text, quoted
+        if text:
+            joined = None if any(v is None for v in value) else "".join(value)
+            words.append(_Word((joined, quoted, "".join(text))))
+        value, text, quoted = [], [], False
+
+    for piece in pieces:
+        if isinstance(piece, _Body):
+            continue
+        if not isinstance(piece, _Quoted) and (piece in (" ", "\t", "\n") or piece == "\\\n"):
+            end()
+            continue
+        quoted = quoted or isinstance(piece, _Quoted)
+        value.append(_piece_value(piece))
+        text.append(piece)
+    end()
+    while len(words) > 1 and not words[0].quoted and words[0].value in _KEYWORDS:
+        dropped = words.pop(0)
+        if dropped.value == "time" and len(words) > 1 and words[0].text == "-p":
+            words.pop(0)
+    if len(words) == 1 and not words[0].quoted and words[0].value in (_KEYWORDS | _CLOSERS):
+        return []
+    return words
+
+
+def _name(word) -> str | None:
+    """The basename a word names, or None if it is not known statically."""
+    if word.value is None or "$" in word.value or "`" in word.value:
+        return None
+    return word.value.rsplit("/", 1)[-1]
+
+
+def _consumer(words: list) -> str:
+    """What the command is: "shell", "unknown" or "other".
+
+    Skips assignments and wrappers (`env`, `sudo -u x`, `xargs`, ...) and
+    takes the basename. A name the lexer cannot know statically (`$SH`, a
+    substitution) is "unknown".
     """
-    words = _clean(raw).split()
     i, wrapped = 0, False
     while i < len(words):
         word = words[i]
-        if _ASSIGNMENT_RE.match(word):
+        if not word.quoted and _ASSIGNMENT_RE.match(word.text):
             i += 1
-        elif _unquote(word).rsplit("/", 1)[-1] in _WRAPPERS:
+        elif _name(word) in _WRAPPERS:
             i, wrapped = i + 1, True
-        elif wrapped and word.startswith("-"):
-            i += 2 if word in _WRAPPER_VALUE_OPTS else 1
-        elif wrapped and _DURATION_RE.match(word):
+        elif wrapped and (word.value or "").startswith("-"):
+            i += 2 if word.value in _WRAPPER_VALUE_OPTS else 1
+        elif wrapped and _DURATION_RE.match(word.value or ""):
             i += 1
         else:
             break
     if i >= len(words):
         return "other"
-    name = re.split(r"[<>|;&]", words[i], maxsplit=1)[0]
-    if "$" in name or "`" in name:
-        return "unknown"
-    name = _unquote(name)
+    name = _name(words[i])
     if not name:
         return "unknown"
-    return "shell" if name.rsplit("/", 1)[-1] in _SHELLS else "other"
+    name = re.split(r"[<>|;&]", name, maxsplit=1)[0]
+    return "shell" if name in _SHELLS else "other"
 
 
 # Commands that run one of their own arguments as shell code. This list is a
-# second layer: the quoted-metacharacter rule (_quoted_meta_ok) is the first.
+# second layer: the quoted-argument rule (_quoted_ok) is the first.
 _PAYLOAD_RUNNERS = frozenset({"eval", "trap", "watch", "xargs", "parallel", "ssh", "su"})
 # Interpreter families (versioned names match too) and the short-option
 # letters that take code as an argument.
@@ -331,7 +397,8 @@ _WRAPPER_OPTS = {
 _WRAPPER_OPTS["doas"] = _WRAPPER_OPTS["sudo"]
 _SUDO_FLAG_LETTERS = set("EHnkKbPA")
 _SUDO_VALUE_LETTERS = set("ugUhpCDrtT")
-_GIT_ALIAS_BANG = re.compile(r"alias\.[^=]*=\s*!")
+# git global options that take a value as the next word.
+_GIT_VALUE_OPTS = frozenset({"-C", "--git-dir", "--work-tree", "--namespace", "--super-prefix"})
 
 
 def _code_family(name: str) -> str:
@@ -339,25 +406,39 @@ def _code_family(name: str) -> str:
     return (m.group(1) or m.group(0)) if m else ""
 
 
-def _runs_payload(raw: str) -> bool:
-    """True if the command in `raw` runs one of its arguments as shell code,
-    or its wrapper options cannot be read: eval, trap, watch, xargs,
-    parallel, ssh, su, a shell with -c, find -exec, an interpreter's -c/-e
-    (or --eval=, --print=, --command=), `git -c alias.x=!...`, sudo/doas with
-    a shell or login option, also behind wrappers. A wrapper option outside
+def _git_config_option(args: list) -> bool:
+    """True if git's global options (before the subcommand) set config or the
+    exec path: -c, -c<attached>, --config-env, --exec-path."""
+    j = 0
+    while j < len(args) and (args[j] or "").startswith("-"):
+        arg = args[j]
+        if arg.startswith("-c") or arg.startswith(("--config-env", "--exec-path")):
+            return True
+        j += 2 if arg in _GIT_VALUE_OPTS else 1
+    return False
+
+
+def _runs_payload(words: list) -> bool:
+    """True if the command runs one of its arguments as shell code, or its
+    wrapper options cannot be read: eval, trap, watch, xargs, parallel, ssh,
+    su, a shell with -c, find -exec, an interpreter's -c/-e (or --eval=,
+    --print=, --command=), any git config option, sudo/doas with a shell or
+    login option, also behind wrappers. A wrapper option outside
     _WRAPPER_OPTS and a command name the lexer cannot know both count."""
-    words = [_unquote(w) for w in _clean(raw).split()]
+    values = [w.value for w in words]
     i, wrapper = 0, ""
     while i < len(words):
-        word = words[i]
-        if not wrapper and _ASSIGNMENT_RE.match(word):
+        word = values[i]
+        if word is None:
+            return True
+        if not wrapper and not words[i].quoted and _ASSIGNMENT_RE.match(word):
             i += 1
             continue
-        name = word.rsplit("/", 1)[-1]
         if "$" in word or "`" in word:
             return True
+        name = word.rsplit("/", 1)[-1]
         if wrapper and word.startswith("-"):
-            flags, values, attached = _WRAPPER_OPTS[wrapper]
+            flags, opts, attached = _WRAPPER_OPTS[wrapper]
             if word == "--":
                 i += 1
             elif wrapper in ("sudo", "doas") and (word in ("--shell", "--login") or (
@@ -367,7 +448,7 @@ def _runs_payload(raw: str) -> bool:
                 return True
             elif word in flags or re.fullmatch(attached, word):
                 i += 1
-            elif word in values:
+            elif word in opts:
                 i += 2
             elif wrapper in ("sudo", "doas") and not word.startswith("--") and len(word) > 2 and (
                     set(word[1:-1]) <= _SUDO_FLAG_LETTERS and (
@@ -382,20 +463,17 @@ def _runs_payload(raw: str) -> bool:
         if name in _PAYLOAD_RUNNERS:
             return True
         if name in _WRAPPER_OPTS:
-            if name == "command" and words[i + 1:i + 2] and words[i + 1] in ("-v", "-V"):
+            if name == "command" and values[i + 1:i + 2] and values[i + 1] in ("-v", "-V"):
                 return False  # a lookup, runs nothing
             i, wrapper = i + 1, name
             continue
-        rest = words[i + 1:]
+        rest = [v or "" for v in values[i + 1:]]
         if name in _SHELLS:
             return any(w.startswith("-") and not w.startswith("--") and "c" in w[1:] for w in rest)
         if name == "find":
             return any(w in _FIND_EXEC for w in rest)
         if name == "git":
-            return any(
-                (w == "-c" and _GIT_ALIAS_BANG.match(nxt)) or (w.startswith("-c") and _GIT_ALIAS_BANG.match(w[2:]))
-                for w, nxt in zip(rest, rest[1:] + [""])
-            )
+            return _git_config_option(rest)
         family = _code_family(name)
         if family:
             letters = set(_CODE_LETTERS[family])
@@ -408,144 +486,39 @@ def _runs_payload(raw: str) -> bool:
     return False
 
 
-# Characters that make a quoted argument look like shell code.
-_QUOTED_META = frozenset(";|&$`<>()\n")
+_PLAIN_WORD = re.compile(r"[A-Za-z0-9_./=:@%+,-]+")
+_REDIRECTION = re.compile(r"(\d*)(<<-?|>>|>\||<|>)(.*)", re.DOTALL)
 
 
-def _quoted_words(text: str) -> list[tuple[str, bool]] | None:
-    """(value, quoted part holds a metacharacter) per word of `text`, or None
-    for an unterminated quote. Quotes are removed from the value."""
-    words: list[tuple[str, bool]] = []
-    value: list[str] = []
-    meta = in_word = False
-    i, n = 0, len(text)
-    while i < n:
-        c = text[i]
-        if c in " \t\n":
-            if in_word:
-                words.append(("".join(value), meta))
-                value, meta, in_word = [], False, False
-            i += 1
-            continue
-        in_word = True
-        if c == "\\":
-            value.append(text[i + 1:i + 2])
-            i += 2
-        elif c == "'" or (c == "$" and text[i + 1:i + 2] == "'"):
-            start = i + (2 if c == "$" else 1)
-            end = text.find("'", start)
-            while c == "$" and end != -1 and text[end - 1] == "\\":
-                end = text.find("'", end + 1)
-            if end == -1:
-                return None
-            body = text[start:end]
-            meta = meta or bool(_QUOTED_META.intersection(body))
-            value.append(body)
-            i = end + 1
-        elif c == '"':
-            j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            if j >= n:
-                return None
-            body = text[i + 1:j]
-            meta = meta or bool(_QUOTED_META.intersection(body))
-            value.append(body)
-            i = j + 1
-        else:
-            value.append(c)
-            i += 1
-    if in_word:
-        words.append(("".join(value), meta))
-    return words
-
-
-_MESSAGE_OPTS = {
-    "git": (("-m", "--message"), ("--message=", "-m")),
-    "gh": (("-t", "--title", "-b", "--body"), ("--title=", "--body=")),
-}
-
-
-def _quoted_meta_ok(raw: str) -> bool:
-    """False when a quoted argument holds a shell metacharacter, unless the
-    command is an allowlisted reader, prints its arguments (`echo`,
-    `printf`), or the argument is the message of `git [-C dir] commit` or the
-    title or body of `gh pr|issue ...`."""
-    words = _quoted_words(_clean(raw))
-    if words is None:
-        return False
-    if not any(meta for _, meta in words):
-        return True
-    if _safe_reader(raw):
-        return True
+def _argv(words: list) -> list | None:
+    """The command's words without leading assignments and redirections, or
+    None if a redirection goes anywhere but a plain file (`<` included: it
+    would replace the heredoc or pipe as stdin). Heredoc operators are
+    skipped."""
+    out: list = []
     k = 0
-    while k < len(words) and _ASSIGNMENT_RE.match(words[k][0]) and not words[k][1]:
+    while k < len(words) and not words[k].quoted and _ASSIGNMENT_RE.match(words[k].text):
         k += 1
-    argv = [v for v, _ in words[k:]]
-    metas = [m for _, m in words[k:]]
-    if not argv:
-        return False
-    name = argv[0].rsplit("/", 1)[-1]
-    if name in ("echo", "printf"):
-        # Print-only: the protected allow table has `echo "a && b"`. Options
-        # are limited so nothing assigns or runs (no printf -v).
-        allowed = {"echo": re.compile(r"-[neE]+"), "printf": re.compile(r"--")}[name]
-        return all(not v.startswith("-") or allowed.fullmatch(v) for v in argv[1:2])
-    if name == "git":
-        j = 1
-        while argv[j:j + 1] == ["-C"] and not metas[j + 1:j + 2] == [True]:
-            j += 2
-        if argv[j:j + 1] != ["commit"]:
-            return False
-    elif name == "gh":
-        if argv[1:2] not in (["pr"], ["issue"]):
-            return False
-    else:
-        return False
-    opts, prefixes = _MESSAGE_OPTS[name]
-    for idx, meta in enumerate(metas):
-        if meta and not (argv[idx - 1] in opts or argv[idx].startswith(prefixes)):
-            return False
-    return True
-
-
-# A reader-segment word: safe characters, single-quoted text, or
-# double-quoted text with no `$`, backtick, backslash or `!`.
-_SAFE_WORD = re.compile(r"""(?:[A-Za-z0-9_./=:@%+,-]|'[^']*'|"[^"$`\\!]*")+""")
-_READER_TOKEN = re.compile(r"""\s+|(?P<op>\d*(?:<<-?|>>|>\||<|>))|(?P<word>""" + _SAFE_WORD.pattern + ")")
-
-
-def _reader_argv(raw: str) -> list[str] | None:
-    """The argv of the command in `raw`, or None if anything about it is in
-    doubt: a word outside _SAFE_WORD (`$`, globs, braces, `~`, substitutions),
-    an operator, or a redirection to anything but a plain file. Heredoc
-    operators and their delimiters are skipped."""
-    text = _clean(raw)
-    tokens: list[tuple[str, str]] = []
-    i = 0
-    while i < len(text):
-        m = _READER_TOKEN.match(text, i)
+    while k < len(words):
+        word = words[k]
+        m = None if word.quoted and not word.text.startswith("<<") else _REDIRECTION.fullmatch(word.text)
         if not m:
-            return None
-        if m.group("op"):
-            tokens.append(("op", m.group("op").lstrip("0123456789")))
-        elif m.group("word"):
-            tokens.append(("word", re.sub(r"""'([^']*)'|"([^"]*)\"""", lambda q: q.group(1) or q.group(2) or "", m.group("word"))))
-        i = m.end()
-    argv: list[str] = []
-    k = 0
-    while k < len(tokens):
-        kind, tok = tokens[k]
-        if kind == "op":
-            if k + 1 >= len(tokens) or tokens[k + 1][0] != "word" or tok == "<":
-                return None  # `<` would replace the heredoc or pipe as stdin
-            k += 2
+            out.append(word)
+            k += 1
             continue
-        argv.append(tok)
+        op, target = m.group(2), m.group(3)
+        if op.startswith("<<"):
+            k += 1 if target else 2
+            continue
+        if not target:
+            nxt = words[k + 1] if k + 1 < len(words) else None
+            if nxt is None or nxt.quoted:
+                return None
+            target, k = nxt.text, k + 1
+        if op == "<" or not _PLAIN_WORD.fullmatch(target):
+            return None
         k += 1
-    while argv and _ASSIGNMENT_RE.match(argv[0]):
-        argv.pop(0)
-    return argv
+    return out
 
 
 def _reader_args_ok(name: str, args: list[str]) -> bool:
@@ -592,20 +565,27 @@ def _reader_args_ok(name: str, args: list[str]) -> bool:
     return True
 
 
-def _safe_reader(raw: str) -> bool:
-    """True if the command in `raw` reads stdin only as data.
+def _safe_reader(words: list) -> bool:
+    """True if the command reads stdin only as data.
 
     Strict allowlist on the whole argv: a reader in _READER_FLAGS with only
     its listed options; `git commit` (no global options) with `-F -` or
     `--file=-`; a _GH_BODY_COMMANDS subcommand with `--body-file -`. Every
-    word must pass _SAFE_WORD. Anything else is not safe.
+    word is a plain word or quoted text whose value is fixed (no `$`,
+    backtick or escape). Anything else is not safe.
     """
-    argv = _reader_argv(raw)
+    argv = _argv(words)
     if not argv:
         return False
-    name, args = argv[0].rsplit("/", 1)[-1], argv[1:]
+    for word in argv:
+        if word.value is None or (not word.quoted and not _PLAIN_WORD.fullmatch(word.text)):
+            return False
+    values = [w.value for w in argv]
+    name, args = values[0].rsplit("/", 1)[-1], values[1:]
+    if argv[0].quoted:
+        return False
     if name == "git":
-        return argv[1:2] == ["commit"] and (
+        return args[:1] == ["commit"] and (
             "--file=-" in args or any(a == "-F" and b == "-" for a, b in zip(args, args[1:]))
         )
     if name == "gh":
@@ -613,6 +593,102 @@ def _safe_reader(raw: str) -> bool:
             "--body-file=-" in args or any(a == "--body-file" and b == "-" for a, b in zip(args, args[1:]))
         )
     return name in _READER_FLAGS and _reader_args_ok(name, args)
+
+
+# Commands that read files and never run an argument, with the options they
+# may take when a quoted argument is a literal pattern (the protected allow
+# table has `grep -rn "foo" modules` and `find . -name "*.py" -not -path ...`).
+_GREP_LETTERS = set("ivncEFqrRlhHowx")
+_FIND_PREDICATES = frozenset({
+    "-name", "-iname", "-path", "-ipath", "-not", "!", "-type", "-maxdepth", "-mindepth", "-print",
+    "-o", "-a", "-or", "-and", "-prune", "-size", "-mtime", "-newer", "-empty",
+})
+_FIND_VALUE_PREDICATES = frozenset({
+    "-name", "-iname", "-path", "-ipath", "-type", "-maxdepth", "-mindepth", "-size", "-mtime", "-newer",
+})
+
+
+def _literal_args_ok(argv: list) -> bool:
+    """True for grep with read-only flags and find with predicates only (no
+    actions such as -exec, -delete or -fprint), quoted words as patterns."""
+    name = argv[0].value.rsplit("/", 1)[-1]
+    values = [w.value or "" for w in argv[1:]]
+    quoted = [w.quoted for w in argv[1:]]
+    k = 0
+    if name == "grep":
+        while k < len(values):
+            v = values[k]
+            if not quoted[k] and v.startswith("-") and v != "-":
+                if v in ("-e", "-A", "-B", "-C") and k + 1 < len(values):
+                    k += 2
+                    continue
+                if not (re.fullmatch(r"-[A-Za-z]+", v) and set(v[1:]) <= _GREP_LETTERS):
+                    return False
+            k += 1
+        return True
+    if name == "find":
+        while k < len(values):
+            v = values[k]
+            if not quoted[k] and v.startswith("-"):
+                if v not in _FIND_PREDICATES:
+                    return False
+                k += 2 if v in _FIND_VALUE_PREDICATES else 1
+                continue
+            k += 1
+        return True
+    return False
+
+
+_MESSAGE_OPTS = {
+    "git": (("-m", "--message"), ("--message=", "-m")),
+    "gh": (("-t", "--title", "-b", "--body"), ("--title=", "--body=", "-t", "-b")),
+}
+
+
+def _quoted_ok(words: list) -> bool:
+    """False when the segment has a quoted argument, unless the command is on
+    the allowlist: a data reader under its option rules, `echo`/`printf`
+    with no redirection but to a plain file, grep or find taking a quoted
+    literal pattern (_literal_args_ok), the message of
+    `git [-C dir] commit`, or the title or body of `gh pr|issue
+    create|edit|comment`."""
+    if not any(word.quoted for word in words):
+        return True
+    if _safe_reader(words):
+        return True
+    argv = _argv(words)
+    if not argv or argv[0].quoted or argv[0].value is None:
+        return False
+    name = argv[0].value.rsplit("/", 1)[-1]
+    if name in ("echo", "printf"):
+        # Print-only. The protected allow table has `echo "a && b"`. Options
+        # are limited so nothing assigns (no printf -v).
+        opt = re.compile(r"-[neE]+") if name == "echo" else re.compile(r"--")
+        first = argv[1] if len(argv) > 1 else None
+        return first is None or first.quoted or not (first.value or "").startswith("-") or bool(
+            opt.fullmatch(first.value))
+    if name in ("grep", "find") and all(w.value is not None for w in argv):
+        return _literal_args_ok(argv)
+    values = [w.value for w in argv]
+    if name == "git":
+        j = 1
+        while values[j:j + 1] == ["-C"] and len(argv) > j + 1 and not argv[j + 1].quoted:
+            j += 2
+        if values[j:j + 1] != ["commit"]:
+            return False
+    elif name == "gh":
+        if tuple(values[1:3]) not in _GH_BODY_COMMANDS:
+            return False
+    else:
+        return False
+    opts, prefixes = _MESSAGE_OPTS[name]
+    for idx, word in enumerate(argv):
+        if not word.quoted:
+            continue
+        prev = argv[idx - 1]
+        if not ((not prev.quoted and prev.value in opts) or word.text.startswith(prefixes)):
+            return False
+    return True
 
 
 class _Body(str):
@@ -861,30 +937,31 @@ class _Lexer:
         # True when a pipe feeds the segment being read.
         fed = False
 
-        def _resolve(raw: str) -> None:
+        def _resolve() -> None:
             """Give this segment's heredocs their consumer."""
             pending = [doc for doc in heredocs if doc[3] is None]
             if pending:
-                safe, shell = _safe_reader(raw), _consumer(raw) == "shell"
+                words = _words(cur)
+                safe, shell = _safe_reader(words), _consumer(words) == "shell"
                 for doc in pending:
                     doc[3], doc[4] = safe, shell
 
         def flush(at: int) -> None:
             nonlocal start, in_word, has_text, fed
             raw = "".join(cur)
-            _resolve(raw)
+            _resolve()
             text = _clean(raw)
             if text:
                 # cur is the source text from `start` on, after leading blanks.
                 self.found.append((start, start + len(raw.strip()), text))
                 if text.split(None, 1)[0] == "case":
                     self.ambiguous = True  # case bodies are not segmented
-                line = "".join(piece for piece in cur if not isinstance(piece, _Body))
-                if _runs_payload(line) or not _quoted_meta_ok(line):
+                words = _words(cur)
+                if _runs_payload(words) or not _quoted_ok(words):
                     self.ambiguous = True  # an argument may run as shell code
                 if fed:
                     self.opaque.append(self.found[-1][:2])
-                    if not _safe_reader(raw):
+                    if not _safe_reader(words):
                         self.ambiguous = True  # a pipe feeds an unknown reader
             cur.clear()
             start = at
@@ -938,7 +1015,7 @@ class _Lexer:
                     i += 2
                     continue
                 in_word = True
-                cur.append(s[i:i + 2])
+                cur.append(_Quoted(s[i:i + 2]))
                 has_text = True
                 i += 2
                 continue
@@ -952,7 +1029,8 @@ class _Lexer:
                 j = self._substitution(i)
             if j is not None:
                 in_word = True
-                cur.append(s[i:j])
+                quoted = c in "'\"" or s.startswith("$'", i)
+                cur.append(_Quoted(s[i:j]) if quoted else s[i:j])
                 has_text = True
                 i = j
                 continue
@@ -1009,7 +1087,7 @@ class _Lexer:
             if c == "\n":
                 if heredocs:
                     cur.append(c)
-                    _resolve("".join(cur))
+                    _resolve()
                     i = self._heredoc_bodies(i + 1, heredocs, cur)
                     heredocs = []
                 else:
