@@ -1,7 +1,7 @@
 {
   "name": "compound-knowledge",
   "displayName": "Compound Knowledge",
-  "description": "Team-shared learnings in docs/solutions/. After solving a non-trivial problem, /compound writes a structured markdown doc with YAML frontmatter that later /xplan and /review runs re-inject as grounding. Counterpart to self-improving's personal MEMORY.md.",
+  "description": "Team-shared learnings in docs/solutions/. After solving a non-trivial problem, /compound writes a structured markdown doc with YAML frontmatter that later /xplan and /review runs re-inject as grounding. Counterpart to self-improving's personal learnings store.",
   "category": "workflow",
   "scope": ["global"],
   "dependencies": ["skill-authoring"],

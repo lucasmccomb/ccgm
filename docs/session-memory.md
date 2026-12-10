@@ -10,7 +10,7 @@ Claude Code already captures every session as JSONL. CCGM adds two small layers 
 |-------|------------|---------------|--------------|
 | Raw transcripts | `~/.claude/projects/{normalized-cwd}/sessions/{session-id}.jsonl` | Claude Code (automatic) | `/recall`, you via `grep` |
 | Per-repo unified history | `/recall` command | no one — it is a query | agents at session start, you on demand |
-| Curated memory | `CLAUDE.md` (repo) and `MEMORY.md` + auto-memory files (per-project) | `/reflect`, `/consolidate`, you | every session, automatically |
+| Curated memory | `CLAUDE.md` (repo), Claude Code's auto-memory (`MEMORY.md` + per-fact files, per project), and the learnings store (`~/.claude/learnings/`) | Claude Code writes auto-memory; `/reflect` and `/consolidate` maintain the learnings store; you edit `CLAUDE.md` | every session (`CLAUDE.md`, auto-memory); the learnings store when a command or hook injects it |
 
 Nothing in this chain depends on agent discipline to write markdown logs. The JSONL is written whether or not the agent remembered to.
 
@@ -32,9 +32,9 @@ The `/startup` dashboard calls `/recall --summary --limit 3 --days 7` to render 
 
 ## Curated memory
 
-`/reflect` and `/consolidate` (from the `self-improving` module) write distilled patterns to `MEMORY.md` and topic-specific memory files. These are the deliberate takeaways — "don't mock the database in integration tests", "this user prefers single bundled PRs for refactors" — that you want every future session to see.
+`/reflect` and `/consolidate` (from the `self-improving` module) write distilled patterns to the learnings store at `~/.claude/learnings/`. Claude Code's own auto-memory (`MEMORY.md` and its per-fact files) holds facts about the user and the project; the two never write into each other. These are the deliberate takeaways — "don't mock the database in integration tests", "this user prefers single bundled PRs for refactors" — that you want every future session to see.
 
-Raw transcripts are the search target; `MEMORY.md` is the instruction set.
+Raw transcripts are the search target; auto-memory and the learnings store are the instruction set.
 
 ## `AGENTS.md`
 

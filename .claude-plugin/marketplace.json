@@ -340,7 +340,7 @@
     },
     {
       "category": "workflow",
-      "description": "Team-shared learnings in docs/solutions/. After solving a non-trivial problem, /compound writes a structured markdown doc with YAML frontmatter that later /xplan and /review runs re-inject as grounding. Counterpart to self-improving's personal MEMORY.md.",
+      "description": "Team-shared learnings in docs/solutions/. After solving a non-trivial problem, /compound writes a structured markdown doc with YAML frontmatter that later /xplan and /review runs re-inject as grounding. Counterpart to self-improving's personal learnings store.",
       "name": "compound-knowledge",
       "source": "./compound-knowledge",
       "tags": [
@@ -851,7 +851,7 @@
     },
     {
       "category": "workflow",
-      "description": "Meta-learning system with a structured JSONL learnings store (confidence decay, staleness, prompt-injection-filtered), automated reflection triggers, and hooks that fire at key moments (PR merge, context compaction, debugging failures). Replaces narrative MEMORY.md with a queryable, token-budgeted store while keeping MEMORY.md as a rendered index.",
+      "description": "Meta-learning system with a structured JSONL learnings store (confidence decay, staleness, prompt-injection-filtered), automated reflection triggers, and hooks that fire at key moments (PR merge, context compaction, debugging failures). A queryable, token-budgeted store for generalized patterns, kept separate from Claude Code's auto-memory.",
       "name": "self-improving",
       "source": "./self-improving",
       "tags": [
