@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "author": {
+    "name": "CCGM"
+  },
+  "description": "On-demand design workflows that run a check and leave an artifact: prototype (3-5 variants behind a keyboard picker), learn-taste (design corrections into a project DESIGN.md), motion-audit (review, audit, find, remove and interrupt modes for animations), break-ui (worst-case data fixture plus fix catalog), and fix-layout-shift (throttled measurement plus cause catalog). Adapted from Emil Kowalski's skills (MIT).",
+  "displayName": "Design Workflows",
+  "keywords": [
+    "animation",
+    "design",
+    "frontend",
+    "layout-shift",
+    "prototype",
+    "qa",
+    "ui"
+  ],
+  "license": "MIT",
+  "name": "design-workflows"
+}

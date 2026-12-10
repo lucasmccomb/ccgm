@@ -1,6 +1,6 @@
 # Commands Reference
 
-CCGM installs slash commands as `.md` files in `~/.claude/commands/` and skills as `SKILL.md` files in `~/.claude/skills/`. Type `/name` in a Claude Code session to run one. The catalog lists <!-- ccgm:generated command-count -->106<!-- /ccgm:generated command-count --> commands and skills, grouped by the module that installs them.
+CCGM installs slash commands as `.md` files in `~/.claude/commands/` and skills as `SKILL.md` files in `~/.claude/skills/`. Type `/name` in a Claude Code session to run one. The catalog lists <!-- ccgm:generated command-count -->111<!-- /ccgm:generated command-count --> commands and skills, grouped by the module that installs them.
 
 Unlike commands, skills may carry supporting assets (sub-docs, scripts, reference material) next to the `SKILL.md` entry point. A few names ship as both a command and a skill; the catalog counts each name once per module.
 
@@ -174,6 +174,16 @@ The tables are generated from each file's frontmatter `description` (first sente
 | Name | Description |
 |------|-------------|
 | `/design-review` | Visual design review for web pages. |
+
+### design-workflows
+
+| Name | Description |
+|------|-------------|
+| `/break-ui` | Stress test a UI with worst-case data and report what breaks. |
+| `/fix-layout-shift` | Find and fix layout shift, including shifts after interaction. |
+| `/learn-taste` | Turn a session's design corrections into written rules, with their why, in DESIGN.md, a project skill, or a lint check. |
+| `/motion-audit` | Review, audit, find, remove, or fix interruption in animation and motion code. |
+| `/prototype` | Build several genuinely different versions of one UI piece behind a visual picker, so the user can flip through them live and promote the winner. |
 
 ### document-review
 

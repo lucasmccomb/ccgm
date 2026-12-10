@@ -23,7 +23,7 @@ Modular configuration system for [Claude Code](https://docs.anthropic.com/en/doc
 
 ## What is CCGM?
 
-CCGM is a curated collection of <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
+CCGM is a curated collection of <!-- ccgm:generated module-count -->87<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
 
 Each module is self-contained with its own README, so you can also [copy individual files manually](#manual-installation) without the installer.
 
@@ -134,7 +134,7 @@ For a quick install with a preset:
 | **standard** | 16 modules | Most individual developers. The recommended starting point. |
 | **team** | 22 modules | Teams with shared repositories who want consistent practices across contributors. |
 | **cloud-agent** | 56 modules | Running CCGM on headless cloud VMs that dispatch parallel agents to work on GitHub issues. |
-| **full** | 81 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |
+| **full** | 82 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |
 <!-- /ccgm:generated readme-presets -->
 
 ### Other install options
@@ -208,6 +208,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **debugging** | commands | `/debug` | /debug - structured root-cause debugging with Opus delegation. 7-phase workflow: gather context, reproduce, hypothesize, instrument, diagnose, fix, verify. | - |
 | **deepresearch** | commands | `/deepresearch` | /deepresearch - Multi-query semantic research using the Exa MCP server. | - |
 | **design-review** | commands | `/design-review` | /design-review - visual design review for web pages. | - |
+| **design-workflows** | commands | `/break-ui`, `/fix-layout-shift`, `/learn-taste`, `/motion-audit`, `/prototype` | On-demand design workflows that run a check and leave an artifact: prototype (3-5 variants behind a keyboard picker), learn-taste (design corrections into a project DESIGN.md), motion-audit (review… | make-interfaces-feel-better |
 | **docs-for-agents** | patterns | - | Rule and template for shipping machine-readable docs alongside human docs. | - |
 | **document-review** | workflow | `/document-review` | Seven-lens plan-quality gate. | skill-authoring, subagent-patterns |
 | **documentation** | commands | `/docupdate` | /docupdate - comprehensive documentation audit and update. | - |
@@ -372,8 +373,8 @@ The `docs/` directory contains comprehensive documentation:
 |----------|-------------|
 | [Getting Started](docs/getting-started.md) | Installation walkthrough, first session, prerequisites |
 | [Install via Agent](docs/install-via-agent.md) | Per-preset paste-blocks and how to dry-run them safely |
-| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> modules |
-| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->106<!-- /ccgm:generated command-count --> slash commands and skills |
+| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->87<!-- /ccgm:generated module-count --> modules |
+| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->111<!-- /ccgm:generated command-count --> slash commands and skills |
 | [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->40<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
 | [Presets](docs/presets.md) | Preset breakdowns and recommendations |
 | [Installer](docs/installer.md) | How the installer works, updating, uninstalling |

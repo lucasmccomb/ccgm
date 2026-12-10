@@ -1,6 +1,6 @@
 # Module Catalog
 
-CCGM contains <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
+CCGM contains <!-- ccgm:generated module-count -->87<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
 
 The tables below are generated from the manifests by `python3 lib/gen-docs.py`. Do not edit them by hand. Each module name links to the module's README, which holds its full behavior and setup. For commands and skills, see the [Commands Reference](commands.md). For preset membership, see [Presets](presets.md).
 
@@ -54,6 +54,7 @@ Slash commands that extend Claude Code with new capabilities.
 | [debugging](../modules/debugging/README.md) | stable | /debug - structured root-cause debugging with Opus delegation. 7-phase workflow: gather context, reproduce, hypothesize, instrument, diagnose, fix, verify. | - | 0 | 1 | 0 | 0 | 0 |
 | [deepresearch](../modules/deepresearch/README.md) | stable | /deepresearch - Multi-query semantic research using the Exa MCP server. | - | 0 | 1 | 0 | 0 | 0 |
 | [design-review](../modules/design-review/README.md) | stable | /design-review - visual design review for web pages. | - | 0 | 0 | 1 | 0 | 0 |
+| [design-workflows](../modules/design-workflows/README.md) | stable | On-demand design workflows that run a check and leave an artifact: prototype (3-5 variants behind a keyboard picker), learn-taste (design corrections into a project DESIGN.md), motion-audit (review… | make-interfaces-feel-better | 0 | 0 | 5 | 0 | 0 |
 | [documentation](../modules/documentation/README.md) | stable | /docupdate - comprehensive documentation audit and update. | - | 0 | 1 | 0 | 0 | 0 |
 | [editorial-critique](../modules/editorial-critique/README.md) | stable | /editorial-critique - deep editorial review of long-form writing. 8 parallel analysis passes: prose craft, AI-tell detection, argument architecture, conciseness, data verification, structure… | - | 0 | 0 | 1 | 0 | 0 |
 | [explainer-video](../modules/explainer-video/README.md) | beta | Turns a topic into a narrated, Manim-rendered .mp4, rendered headless with deterministic checks (one video and one audio stream, duration within 10 percent of the narration, one frame per scene). | - | 0 | 0 | 1 | 0 | 0 |

@@ -432,6 +432,21 @@
       ]
     },
     {
+      "category": "commands",
+      "description": "On-demand design workflows that run a check and leave an artifact: prototype (3-5 variants behind a keyboard picker), learn-taste (design corrections into a project DESIGN.md), motion-audit (review, audit, find, remove and interrupt modes for animations), break-ui (worst-case data fixture plus fix catalog), and fix-layout-shift (throttled measurement plus cause catalog). Adapted from Emil Kowalski's skills (MIT).",
+      "name": "design-workflows",
+      "source": "./design-workflows",
+      "tags": [
+        "animation",
+        "design",
+        "frontend",
+        "layout-shift",
+        "prototype",
+        "qa",
+        "ui"
+      ]
+    },
+    {
       "category": "patterns",
       "description": "Rule and template for shipping machine-readable docs alongside human docs. Any project an agent will install, build, test, deploy, or debug should have an AGENTS.md with copy-pasteable command blocks — not prose, not dashboard instructions.",
       "name": "docs-for-agents",

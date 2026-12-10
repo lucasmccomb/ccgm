@@ -14,8 +14,8 @@ Great interfaces rarely come from a single thing. It's usually a collection of s
 | [Design Direction](design-direction.md) | Aesthetic identity, typeface/color/spacing choices, avoiding generic AI aesthetics (CCGM addition) |
 | [Typography](typography.md) | Text wrapping, font smoothing, tabular numbers |
 | [Surfaces](surfaces.md) | Border radius, optical alignment, shadows, image outlines, hit areas |
-| [Animations](animations.md) | Interruptible animations, enter/exit transitions, icon animations, scale on press |
-| [Performance](performance.md) | Transition specificity, `will-change` usage |
+| [Animations](animations.md) | Should-it-animate gate, easing and duration tokens, interruptible animations, stagger, ease-out exits, popover origin, hover gating, reduced motion, icon animations, scale on press |
+| [Performance](performance.md) | Transition specificity, `will-change` usage, animation jank symptoms |
 
 ## Core Principles
 
@@ -31,57 +31,67 @@ When geometric centering looks off, align optically. Buttons with icons, play tr
 
 Layer multiple transparent `box-shadow` values for natural depth. Shadows adapt to any background; solid borders don't.
 
-### 4. Interruptible Animations
+### 4. Should It Animate?
+
+Decide before animating. Actions done 100+ times a day or started from the keyboard (a Cmd+K command palette) get no animation, not even a fade. Motion must explain something (origin, state change). Deliberate actions run slower; system responses (hover, validation, tooltip) snap under about 200ms. Easing, duration tokens, and the table are in `animations.md`: ease-out always, never ease-in; everything else under 300ms, except toasts (300-400ms) and modals, drawers, and sheets (200-500ms).
+
+### 5. Interruptible Animations
 
 Use CSS transitions for interactive state changes — they can be interrupted mid-animation. Reserve keyframes for staged sequences that run once.
 
-### 5. Split and Stagger Enter Animations
+### 6. Stagger Only First-Load Group Entrances
 
-Don't animate a single container. Break content into semantic chunks and stagger each with ~100ms delay.
+Stagger 30-80ms per item, total under ~300ms, only for first-load group entrances. Never on high-frequency or keyboard-triggered UI. Animate a parent or its children, not both. Blur + translate suits occasional or decorative entrances.
 
-### 6. Subtle Exit Animations
+### 7. Subtle, Ease-Out Exit Animations
 
-Use a small fixed `translateY` instead of full height. Exits should be softer than enters.
+In-place content exits with a small fixed `translateY`; components that entered from an edge (toasts, drawers, sheets) exit the way they came. Exits use ease-out and run roughly 75% of the enter duration.
 
-### 7. Contextual Icon Animations
+### 8. Contextual Icon Animations
 
 Animate icons with `opacity`, `scale`, and `blur` instead of toggling visibility. Use exactly these values: scale from `0.25` to `1`, opacity from `0` to `1`, blur from `4px` to `0px`. If the project has `motion` or `framer-motion` in `package.json`, use `transition: { type: "spring", duration: 0.3, bounce: 0 }` — bounce must always be `0`. If no motion library is installed, keep both icons in the DOM (one absolute-positioned) and cross-fade with CSS transitions using `cubic-bezier(0.2, 0, 0, 1)` — this gives both enter and exit animations without any dependency.
 
-### 8. Font Smoothing
+### 9. Font Smoothing
 
 Apply `-webkit-font-smoothing: antialiased` to the root layout on macOS for crisper text.
 
-### 9. Tabular Numbers
+### 10. Tabular Numbers
 
 Use `font-variant-numeric: tabular-nums` for any dynamically updating numbers to prevent layout shift.
 
-### 10. Text Wrapping
+### 11. Text Wrapping
 
 Use `text-wrap: balance` on headings. Use `text-wrap: pretty` for body text to avoid orphans.
 
-### 11. Image Outlines
+### 12. Image Outlines
 
 Add a subtle `1px` outline with low opacity to images for consistent depth. The color must be pure black in light mode (`rgba(0, 0, 0, 0.1)`) and pure white in dark mode (`rgba(255, 255, 255, 0.1)`) — never a near-black like slate, zinc, or any tinted neutral. A tinted outline picks up the surface color underneath it and reads as dirt on the image edge.
 
-### 12. Scale on Press
+### 13. Scale on Press
 
 A subtle `scale(0.96)` on click gives buttons tactile feedback. Always use `0.96`. Never use a value smaller than `0.95` — anything below feels exaggerated. Add a `static` prop to disable it when motion would be distracting.
 
-### 13. Skip Animation on Page Load
+### 14. Skip Animation on Page Load
 
 Use `initial={false}` on `AnimatePresence` to prevent enter animations on first render. Verify it doesn't break intentional entrance animations.
 
-### 14. Never Use `transition: all`
+### 15. Never Use `transition: all`
 
 Always specify exact properties: `transition-property: scale, opacity`. Tailwind's `transition-transform` covers `transform, translate, scale, rotate`.
 
-### 15. Use `will-change` Sparingly
+### 16. Use `will-change` Sparingly
 
-Only for `transform`, `opacity`, `filter` — properties the GPU can composite. Never use `will-change: all`. Only add when you notice first-frame stutter.
+Only for `transform`, `opacity`, `filter` — properties the GPU can composite. Never use `will-change: all`. Only add when you notice first-frame stutter. `clip-path` and `filter` compositing varies by browser; measure.
 
-### 16. Minimum Hit Area
+### 17. Minimum Hit Area
 
 Interactive elements need at least 40×40px hit area. Extend with a pseudo-element if the visible element is smaller. Never let hit areas of two elements overlap.
+
+### 18. Origin, Hover, and Reduced Motion
+
+Popovers and dropdowns scale from the trigger (modals stay centered), never from `scale(0)`: start at `0.9`-`0.97` plus opacity. Gate hover styles with `@media (hover: hover) and (pointer: fine)`. Reduced motion is gentler, not zero: keep opacity and color transitions, remove translate and scale. Details in `animations.md`.
+
+Motion guidance adapted from Emil Kowalski's skills (MIT), https://github.com/emilkowalski/skills
 
 ## Common Mistakes
 
@@ -90,7 +100,9 @@ Interactive elements need at least 40×40px hit area. Extend with a pseudo-eleme
 | Same border radius on parent and child | Calculate `outerRadius = innerRadius + padding` |
 | Icons look off-center | Adjust optically with padding or fix SVG directly |
 | Hard borders between sections | Use layered `box-shadow` with transparency |
-| Jarring enter/exit animations | Split, stagger, and keep exits subtle |
+| Jarring enter/exit animations | Ease-out both ways, exits roughly 75% of enter, stagger only first-load groups (30-80ms) |
+| Command palette or keyboard UI animates open/close | Remove all motion, including fades |
+| `ease-in` on exits | Use ease-out (`--ease-out`) |
 | Numbers cause layout shift | Apply `tabular-nums` |
 | Heavy text on macOS | Apply `antialiased` to root |
 | Animation plays on page load | Add `initial={false}` to `AnimatePresence` |
@@ -122,6 +134,13 @@ Always present changes as a markdown table with **Before** and **After** columns
 | `<button className="...">` | Added `active:scale-[0.96] transition-transform` |
 | `scale(0.9)` on press | Raised to `scale(0.96)` — anything below `0.95` feels exaggerated |
 
+#### Motion
+| Before | After |
+| --- | --- |
+| `exit={{ transition: { ease: "easeIn" } }}` | Ease-out curve `[0.23, 1, 0.32, 1]`, exit shorter than enter |
+| `staggerChildren: 0.1` on a list that re-renders on every keystroke | No stagger; stagger only first-load groups at 30-80ms |
+| Fade-in on a Cmd+K palette | No open/close animation |
+
 Rows should cite the specific file and the specific property that changed when it isn't obvious from the snippet. If a principle was reviewed but nothing needed to change, omit that table entirely — empty tables add noise.
 
 ## Review Checklist
@@ -129,8 +148,13 @@ Rows should cite the specific file and the specific property that changed when i
 - [ ] Nested rounded elements use concentric border radius
 - [ ] Icons are optically centered, not just geometrically
 - [ ] Shadows used instead of borders where appropriate
-- [ ] Enter animations are split and staggered
-- [ ] Exit animations are subtle
+- [ ] Every animation passes the "Should it animate?" gate (no motion on keyboard-initiated or 100+/day actions)
+- [ ] Easing is ease-out (never ease-in); system responses under about 200ms, everything else under 300ms except toasts and modals, drawers, sheets
+- [ ] Stagger only on first-load group entrances, 30-80ms per item, under ~300ms total
+- [ ] Exits are subtle: small offset in place, edge components exit the way they came
+- [ ] Popovers scale from the trigger at 0.9-0.97, never from 0
+- [ ] Hover styles gated on `(hover: hover) and (pointer: fine)`
+- [ ] Reduced motion removes movement but keeps opacity/color transitions
 - [ ] Dynamic numbers use tabular-nums
 - [ ] Font smoothing is applied
 - [ ] Headings use text-wrap: balance
@@ -140,11 +164,3 @@ Rows should cite the specific file and the specific property that changed when i
 - [ ] No `transition: all` — only specific properties
 - [ ] `will-change` only on transform/opacity/filter, never `all`
 - [ ] Interactive elements have at least 40×40px hit area
-
-## Reference Files
-
-- [design-direction.md](design-direction.md) — Aesthetic identity, typeface/color/spacing choices, motion philosophy, avoiding generic AI aesthetics (CCGM addition, not upstream)
-- [typography.md](typography.md) — Text wrapping, font smoothing, tabular numbers
-- [surfaces.md](surfaces.md) — Border radius, optical alignment, shadows, image outlines
-- [animations.md](animations.md) — Interruptible animations, enter/exit transitions, icon animations, scale on press
-- [performance.md](performance.md) — Transition specificity, `will-change` usage

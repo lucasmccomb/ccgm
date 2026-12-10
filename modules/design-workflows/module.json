@@ -1,0 +1,28 @@
+{
+  "name": "design-workflows",
+  "displayName": "Design Workflows",
+  "description": "On-demand design workflows that run a check and leave an artifact: prototype (3-5 variants behind a keyboard picker), learn-taste (design corrections into a project DESIGN.md), motion-audit (review, audit, find, remove and interrupt modes for animations), break-ui (worst-case data fixture plus fix catalog), and fix-layout-shift (throttled measurement plus cause catalog). Adapted from Emil Kowalski's skills (MIT).",
+  "category": "commands",
+  "scope": ["global"],
+  "dependencies": ["make-interfaces-feel-better"],
+  "files": {
+    "skills/prototype/SKILL.md": { "target": "skills/prototype/SKILL.md", "type": "skill", "template": false },
+    "skills/prototype/PICKER.md": { "target": "skills/prototype/PICKER.md", "type": "doc", "template": false },
+    "skills/learn-taste/SKILL.md": { "target": "skills/learn-taste/SKILL.md", "type": "skill", "template": false },
+    "skills/motion-audit/SKILL.md": { "target": "skills/motion-audit/SKILL.md", "type": "skill", "template": false },
+    "skills/motion-audit/modes/review.md": { "target": "skills/motion-audit/modes/review.md", "type": "doc", "template": false },
+    "skills/motion-audit/modes/audit.md": { "target": "skills/motion-audit/modes/audit.md", "type": "doc", "template": false },
+    "skills/motion-audit/modes/find.md": { "target": "skills/motion-audit/modes/find.md", "type": "doc", "template": false },
+    "skills/motion-audit/modes/remove.md": { "target": "skills/motion-audit/modes/remove.md", "type": "doc", "template": false },
+    "skills/motion-audit/modes/interrupt.md": { "target": "skills/motion-audit/modes/interrupt.md", "type": "doc", "template": false },
+    "skills/motion-audit/hunt-lists.md": { "target": "skills/motion-audit/hunt-lists.md", "type": "doc", "template": false },
+    "skills/motion-audit/interruption.md": { "target": "skills/motion-audit/interruption.md", "type": "doc", "template": false },
+    "skills/motion-audit/removal-hazards.md": { "target": "skills/motion-audit/removal-hazards.md", "type": "doc", "template": false },
+    "skills/break-ui/SKILL.md": { "target": "skills/break-ui/SKILL.md", "type": "skill", "template": false },
+    "skills/break-ui/CATALOG.md": { "target": "skills/break-ui/CATALOG.md", "type": "doc", "template": false },
+    "skills/fix-layout-shift/SKILL.md": { "target": "skills/fix-layout-shift/SKILL.md", "type": "skill", "template": false },
+    "skills/fix-layout-shift/CATALOG.md": { "target": "skills/fix-layout-shift/CATALOG.md", "type": "doc", "template": false }
+  },
+  "tags": ["design", "ui", "frontend", "animation", "qa", "prototype", "layout-shift"],
+  "configPrompts": []
+}

@@ -78,11 +78,24 @@ This particularly helps when an element is changing `scale`, `rotation`, or movi
 | --- | --- | --- |
 | `transform` | Yes | Yes |
 | `opacity` | Yes | Yes |
-| `filter` (blur, brightness) | Yes | Yes |
-| `clip-path` | Yes | Yes |
+| `filter` (blur, brightness) | Varies by browser; measure | Yes, for small blur |
+| `clip-path` | Varies by browser; measure | Only if measured |
 | `top`, `left`, `width`, `height` | No | No |
 | `background`, `border`, `color` | No | No |
 
 ### When to Skip
 
 Modern browsers are already good at optimizing on their own. Only add `will-change` when you notice first-frame stutter — Safari in particular benefits from it. Don't add it preemptively to every animated element; each extra compositing layer costs memory.
+
+## Animation Jank Symptoms
+
+| Symptom | Cause | Fix |
+| --- | --- | --- |
+| Drawer or container lags more as its list grows | An inherited CSS variable (vaul-style `--drawer-translate`) updated per frame on the parent forces style recalc on every child | Set `transform` on the moving element directly |
+| Drag or scroll-linked animation stutters under React | Animating through React state re-renders every frame | Write to `ref.current.style`, or use a Motion value |
+| Motion animation drops frames while the main thread is busy | `x` / `y` shorthand runs on the main thread in Motion before 14.2 (per Motion's release notes) | If frames drop on a busy page, animate a `transform` string instead of `x`/`y` (works on any version) |
+| Blur animation is slow | Blur radius over ~20px is expensive | Keep blur at or under 20px; shrink the blurred area |
+
+Compositing of `clip-path` and `filter` differs across browsers. Measure in the target browsers before relying on either.
+
+Motion guidance adapted from Emil Kowalski's skills (MIT), https://github.com/emilkowalski/skills

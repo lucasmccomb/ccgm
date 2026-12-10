@@ -44,9 +44,10 @@ Layout and spacing create rhythm and readability.
 Animation should be purposeful, not decorative. (`animations.md` covers the implementation — interruptible transitions, enter/exit, icon micro-interactions; this is the intent behind them.)
 
 - Focus on transitions that communicate state changes (loading, success, navigation)
-- Keep durations short (150-300ms for micro-interactions, 300-500ms for page transitions)
-- Use easing curves that feel natural (ease-out for entrances, ease-in for exits)
-- Respect `prefers-reduced-motion` for accessibility
+- Keep system responses (hover, validation, tooltip) under about 200ms and everything else under 300ms; toasts (300-400ms) and modals, drawers, sheets (200-500ms) run longer (duration table in `animations.md`)
+- Use ease-out for enters and exits; never ease-in for UI
+- Skip motion on high-frequency and keyboard-initiated actions
+- Respect `prefers-reduced-motion`: remove movement, keep opacity and color changes
 
 ## What to Avoid
 
@@ -66,3 +67,5 @@ When building or modifying UI:
 4. Verify color contrast meets WCAG AA standards
 5. Ensure interactive elements have visible focus states
 6. Test with keyboard navigation
+
+Motion guidance adapted from Emil Kowalski's skills (MIT), https://github.com/emilkowalski/skills
