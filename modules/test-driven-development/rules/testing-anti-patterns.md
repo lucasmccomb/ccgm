@@ -75,6 +75,14 @@ If no, the test is not a test - it is a snapshot of current behavior, correct or
 - A test that passed on the first run without a confirmed RED state is suspect; re-verify it actually constrains behavior by breaking the code and watching it fail
 - Tests written after the fact miss the entire class of bugs the implementation *quietly* has
 
+## Flake Policy
+
+A flaky test is never skipped, given a sleep, or retried until green, because each hides the race that makes it fail. CI reruns used to get past it count as retrying.
+
+- Find the root cause and fix it. For timing causes, wait on a condition (`condition-based-waiting.md`, in the `systematic-debugging` module).
+- If the cause cannot be found, delete the test, record why in the commit message, and open a follow-up issue.
+- Rerun once, only to classify a failure as flaky. A rerun is never the fix.
+
 ## Cross-Reference
 
 - The main TDD rule (`test-driven-development.md`) covers when and how tests get written
