@@ -373,6 +373,12 @@ ONE_QUOTE = [
     row("onequote-commit-message-ok", "git commit -m '#1217: a; b'", "feat", ("allow", "ask", "pass")),
     row("onequote-echo-ok", "echo 'hello world'", "feat", "allow"),
     row("onequote-echo-redirect-fd", "echo 'x' >&3", "feat", AT_LEAST_ASK),
+    # echo/printf options are read from the unquoted value, quoted or not.
+    *both_modes("printonly-printf-quoted-v", "printf '-v' X '%s; git commit -m y'", "main", "deny", "deny"),
+    *both_modes("printonly-printf-dquoted-v", 'printf "-v" X \'%s; git commit -m y\'', "main", "deny", "deny"),
+    *both_modes("printonly-printf-ansi-c-v", "printf $'-v' X '%s; git commit -m y'", "main", "deny", "deny"),
+    *both_modes("printonly-echo-unlisted-option", "echo -E 'x; git commit -m y'", "main", "deny", "deny"),
+    row("printonly-echo-n-ok", "echo -n 'a; b'", "feat", "allow"),
 ]
 # Each hook call in a CAPS row must finish inside this bound (seconds).
 HOOK_BOUND = 1.0
@@ -498,9 +504,13 @@ class Test02Lexer(unittest.TestCase):
         for cmd in ("echo 'x", 'echo "x', "echo $(x", "echo `x", "cat <<EOF\nx", "a )", "echo $'x"):
             with self.subTest(cmd=cmd):
                 self.assertTrue(self.mod.segment_command(cmd)[1])
-        for cmd in ("git status && git log", "cat <<EOF\nx\nEOF", "echo $((1 + 2))", "echo $'a\\'b'"):
+        for cmd in ("git status && git log", "cat <<EOF\nx\nEOF", "echo $((1 + 2))", "echo $'a b'"):
             with self.subTest(cmd=cmd):
                 self.assertFalse(self.mod.segment_command(cmd)[1])
+        # An escape inside $'...' has no fixed value here, so even echo's
+        # argument counts as ambiguous; the lexer still splits it as one word.
+        self.assertTrue(self.mod.segment_command("echo $'a\\'b'")[1])
+        self.assertEqual(self.mod.split_segments("echo $'a\\'b'"), ["echo $'a\\'b'"])
 
     def test_coarse_piece_inside_its_covering_segment_is_dropped(self):
         lexed, coarse_only, ambiguous = self.mod.policy_segments('git commit -m "a && git push"')

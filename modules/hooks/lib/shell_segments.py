@@ -661,12 +661,20 @@ def _quoted_ok(words: list) -> bool:
         return False
     name = argv[0].value.rsplit("/", 1)[-1]
     if name in ("echo", "printf"):
-        # Print-only. The protected allow table has `echo "a && b"`. Options
-        # are limited so nothing assigns (no printf -v).
-        opt = re.compile(r"-[neE]+") if name == "echo" else re.compile(r"--")
-        first = argv[1] if len(argv) > 1 else None
-        return first is None or first.quoted or not (first.value or "").startswith("-") or bool(
-            opt.fullmatch(first.value))
+        # Print-only. The protected allow table has `echo "a && b"`. Leading
+        # options are read from the unquoted value, quoted or not: echo takes
+        # only -n and -e; printf takes only `--` (never -v, which assigns).
+        # A word whose value is not fixed is unsafe.
+        for word in argv[1:]:
+            if word.value is None:
+                return False
+            if not word.value.startswith("-") or word.value == "-":
+                return True
+            if name == "printf":
+                return word.value == "--"
+            if word.value not in ("-n", "-e"):
+                return False
+        return True
     if name in ("grep", "find") and all(w.value is not None for w in argv):
         return _literal_args_ok(argv)
     values = [w.value for w in argv]
