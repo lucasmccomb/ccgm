@@ -42,14 +42,12 @@ def _emit(args, doc, text):
 
 
 # Stored text is untrusted: it must not be able to open or close a block.
-# Two layers: every marker-shaped run in the body is defanged (any case or
-# spacing), and each response's blocks carry a random nonce that the closing
-# line repeats, so a forged closer cannot match even if one slipped through.
-_MARKER_RE = re.compile(r"<(\s*/?\s*session-log)", re.IGNORECASE)
-
-
+# Bodies are HTML-escaped, so no '<' or '>' from a transcript reaches the
+# reader whatever Unicode surrounds it; the random nonce, repeated on the
+# closing line, is the main guard, since a look-alike closer (fullwidth
+# brackets, say) cannot carry a nonce it never saw.
 def _defang(text: str) -> str:
-    return _MARKER_RE.sub(r"&lt;\1", text)
+    return html.escape(text, quote=False)
 
 
 def _nonce() -> str:
@@ -57,7 +55,7 @@ def _nonce() -> str:
 
 
 def _wrap(h: dict, body: str, nonce: str) -> str:
-    attrs = " ".join(f'{k}="{html.escape(str(h.get(v) or ""), quote=True)}"' for k, v in (
+    attrs = " ".join(f'{k}="{html.escape("" if h.get(v) is None else str(h.get(v)), quote=True)}"' for k, v in (
         ("harness", "harness"), ("session", "session_id"), ("seq", "seq"), ("role", "role"),
         ("ts", "ts"), ("trust", "trust"), ("cite", "cite")))
     return (f'<session-log nonce="{nonce}" {attrs}>\n{DATA_LABEL} It ends only at the'
