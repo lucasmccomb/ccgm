@@ -575,21 +575,32 @@ class ProposeTests(unittest.TestCase):
         self.assertEqual(res["proposed"][0]["target"], "review-md")
 
 
+RC_MATCH = "modules/reliability-checklist/bin/ccgm-reliability-match"
+RC_MATCH_REF = "origin/1216-reliability-checklist"
+
+
 def real_1298_parser():
-    """Load #1298's parse_checklist from its branch, or None when the ref is unavailable."""
+    """Load parse_checklist from the reliability-checklist module in this tree. Before #1298 merges the file is
+    absent, so fall back to its branch ref. Returns None when neither exists (the mirror parser still runs)."""
     import importlib.machinery
     import importlib.util
     import subprocess
-    src = subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "show",
-                          "origin/1216-reliability-checklist:modules/reliability-checklist/bin/ccgm-reliability-match"],
-                         capture_output=True, text=True)
-    if src.returncode != 0:
-        return None
-    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
-        f.write(src.stdout)
-    spec = importlib.util.spec_from_file_location("rc_match", f.name)
+    here = Path(__file__).resolve().parent
+    tree_file = here.parents[1] / "reliability-checklist" / "bin" / "ccgm-reliability-match"
+    if tree_file.is_file():
+        path = str(tree_file)
+    else:
+        src = subprocess.run(["git", "-C", str(here), "show", f"{RC_MATCH_REF}:{RC_MATCH}"],
+                             capture_output=True, text=True)
+        if src.returncode != 0:
+            return None
+        with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
+            f.write(src.stdout)
+        path = f.name
+    loader = importlib.machinery.SourceFileLoader("rc_match", path)
+    spec = importlib.util.spec_from_loader("rc_match", loader)
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    loader.exec_module(mod)
     return mod.parse_checklist
 
 
