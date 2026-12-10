@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  buildPayload, capBytes, cssSelector, isAllowedLink, ringBuffer, renderEvent, isHotkey, hotkeyLabel,
+  buildPayload, capBytes, cssSelector, safeRoute, isAllowedLink, ringBuffer, renderEvent, isHotkey, hotkeyLabel,
   CAPS, SCREENSHOT_MAX_BYTES,
 } from './app-improve-widget.js';
 
@@ -211,4 +211,29 @@ test('undo events render their status and hide the Undo button', () => {
   renderEvent(view, { type: 'undo', status: 'failed', message: 'conflicts with a later request', terminal: true });
   assert.equal(view.status.text, 'undo failed: conflicts with a later request');
   assert.equal(view.undo.hidden, true);
+});
+
+test('safeRoute masks every query value and keeps the names', () => {
+  assert.equal(safeRoute('/cb', '?code=abc&state=x'), '/cb?code=…&state=…');
+  assert.equal(safeRoute('/login', '?token=' + 'eyJ' + 'a'.repeat(40)), '/login?token=…');
+});
+
+test('safeRoute drops the fragment', () => {
+  assert.equal(safeRoute('/cb', '?code=abc#access_token=secret'), '/cb?code=…');
+  assert.equal(safeRoute('/cb', '#access_token=secret'), '/cb');
+});
+
+test('safeRoute returns the pathname alone for an empty query', () => {
+  assert.equal(safeRoute('/settings', ''), '/settings');
+  assert.equal(safeRoute('/settings', '?'), '/settings');
+  assert.equal(safeRoute('/settings', undefined), '/settings');
+});
+
+test('safeRoute keeps repeated keys', () => {
+  assert.equal(safeRoute('/s', '?tag=a&tag=b&flag'), '/s?tag=…&tag=…&flag=…');
+});
+
+test('safeRoute encodes keys that need it', () => {
+  assert.equal(safeRoute('/s', '?a%20b=1&x%26y=2&caf%C3%A9=3'), '/s?a%20b=…&x%26y=…&caf%C3%A9=…');
+  assert.equal(safeRoute('/s', '?a+b=1'), '/s?a%20b=…');
 });

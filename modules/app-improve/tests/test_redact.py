@@ -2,7 +2,7 @@
 
 import pytest
 
-from app_improve.redact import redact
+from app_improve.redact import mask_query, redact
 
 # Fake secrets assembled at runtime so no scanner flags this file.
 ANT = "sk-ant-" + "api03-" + "A" * 40
@@ -83,3 +83,23 @@ def test_non_string_input():
 
 def test_default_limit_is_4096():
     assert len(redact("a" * 10000)) < 4200
+
+
+@pytest.mark.parametrize("route, masked", [
+    ("/cb?code=abc&state=x", "/cb?code=…&state=…"),
+    ("/login?token=" + JWT, "/login?token=…"),
+    ("/magic?t=" + GHP + "&next=%2Fhome", "/magic?t=…&next=…"),
+    ("/cb?code=abc#access_token=secret", "/cb?code=…"),
+    ("/s?tag=a&tag=b&flag", "/s?tag=…&tag=…&flag=…"),
+    ("/s?a%20b=1&x%26y=2&a+c=3", "/s?a%20b=…&x%26y=…&a%20c=…"),
+    ("/settings", "/settings"),
+    ("/settings?", "/settings"),
+    ("/settings#top", "/settings"),
+    ("/cb?code=…&state=…", "/cb?code=…&state=…"),
+])
+def test_mask_query_keeps_names_and_drops_values(route, masked):
+    assert mask_query(route) == masked
+
+
+def test_mask_query_passes_none_through():
+    assert mask_query(None) is None

@@ -307,6 +307,23 @@ def test_pr_review_happy_path(make_app, start_daemon, fake_gh, fake_claude):
     assert "git_dir" not in flat and "worktree" not in flat and str(d.state_dir) not in flat
 
 
+def test_route_query_values_never_reach_the_issue_or_brief(make_app, start_daemon, fake_gh, fake_claude):
+    """An old widget sends the raw query; the daemon keeps only the names."""
+    make_app()
+    d = start_daemon()
+    token = "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxIn0" + "." + "c2lnbmF0dXJlc2ln"
+    job_id = submit(d, route=f"/cb?code=oauth-code-123&session={token}#frag", buildSha="abc123")
+    job = wait_done(d, job_id)
+    assert job["state"] == "landed", job["error"]
+    issue = fake_gh.calls()[0]
+    assert issue["stdin"] == "Route: /cb?code=…&session=…\nBuild: abc123\n"
+    brief = fake_claude.calls()[0]["brief"]
+    assert "/cb?code=…&session=…" in brief
+    assert "oauth-code-123" not in brief and token not in brief
+    _, record, _ = call(d, "GET", f"/requests/{job_id}")
+    assert record["route"] == "/cb?code=…&session=…"
+
+
 def test_dev_tree_happy_path_fast_forwards_checkout(make_app, start_daemon, fake_gh):
     app = make_app(land="dev-tree")
     d = start_daemon()
