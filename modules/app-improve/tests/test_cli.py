@@ -678,17 +678,27 @@ def test_enable_dev_tree_refuses_when_doctor_fails(tmp_path, mod, env, short_sta
 
 
 @pytest.mark.skipif(not REAL_SANDBOX, reason="needs sandbox-exec (macOS) or a working bwrap (Linux)")
-def test_enable_dev_tree_prints_change_when_doctor_passes(tmp_path, mod, env, short_state):
+def test_enable_dev_tree_stays_locked_while_u0_checks_skip(tmp_path, mod, env, short_state):
     fake_tools(tmp_path, env)
+    fake_dscl(tmp_path, env, {"owner": (501, "/bin/zsh", "/Users/owner"),
+                              "guest": (502, "/bin/zsh", "/Users/guest")})
     repo = single_app(tmp_path)
     assert run(mod, env, "init", "--path", str(repo)).returncode == 0
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "app-improve")
     git(repo, "remote", "add", "origin", "git@github.com:example-owner/single-app.git")
+
+    doctor = run(mod, env, "doctor")
+    assert doctor.returncode == 0, doctor.stdout  # skip and warn do not fail doctor
+    assert "warn single-user machine" in doctor.stdout
+
     before = tree(repo)
     proc = run(mod, env, "enable-dev-tree", "single-app")
-    assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert '"land": "dev-tree"' in proc.stdout
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0
+    assert "U0 spike checks" in out
+    assert "pending U0 (#1237): run the spike with a Console API key first" in out
+    assert '"land": "dev-tree"' not in proc.stdout
     assert tree(repo) == before  # never writes the config itself
 
 

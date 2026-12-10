@@ -53,6 +53,7 @@ SETUP = {"npm": [["npm", "ci"]], "pnpm": [["pnpm", "install", "--frozen-lockfile
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 PACKAGE_TOOLS = ("node", "npm", "pnpm")
 MIN_PYTHON = (3, 10)
+U0_PENDING = "pending U0 (#1237): run the spike with a Console API key first"
 
 
 class Refused(Exception):
@@ -847,17 +848,21 @@ def run_doctor(out=print):
     results += check_state()
     results += check_apps()
     results.append(check_single_user())
+    # Placeholder for the U0 spike results (auto mode under -p, sandbox
+    # fail-closed, apiKeyHelper under -p, key hidden from Bash children).
+    results.append(("skip", "U0 spike checks", U0_PENDING))
     for ok, name, detail in results:
         label = "ok" if ok is True else "FAIL" if ok is False else ok
         out(f"{label} {name}: {detail}")
-    # Placeholder for the U0 spike results (auto mode under -p, sandbox
-    # fail-closed, apiKeyHelper under -p, key hidden from Bash children).
-    out("skip U0 spike checks: pending U0 (#1237)")
-    return all(ok is not False for ok, _, _ in results)  # warn and skip do not fail
+    return results
+
+
+def doctor_passes(results):
+    return all(ok is not False for ok, _, _ in results)  # warn and skip do not fail doctor
 
 
 def cmd_doctor(_args):
-    return 0 if run_doctor() else 1
+    return 0 if doctor_passes(run_doctor()) else 1
 
 
 def cmd_enable_dev_tree(args):
@@ -865,9 +870,15 @@ def cmd_enable_dev_tree(args):
     if entry is None:
         raise Refused(f"app '{args.app_id}' is not registered; run init in its repo first")
     lines = []
-    if not run_doctor(out=lines.append):
+    results = run_doctor(out=lines.append)
+    if not doctor_passes(results):
         print("\n".join(lines))
         raise Refused("doctor has failing checks; fix them before enabling dev-tree")
+    # dev-tree is the riskiest land mode (D10): a skipped check is not a pass.
+    skipped = [f"{name}: {detail}" for ok, name, detail in results if ok == "skip"]
+    if skipped:
+        print("\n".join(lines))
+        raise Refused("dev-tree stays locked while doctor skips checks: " + "; ".join(skipped))
     cfg = config.load_from_ref(entry["repo"], "HEAD")
     if cfg["land"] == "dev-tree":
         print(f"{args.app_id} already lands with dev-tree at HEAD")

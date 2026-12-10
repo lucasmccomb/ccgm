@@ -23,7 +23,7 @@ The module ships a daemon, a Vite dev-server plugin with the widget, and the `ap
 | `status --stats [--app ID]` | Per app: job count, landed out of finished, median and p90 duration |
 | `undo <job-id>` | Asks the daemon to undo a landed job |
 | `doctor` | One line per check, `ok`, `FAIL`, `warn` or `skip`. Exit 0 when nothing fails |
-| `enable-dev-tree <app-id>` | Refuses unless `doctor` passes, then prints the one-line config change to commit |
+| `enable-dev-tree <app-id>` | Refuses while `doctor` reports a `FAIL` or `skip`, then prints the one-line config change to commit |
 
 **What init supports.** A Vite app at the repo root, or an npm or pnpm workspace with exactly one Vite app (`vite.config.{ts,mts,js,mjs}`). `--app-dir` picks one when there are several. The package manager comes from the lockfile: `package-lock.json` (npm) or `pnpm-lock.yaml` (pnpm). Init refuses anything else, including no Vite app, Yarn, Yarn PnP, Bun, no lockfile and several lockfiles.
 
@@ -44,7 +44,7 @@ The module ships a daemon, a Vite dev-server plugin with the widget, and the `ap
 - A second login account on the Mac gives a `warn`, which does not fail doctor.
 - The spike checks from U0 (#1237) report `skip` until they land.
 
-**dev-tree.** Every app starts on `pr-review`. After `doctor` passes, `enable-dev-tree` prints the change from `"land": "pr-review"` to `"land": "dev-tree"`. Commit it on the base branch yourself. The CLI never writes the config, because the daemon trusts only the committed file.
+**dev-tree.** Every app starts on `pr-review`. `enable-dev-tree` refuses while `doctor` reports any `FAIL` or `skip`, so dev-tree stays locked until the U0 checks exist and pass; a `warn` does not block it. Once nothing fails or skips, it prints the change from `"land": "pr-review"` to `"land": "dev-tree"`. Commit it on the base branch yourself. The CLI never writes the config, because the daemon trusts only the committed file.
 
 ## Widget
 
