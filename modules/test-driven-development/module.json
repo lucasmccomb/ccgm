@@ -7,7 +7,8 @@
   "dependencies": [],
   "files": {
     "rules/test-driven-development.md": { "target": "rules/test-driven-development.md", "type": "rule", "template": false },
-    "rules/testing-anti-patterns.md": { "target": "rules/testing-anti-patterns.md", "type": "rule", "template": false }
+    "rules/testing-anti-patterns.md": { "target": "rules/testing-anti-patterns.md", "type": "rule", "template": false },
+    "rules/generative-testing.md": { "target": "rules/generative-testing.md", "type": "rule", "template": false }
   },
   "tags": ["testing", "tdd", "red-green-refactor", "methodology"],
   "configPrompts": []

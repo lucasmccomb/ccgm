@@ -34,6 +34,8 @@ Check the diff for test files (e.g., `**/*.test.ts`, `**/*.spec.ts`, `**/*_test.
 - Test that catches "the error should happen" without asserting the error's type or message
 - `.skip`, `.only`, `.todo`, or commented-out tests
 - Bug fix with no regression test added
+- Parser, serializer, encoder, normalizer, or money/invariant logic added or changed with only example tests (suggest a property test: round-trip, invariant, idempotency, or equivalence)
+- Migration or rewrite with no differential test against the old implementation (suggest old-as-oracle on sampled inputs, with an approved-differences list)
 - Over-mocking - every dependency mocked with stubs that return the expected happy-path value
 
 ## What You Don't Flag
@@ -43,7 +45,7 @@ Check the diff for test files (e.g., `**/*.test.ts`, `**/*.spec.ts`, `**/*_test.
 - Missing integration tests when a unit test covers the behavior
 - Long test file
 - Test naming preferences
-- Absence of property-based tests unless the code is a clear property-test candidate
+- Absence of property-based tests unless the code is a clear property-test candidate (parsers, serializers, normalizers, money, migrations, rewrites)
 
 ## Confidence Calibration
 
@@ -57,6 +59,7 @@ Check the diff for test files (e.g., `**/*.test.ts`, `**/*.spec.ts`, `**/*_test.
 - `P0` - Missing test for a critical-path change (auth, data migration, payment)
 - `P1` - Bug-fix PR with no regression test
 - `P2` - New branch / condition / function with no test
+- Property and differential gaps are `P2` (`advisory`), never blockers.
 - `P3` - Test-quality issue on existing tests
 
 ## Autofix Class
