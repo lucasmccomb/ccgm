@@ -16,6 +16,8 @@ Installs a rules file that requires fresh proof before asserting anything works:
 
 Covers tests, linting, builds, bug fixes, deployments, and type checking. Prevents common failures like proxy claims, stale results, and partial verification.
 
+`/verify-setup` scaffolds a per-repo `verify` skill (`.claude/skills/verify/SKILL.md`, or `verify-<area>` in a monorepo) that boots the app, drives the changed path, and inspects an artifact. It tags each step `headless` or `live` per `live-testing-guard`, defaults to headless paths, and stress-tests the result with three cold runs and a deliberate-break check. The rule tells agents to run the nearest `verify` skill before claiming a behavior change works.
+
 ## Manual Installation
 
 ```bash
@@ -24,11 +26,16 @@ mkdir -p ~/.claude/rules
 cp rules/verification.md ~/.claude/rules/verification.md
 cp rules/config-change-detection.md ~/.claude/rules/config-change-detection.md
 mkdir -p ~/.claude/bin && cp bin/ccgm-verify-baseline ~/.claude/bin/ && chmod +x ~/.claude/bin/ccgm-verify-baseline
+mkdir -p ~/.claude/commands ~/.claude/lib
+cp commands/verify-setup.md ~/.claude/commands/verify-setup.md
+cp lib/verify-setup-platforms.md ~/.claude/lib/verify-setup-platforms.md
 
 # Project-level
 mkdir -p .claude/rules
 cp rules/verification.md .claude/rules/verification.md
 cp rules/config-change-detection.md .claude/rules/config-change-detection.md
+mkdir -p .claude/commands
+cp commands/verify-setup.md .claude/commands/verify-setup.md
 ```
 
 ## Files
@@ -37,4 +44,6 @@ cp rules/config-change-detection.md .claude/rules/config-change-detection.md
 |------|-------------|
 | `rules/verification.md` | 5-step verification process with evidence requirements table |
 | `rules/config-change-detection.md` | Hash-of-config pattern for re-verifying expensive automation when config drifts |
+| `commands/verify-setup.md` | `/verify-setup`: detect the platform, write and stress-test the repo's `verify` skill |
+| `lib/verify-setup-platforms.md` | Per-platform templates (web, backend, CLI, iOS/Android/desktop) that `/verify-setup` reads on demand |
 | `bin/ccgm-verify-baseline` | Records which checks fail before work starts, then gates on new failures by exit code (0 none new, 1 new, 2 setup error). Checks come from `--check NAME=COMMAND`, `package.json` scripts, or `.ccgm-verify.json`. The baseline lives in the repo's git directory, per worktree. Failures are compared by test identifier when the output matches vitest/jest, pytest, bats or `FAIL:` formats, otherwise by exit code only. |
