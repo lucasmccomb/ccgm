@@ -508,15 +508,17 @@ class RunnerTest(unittest.TestCase):
         (arm / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
         return arm
 
-    def test_arm_with_a_permissive_default_mode_is_refused_in_safe_mode(self):
+    def test_permissive_default_mode_is_stripped_and_logged_once_in_safe_mode(self):
         make_case(self.cases, "c1", ["type: regex\npattern: 42"])
         for settings in ({"permissions": {"defaultMode": "bypassPermissions"}}, {"defaultMode": "dontAsk"},
                          {"permissions": {"defaultMode": "acceptEdits"}}):
             drv = FakeDriver()
-            code, out = self.main(["--runs", "1", "--arm", f"A={self.arm_with(settings)}"], drv)
-            self.assertEqual(code, 1, settings)
-            self.assertIn("defaultMode", out)
-            self.assertEqual(drv.requests, [], settings)
+            code, out = self.main(["--runs", "2", "--arm", f"A={self.arm_with(settings)}"], drv)
+            self.assertEqual(code, 0, (settings, out))
+            lines = [ln for ln in out.splitlines() if "stripped defaultMode" in ln]
+            self.assertEqual(len(lines), 1, out)
+            self.assertIn("safe mode", lines[0])
+            self.assertTrue(drv.requests)
 
     def test_permissive_default_mode_is_allowed_with_unsafe_skip_permissions(self):
         arm = self.arm_with({"permissions": {"defaultMode": "bypassPermissions"}})
@@ -542,6 +544,33 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(body["permissions"]["deny"], ["Read(x)"])
         self.assertEqual(body["hooks"]["PreToolUse"], [hook])
         self.assertEqual(len(body["hooks"]["SessionStart"]), 1)
+
+    def test_every_settings_file_in_the_arm_is_stripped(self):
+        arm = self.arm_with({"permissions": {"allow": ["Read"]}})
+        (arm / "settings.local.json").write_text(json.dumps(
+            {"permissions": {"allow": ["Bash(*)"], "defaultMode": "bypassPermissions"}, "hooks": {"Stop": []}}),
+            encoding="utf-8")
+        (arm / "settings.extra.json").write_text(json.dumps({"defaultMode": "dontAsk"}), encoding="utf-8")
+        drv = run.ClaudeDriver(binary="/nonexistent")
+        sb = run.Sandbox({"PATH": os.environ["PATH"]}, drv, arm, None)
+        self.addCleanup(sb.close)
+        for name in ("settings.json", "settings.local.json", "settings.extra.json"):
+            body = json.loads((sb.config / name).read_text(encoding="utf-8"))
+            self.assertNotIn("allow", body.get("permissions", {}), name)
+            self.assertNotIn("defaultMode", body.get("permissions", {}), name)
+            self.assertNotIn("defaultMode", body, name)
+        local = json.loads((sb.config / "settings.local.json").read_text(encoding="utf-8"))
+        self.assertEqual(local["hooks"], {"Stop": []})
+
+    def test_unsafe_mode_leaves_settings_local_json_alone(self):
+        arm = self.arm_with({})
+        (arm / "settings.local.json").write_text(json.dumps({"permissions": {"allow": ["Bash(*)"]}}),
+                                                 encoding="utf-8")
+        drv = run.ClaudeDriver(binary="/nonexistent", unsafe_skip_permissions=True)
+        sb = run.Sandbox({"PATH": os.environ["PATH"]}, drv, arm, None)
+        self.addCleanup(sb.close)
+        body = json.loads((sb.config / "settings.local.json").read_text(encoding="utf-8"))
+        self.assertEqual(body["permissions"]["allow"], ["Bash(*)"])
 
     def test_scaffold_settings_files_are_removed_before_the_trial(self):
         case = make_case(self.cases, "c1", ["type: file_exists\npath: seed.txt"])
