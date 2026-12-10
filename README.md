@@ -23,7 +23,7 @@ Modular configuration system for [Claude Code](https://docs.anthropic.com/en/doc
 
 ## What is CCGM?
 
-CCGM is a curated collection of <!-- ccgm:generated module-count -->83<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
+CCGM is a curated collection of <!-- ccgm:generated module-count -->84<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
 
 Each module is self-contained with its own README, so you can also [copy individual files manually](#manual-installation) without the installer.
 
@@ -134,7 +134,7 @@ For a quick install with a preset:
 | **standard** | 16 modules | Most individual developers. The recommended starting point. |
 | **team** | 22 modules | Teams with shared repositories who want consistent practices across contributors. |
 | **cloud-agent** | 55 modules | Running CCGM on headless cloud VMs that dispatch parallel agents to work on GitHub issues. |
-| **full** | 79 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |
+| **full** | 80 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |
 <!-- /ccgm:generated readme-presets -->
 
 ### Other install options
@@ -247,6 +247,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **ship-readiness** | commands | `/ship-ready` | /ship-ready command: at-a-glance dashboard of what gates a merge on the current branch (failing tests, open PR count, stale branches, outdated deps, merge velocity, review freshness, unresolved… | - |
 | **skill-authoring** | patterns | - | Discipline for writing skills and slash commands that stay efficient, portable, and context-safe. | - |
 | **skillify** | workflow | `/skillify` | Slash command that promotes an ad-hoc session capability into a durable skill: a command file with triggers and rules, optional deterministic helper script, a pinning test, and a learnings-store… | - |
+| **socratic-tutor** | commands | `/socratic-tutor` | Socratic tutoring when you ask to be taught, quizzed, or drilled on a topic: a diagnostic, a skill map with levels 0-5, one question at a time, strict level-raising, spaced review, and a final… | - |
 | **startup-dashboard** | workflow | `/startup` | Plain-text /startup dashboard for Claude Code sessions. | session-history |
 | **statusline** | workflow | - | Compact single-line Claude Code statusline: model + effort, multi-clone identity (.env.clone), dir + git branch, context-used % with a compaction warning, session cost, and 5h/7d rate-limit bars. | - |
 | **subagent-patterns** | workflow | - | Subagent dispatch methodology: task decomposition, spec-driven delegation, pass-paths-not-contents, two-stage review (spec compliance then code quality), parallel coordination… | - |
@@ -369,8 +370,8 @@ The `docs/` directory contains comprehensive documentation:
 |----------|-------------|
 | [Getting Started](docs/getting-started.md) | Installation walkthrough, first session, prerequisites |
 | [Install via Agent](docs/install-via-agent.md) | Per-preset paste-blocks and how to dry-run them safely |
-| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->83<!-- /ccgm:generated module-count --> modules |
-| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->104<!-- /ccgm:generated command-count --> slash commands and skills |
+| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->84<!-- /ccgm:generated module-count --> modules |
+| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->105<!-- /ccgm:generated command-count --> slash commands and skills |
 | [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->38<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
 | [Presets](docs/presets.md) | Preset breakdowns and recommendations |
 | [Installer](docs/installer.md) | How the installer works, updating, uninstalling |

@@ -1,6 +1,6 @@
 # Module Catalog
 
-CCGM contains <!-- ccgm:generated module-count -->83<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
+CCGM contains <!-- ccgm:generated module-count -->84<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
 
 The tables below are generated from the manifests by `python3 lib/gen-docs.py`. Do not edit them by hand. Each module name links to the module's README, which holds its full behavior and setup. For commands and skills, see the [Commands Reference](commands.md). For preset membership, see [Presets](presets.md).
 
@@ -63,6 +63,7 @@ Slash commands that extend Claude Code with new capabilities.
 | [pr-review-toolkit](../modules/pr-review-toolkit/README.md) | stable | Augments the external pr-review-toolkit plugin with scope-drift detection (compare stated intent to actual diff) and a Fix-First output format (AUTO-FIXED vs NEEDS INPUT). | - | 1 | 0 | 1 | 0 | 0 |
 | [research](../modules/research/README.md) | stable | /research - multi-channel research using parallel agents with WebSearch, WebFetch, GitHub, and Reddit. | - | 0 | 1 | 0 | 0 | 0 |
 | [ship-readiness](../modules/ship-readiness/README.md) | stable | /ship-ready command: at-a-glance dashboard of what gates a merge on the current branch (failing tests, open PR count, stale branches, outdated deps, merge velocity, review freshness, unresolved… | - | 0 | 1 | 0 | 0 | 0 |
+| [socratic-tutor](../modules/socratic-tutor/README.md) | stable | Socratic tutoring when you ask to be taught, quizzed, or drilled on a topic: a diagnostic, a skill map with levels 0-5, one question at a time, strict level-raising, spaced review, and a final… | - | 0 | 0 | 1 | 0 | 0 |
 | [youtube-transcripts](../modules/youtube-transcripts/README.md) | stable | /transcript <url> grabs a YouTube transcript via yt-dlp AND dispatches a subagent to produce an opinionated implications doc against your project memory. | - | 0 | 1 | 0 | 0 | 0 |
 
 ## Category: workflow
