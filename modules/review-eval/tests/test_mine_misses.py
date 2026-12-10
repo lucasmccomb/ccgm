@@ -1,5 +1,8 @@
 """mine-misses: collectors, thresholds and proposal rendering. No network: gh and the model commands are faked."""
+import contextlib
+import io
 import json
+import shlex
 import sys
 import tempfile
 import unittest
@@ -158,45 +161,195 @@ class DisproveTallyTests(unittest.TestCase):
         self.assertIsNone(M.parse_disprove('{"disproved": "yes"}')["disproved"])
 
 
-FAKE_DISPROVER = """import sys
+FAKE_DISPROVER = """import os, sys
 counter, disprove_first = sys.argv[1], int(sys.argv[2])
 prompt = sys.stdin.read()
 assert '"id": "p1"' in prompt, prompt
-n = int(open(counter).read() or 0) if __import__('os').path.exists(counter) else 0
+open(counter + ".prompt", "w").write(prompt)
+n = int(open(counter).read() or 0) if os.path.exists(counter) else 0
 open(counter, 'w').write(str(n + 1))
 print('{"disproved": %s, "reason": "run %d"}' % ('true' if n < disprove_first else 'false', n))
 """
 
 
+def diff_for(path, marker="x = 1"):
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n+{marker}\n"
+
+
+class EvidenceHelperTests(unittest.TestCase):
+    def test_glob_star_stays_in_a_directory_and_double_star_spans(self):
+        self.assertTrue(M.glob_match("src/**", "src/a/b.py"))
+        self.assertTrue(M.glob_match("src/**", "src/a.py"))
+        self.assertTrue(M.glob_match("**/*.py", "a.py"))
+        self.assertTrue(M.glob_match("**/*.py", "x/y/a.py"))
+        self.assertTrue(M.glob_match("src/*.py", "src/a.py"))
+        self.assertFalse(M.glob_match("src/*.py", "src/a/b.py"))
+        self.assertFalse(M.glob_match("src/**", "docs/a.py"))
+        self.assertTrue(M.glob_match("a?.py", "ab.py"))
+
+    def test_diff_files_reads_the_b_side_of_each_header(self):
+        d = diff_for("src/a.py") + diff_for("docs/x.md")
+        self.assertEqual(M.diff_files(d), ["src/a.py", "docs/x.md"])
+
+    def test_cap_leaves_short_diffs_alone_and_marks_truncation(self):
+        self.assertEqual(M.cap_diff("short", 100), "short")
+        out = M.cap_diff("a" * 500, 100)
+        self.assertTrue(out.startswith("a" * 100))
+        self.assertIn("truncated at 100 of 500 bytes", out)
+        self.assertNotIn("a" * 101, out)
+
+    def test_cap_counts_bytes_not_characters(self):
+        out = M.cap_diff("é" * 100, 51)  # 2 bytes each; cut mid-character is dropped
+        self.assertTrue(out.startswith("é" * 25))
+        self.assertNotIn("é" * 26, out)
+        self.assertIn("of 200 bytes", out)
+
+
 class DisproveCommandTests(unittest.TestCase):
-    def run_cmd(self, disprove_first):
+    """In-process runs: gh is mocked, the disprover is a fake command that saves its prompt."""
+
+    def setUp(self):
+        self._orig = (M.fetch_merged, M.gh_text)
+        self.addCleanup(lambda: (setattr(M, "fetch_merged", self._orig[0]), setattr(M, "gh_text", self._orig[1])))
+        self.diffs = {1: diff_for("src/client.py", "CITED_ONE"), 2: diff_for("src/upload.py", "CITED_TWO"),
+                      3: diff_for("src/util.py", "CLEAN_THREE"), 4: diff_for("docs/x.md", "CLEAN_DOCS")}
+        self.merged = [{"number": n, "title": f"pr {n}", "author": "d", "merged_at": f"2026-10-{n:02d}",
+                        "sha": "s"} for n in self.diffs]
+        self.fetched = []
         d = tempfile.TemporaryDirectory()
         self.addCleanup(d.cleanup)
-        w = Path(d.name)
-        (w / "supported.json").write_text(json.dumps({"patterns": [pat("p1")]}))
-        script = w / "fake.py"
-        script.write_text(FAKE_DISPROVER)
-        cmd = f"{sys.executable} {script} {w / 'count'} {disprove_first}"
-        p = cli("disprove", "--work", w, "--cmd", cmd, "--repo-path", w)
-        self.assertEqual(p.returncode, 0, p.stderr)
-        return w, json.loads((w / "survivors.json").read_text()), p.stdout
+        self.w = Path(d.name)
+        (self.w / "candidates.json").write_text(json.dumps({
+            "repo": "o/r", "since": "2026-10-01", "until": None, "known_prs": [1, 2], "incident_prs": [1]}))
+        (self.w / "fake.py").write_text(FAKE_DISPROVER)
+        self.set_patterns([pat("p1", (1, 2))])
+
+    def set_patterns(self, patterns):
+        (self.w / "supported.json").write_text(json.dumps({"patterns": patterns}))
+
+    def mock_gh(self):
+        def gh_text(*args):
+            self.assertEqual(args[:2], ("pr", "diff"))
+            n = int(args[2])
+            self.fetched.append(n)
+            if n not in self.diffs:
+                raise M.EvalError(f"no diff for {n}")
+            return self.diffs[n]
+        M.fetch_merged = lambda slug, since, until: self.merged
+        M.gh_text = gh_text
+
+    def run_cmd(self, disprove_first=0):
+        self.mock_gh()
+        cmd = f"{sys.executable} {self.w / 'fake.py'} {self.w / 'count'} {disprove_first}"
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = M.main(["disprove", "--work", str(self.w), "--cmd", cmd, "--repo-path", str(self.w)])
+        return code, out.getvalue()
+
+    def prompt(self):
+        return (self.w / "count.prompt").read_text()
+
+    def survivors(self):
+        return json.loads((self.w / "survivors.json").read_text())["patterns"]
 
     def test_one_of_three_disproving_still_survives(self):
-        w, surv, _ = self.run_cmd(1)
-        self.assertEqual([x["id"] for x in surv["patterns"]], ["p1"])
-        self.assertEqual(len(json.loads((w / "disprove.json").read_text())["p1"]), 3)
-        self.assertEqual((w / "count").read_text(), "3")
+        code, _ = self.run_cmd(1)
+        self.assertEqual(code, 0)
+        self.assertEqual([x["id"] for x in self.survivors()], ["p1"])
+        self.assertEqual(len(json.loads((self.w / "disprove.json").read_text())["p1"]), 3)
+        self.assertEqual((self.w / "count").read_text(), "3")
 
     def test_two_of_three_disproving_drops_it(self):
-        _, surv, out = self.run_cmd(2)
-        self.assertEqual(surv["patterns"], [])
+        _, out = self.run_cmd(2)
+        self.assertEqual(self.survivors(), [])
         self.assertIn("p1", out)
 
     def test_rerun_resumes_without_new_model_calls(self):
-        w, _, _ = self.run_cmd(0)
-        cmd = f"{sys.executable} {w / 'fake.py'} {w / 'count'} 0"
-        cli("disprove", "--work", w, "--cmd", cmd, "--repo-path", w)
-        self.assertEqual((w / "count").read_text(), "3")
+        self.run_cmd(0)
+        self.run_cmd(0)
+        self.assertEqual((self.w / "count").read_text(), "3")
+
+    def test_prompt_embeds_the_cited_pr_diffs(self):
+        self.run_cmd()
+        p = self.prompt()
+        self.assertIn('<diff pr="1" role="cited">', p)
+        self.assertIn("CITED_ONE", p)
+        self.assertIn('<diff pr="2" role="cited">', p)
+        self.assertIn("CITED_TWO", p)
+
+    def test_prompt_embeds_clean_prs_that_touch_the_pattern_paths_only(self):
+        self.run_cmd()
+        p = self.prompt()
+        self.assertIn('<diff pr="3" role="sample">', p)
+        self.assertIn("CLEAN_THREE", p)
+        self.assertNotIn("CLEAN_DOCS", p)  # docs/x.md is outside src/**
+
+    def test_cited_and_commented_prs_never_enter_the_sample(self):
+        self.run_cmd()
+        self.assertNotIn('role="sample">\n' + self.diffs[1], self.prompt())
+        self.assertEqual(self.prompt().count('<diff pr="1"'), 1)
+
+    def test_each_diff_is_cut_at_the_byte_cap_with_a_note(self):
+        self.diffs[1] = diff_for("src/client.py", "HEAD_MARK") + "z" * (M.DIFF_CAP_BYTES + 5000) + "TAIL_MARK"
+        self.run_cmd()
+        p = self.prompt()
+        self.assertIn("HEAD_MARK", p)
+        self.assertNotIn("TAIL_MARK", p)
+        self.assertIn(f"truncated at {M.DIFF_CAP_BYTES} of", p)
+
+    def test_the_sample_holds_at_most_ten_prs(self):
+        for n in range(10, 30):
+            self.diffs[n] = diff_for(f"src/f{n}.py", f"CLEAN_{n}")
+            self.merged.append({"number": n, "title": "t", "author": "d", "merged_at": f"2026-11-{n:02d}",
+                                "sha": "s"})
+        self.run_cmd()
+        self.assertEqual(self.prompt().count('role="sample"'), M.POOL_MAX)
+
+    def test_sample_prefers_recent_prs(self):
+        for n in range(10, 30):
+            self.diffs[n] = diff_for(f"src/f{n}.py", f"CLEAN_{n}")
+            self.merged.append({"number": n, "title": "t", "author": "d", "merged_at": f"2026-11-{n:02d}",
+                                "sha": "s"})
+        self.run_cmd()
+        self.assertIn("CLEAN_29", self.prompt())
+        self.assertNotIn("CLEAN_10", self.prompt())
+
+    def test_diff_fetches_are_bounded(self):
+        for n in range(10, 100):
+            self.diffs[n] = diff_for(f"docs/f{n}.md")  # never matches src/**
+            self.merged.append({"number": n, "title": "t", "author": "d", "merged_at": f"2026-11-{n % 28 + 1:02d}",
+                                "sha": "s"})
+        self.run_cmd()
+        self.assertLessEqual(len([n for n in self.fetched if n not in (1, 2)]), M.POOL_FETCH_LIMIT)
+
+    def test_an_empty_sample_is_stated_and_the_run_still_happens(self):
+        del self.diffs[3], self.diffs[4]
+        self.merged = [m for m in self.merged if m["number"] in (1, 2)]
+        code, _ = self.run_cmd()
+        self.assertEqual(code, 0)
+        self.assertIn("No clean merged PR in the window touches these paths", self.prompt())
+
+    def test_a_pattern_without_paths_samples_any_clean_pr(self):
+        self.set_patterns([pat("p1", (1, 2), trigger={"added": ["retry"]})])
+        self.run_cmd()
+        self.assertIn("CLEAN_DOCS", self.prompt())
+
+    def test_an_unreadable_cited_diff_stops_before_any_model_call(self):
+        del self.diffs[2]
+        code, _ = self.run_cmd()
+        self.assertEqual(code, 2)
+        self.assertFalse((self.w / "count").exists())
+
+    def test_the_default_command_gives_the_disprover_no_tools(self):
+        argv = shlex.split(M.DEFAULT_DISPROVER)
+        self.assertEqual(argv[argv.index("--tools") + 1], "")
+        self.assertNotIn("--allowedTools", argv)
+        self.assertNotIn("Bash", M.DEFAULT_DISPROVER)
+
+    def test_the_prompt_reference_says_the_evidence_is_inline(self):
+        text = M.DISPROVE_PROMPT.read_text()
+        for token in ("{{PATTERN}}", "{{CITED}}", "{{SAMPLE}}"):
+            self.assertIn(token, text)
 
 
 def build_runs(root, run_found, lines, failed=()):

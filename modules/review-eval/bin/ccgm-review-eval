@@ -9,7 +9,7 @@
   outcomes  merged PRs in a window, later reverts, maintainer rejections (gh + git)
   collect   mine-misses step 1: reverted PRs, rejected PRs and human review comments as JSON
   support   mine-misses gate: a pattern needs 2 or more PRs and a trigger a diff can show
-  disprove  mine-misses gate: 3 independent disproof runs; keep a pattern if at most 1 succeeds
+  disprove  mine-misses gate: 3 tool-less disproof runs on inline diffs; keep a pattern if at most 1 succeeds
   replay    mine-misses gate: 2 of 3 bug finders found it = detectable; a small-diff miss is a gap
   propose   mine-misses output: one proposal file per surviving rule
 
@@ -64,12 +64,10 @@ GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
        "-c", "core.protectNTFS=true", "-c", "core.protectHFS=true"]
 UNSAFE_REVIEWER = _REVIEWER_BASE + " --permission-mode bypassPermissions"
 DEFAULT_JUDGE = "claude -p --output-format text --model sonnet"
-# Disproof runs read the repo and PR diffs, nothing else: no edits, no network beyond read-only gh.
+# Disproof runs get their evidence inline in the prompt (see build_evidence) and no tools at all:
+# `--tools ""` disables every built-in tool, so a run cannot read, write or reach the network.
 DEFAULT_DISPROVER = ("claude -p --output-format text --model sonnet --setting-sources user --strict-mcp-config "
-                     "--permission-mode dontAsk --allowedTools "
-                     '"Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git rev-parse:*),'
-                     'Bash(git blame:*),Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr list:*)" '
-                     f'--disallowedTools "{_GIT_DENY}"')
+                     '--tools "" --permission-mode dontAsk')
 JUDGE_PROMPT = Path(__file__).resolve().parent.parent / "skills" / "review-eval" / "references" / "judge-prompt.md"
 DISPROVE_PROMPT = (Path(__file__).resolve().parent.parent / "skills" / "mine-misses" / "references"
                    / "disprove-prompt.md")
@@ -798,13 +796,19 @@ CLOSED_QUERY = """query($q: String!, $cursor: String) {
 }"""
 
 
-def gh_json(*args):
-    """Run `gh` and parse its JSON output. Tests replace this function; they never touch the network."""
+def gh_text(*args):
+    """Run `gh` and return its stdout. Tests replace this and gh_json; they never touch the network."""
     p = subprocess.run(["gh", *args], capture_output=True, text=True)
     if p.returncode != 0:
         raise EvalError(f"gh {' '.join(args[:3])} failed: {p.stderr.strip()}")
+    return p.stdout
+
+
+def gh_json(*args):
+    """Run `gh` and parse its JSON output."""
+    out = gh_text(*args)
     try:
-        return json.loads(p.stdout)
+        return json.loads(out)
     except ValueError as e:
         raise EvalError(f"gh returned non-JSON output: {e}")
 
@@ -944,6 +948,9 @@ MAX_DISPROVED = 1
 REPLAY_RUNS = 3
 MIN_FOUND = 2
 SMALL_DIFF_LINES = 200
+DIFF_CAP_BYTES = 20000  # per diff embedded in a disproof prompt
+POOL_MAX = 10  # clean PRs sampled per pattern
+POOL_FETCH_LIMIT = 30  # diffs fetched while looking for them
 COMMENT_PAGE = 100
 COMMENT_PAGE_LIMIT = 20
 TARGETS = ("checklist", "review-md")
@@ -1096,16 +1103,78 @@ def tally_disprove(verdicts):
     return n <= MAX_DISPROVED, f"{n} of {len(verdicts)} runs disproved it"
 
 
+def glob_match(glob, path):
+    """Reliability-checklist path globs: `*` and `?` stay inside a directory, `**/` spans directories."""
+    out, i = "", 0
+    while i < len(glob):
+        if glob.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif glob.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif glob[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif glob[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(glob[i]), i + 1
+    return re.match(out + r"\Z", path) is not None
+
+
+def diff_files(diff):
+    return re.findall(r"^diff --git a/.* b/(.+)$", diff, re.M)
+
+
+def cap_diff(text, cap):
+    raw = text.encode()
+    if len(raw) <= cap:
+        return text
+    return raw[:cap].decode("utf-8", "ignore") + f"\n[diff truncated at {cap} of {len(raw)} bytes]\n"
+
+
+def diff_block(pr, role, diff):
+    return f'<diff pr="{pr}" role="{role}">\n{cap_diff(diff, DIFF_CAP_BYTES)}\n</diff>'
+
+
+def build_evidence(pattern, merged, known, diff_of):
+    """Return (cited, sample): the diffs of the PRs the pattern cites, and up to POOL_MAX recent clean merged
+    PRs that touch the pattern's paths. Clean means not a candidate (no revert, rejection or review comment)."""
+    cited = "\n".join(diff_block(n, "cited", diff_of(n)) for n in pattern["prs"])
+    globs = (pattern.get("trigger") or {}).get("paths") or []
+    pool, fetched = [], 0
+    for pr in sorted((m for m in merged if m["number"] not in known), key=lambda m: m["merged_at"] or "",
+                     reverse=True):
+        if len(pool) >= POOL_MAX or fetched >= POOL_FETCH_LIMIT:
+            break
+        d = diff_of(pr["number"])
+        fetched += 1
+        if not globs or any(glob_match(g, f) for g in globs for f in diff_files(d)):
+            pool.append(diff_block(pr["number"], "sample", d))
+    return cited, "\n".join(pool) or "No clean merged PR in the window touches these paths."
+
+
 def cmd_disprove(a):
     w = Path(a.work)
     patterns = read_patterns(w / "supported.json")
+    cand = load_json(w / "candidates.json")
     path = w / "disprove.json"
     done = load_json(path) if path.exists() else {}
     template = DISPROVE_PROMPT.read_text()
+    cache, merged = {}, []
+
+    def diff_of(n):
+        if n not in cache:
+            cache[n] = gh_text("pr", "diff", str(n), "-R", cand["repo"])
+        return cache[n]
+
     kept = []
     for p in patterns:
         runs = [v for v in done.get(p["id"], []) if v["disproved"] is not None]
-        prompt = template.replace("{{PATTERN}}", json.dumps(p, indent=2))
+        if len(runs) < DISPROVE_RUNS:
+            # The evidence is fetched here, not by the disprovers: they run with no tools.
+            merged = merged or fetch_merged(cand["repo"], cand["since"], cand.get("until"))
+            cited, sample = build_evidence(p, merged, set(cand["known_prs"]), diff_of)
+            prompt = (template.replace("{{PATTERN}}", json.dumps(p, indent=2))
+                      .replace("{{CITED}}", cited).replace("{{SAMPLE}}", sample))
         while len(runs) < DISPROVE_RUNS:
             try:
                 r = subprocess.run(shlex.split(a.cmd), input=prompt, capture_output=True, text=True,
@@ -1313,9 +1382,9 @@ def main(argv=None):
     m.add_argument("--min-prs", type=int, default=MIN_PRS)
     m.set_defaults(fn=cmd_support)
 
-    m = sub.add_parser("disprove", help="3 independent disproof runs per pattern; keep if at most 1 succeeds")
-    m.add_argument("--work", required=True, help=w + "; reads supported.json, writes survivors.json")
-    m.add_argument("--repo-path", default=".", help="repo the disproof runs read (default: cwd)")
+    m = sub.add_parser("disprove", help="3 tool-less disproof runs per pattern, diffs inline; keep if at most 1 succeeds")
+    m.add_argument("--work", required=True, help=w + "; reads supported.json and candidates.json, writes survivors.json")
+    m.add_argument("--repo-path", default=".", help="working directory for the disproof command (default: cwd)")
     m.add_argument("--cmd", default=DEFAULT_DISPROVER, help="command reading the prompt on stdin")
     m.add_argument("--timeout", type=int, default=900)
     m.set_defaults(fn=cmd_disprove)
