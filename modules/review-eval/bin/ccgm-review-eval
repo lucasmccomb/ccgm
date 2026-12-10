@@ -874,7 +874,8 @@ def find_reverts(prs, commits):
 
 
 def git_commits_since(path, since):
-    out = git(path, "log", "--first-parent", f"--since={since}", "--format=%H%x1f%B%x1e")
+    out = git(path, "log", "--first-parent", f"--since={since}", "--format=%H%x1f%B%x1e",
+              env={**os.environ, **GIT_SAFE_ENV})
     rows = []
     for rec in out.split("\x1e"):
         rec = rec.strip("\n")
