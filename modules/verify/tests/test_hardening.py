@@ -1308,6 +1308,20 @@ class LockfileBinNameTests(LockfileRawCase):
             with self.subTest(cmd):
                 self.assert_lockfile_weakened(self.claim(cmd), "package-lock.json")
 
+    def test_bin_names_are_compared_case_insensitively(self):
+        for key in ("Mocha", "JEST"):
+            with self.subTest(key):
+                self.assert_lockfile_weakened(self.claim(key), "package-lock.json")
+
+    def test_every_word_after_a_launcher_is_reserved(self):
+        # timeout's -s takes a value; the program is the word after the duration.
+        for setup in ("sh -c 'true || timeout -s KILL 30 mytool'",
+                      "sh -c 'true || find . -name x -exec mytool {} +'",
+                      "sh -c 'true || env -u HOME mytool'"):
+            with self.subTest(setup):
+                self.assert_lockfile_weakened(self.claim("mytool", setup=setup),
+                                              "package-lock.json")
+
     def test_plain_bin_name_passes(self):
         self.assert_passes(self.claim("left-pad.cli_2"))
 

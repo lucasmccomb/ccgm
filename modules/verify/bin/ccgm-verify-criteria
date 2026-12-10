@@ -429,24 +429,23 @@ def walk_segments(spec, on_segment):
         queue, depth = nested, depth + 1
 
 
+# Programs that run another program named somewhere in their arguments. Their
+# options are not modeled: a segment holding one reserves every non-option word.
+PROGRAM_LAUNCHERS = LAUNCHERS | SHELLS | {"nohup", "xargs", "find", "uvx", "pipx", "node"}
+
+
 def segment_programs(words):
-    """Every program name one simple command runs by name: the launchers that
-    wrap it, the program after them, and a python -m module."""
-    names, i = set(), 0
-    while i < len(words):
-        w = words[i]
-        name = w.rsplit("/", 1)[-1]
-        if "=" in w and not w.startswith("-") or w.startswith("-") or w.isdigit():
-            i += 1
-        elif name in LAUNCHERS or name in LAUNCHER_VERBS:
-            names.add(name)
-            i += 1
-        else:
-            names.add(name)
-            if re.match(r"^python[0-9.]*$", name) and i + 2 < len(words) and words[i + 1] == "-m":
-                names.add(words[i + 2])
-            break
-    return names
+    """Every program name one simple command may run, lower-cased. With a
+    launcher, shell, python or find anywhere in the segment, that is every
+    word that is not an option; otherwise the first word that is not an
+    assignment."""
+    names = [w.rsplit("/", 1)[-1].lower() for w in words]
+    if any(n in PROGRAM_LAUNCHERS or re.match(r"^python[0-9.]*$", n) for n in names):
+        return {n for n in names if n and not n.startswith(("-", "+"))}
+    for w, n in zip(words, names):
+        if not ("=" in w and not w.startswith("-")):
+            return {n}
+    return set()
 
 
 def command_programs(spec):
@@ -1061,8 +1060,10 @@ def npm_problem(old, new, roots, runner, reserved):
     for key in sorted(added):
         if key not in reachable:
             return f"adds {key}, which no allowed dependency reaches"
-    runner_bins = set(RUNNER_BINS) | set(reserved)
-    runner_bins.update(*[npm_bin_names(n, e) for n, e in old.entries.values() if runner.match(n)])
+    runner_bins = {b.lower() for b in RUNNER_BINS | set(reserved)}
+    for n, e in old.entries.values():
+        if runner.match(n):
+            runner_bins.update(b.lower() for b in npm_bin_names(n, e))
     for key in sorted(differs & new_keys):
         name, entry = new.entries[key]
         if entry.get("hasInstallScript") and name not in roots:
@@ -1071,7 +1072,7 @@ def npm_problem(old, new, roots, runner, reserved):
                if not BIN_NAME.fullmatch(k) or k in (".", "..")]
         if bad:
             return f"{key} declares a bin named {bad[0]!r}, outside [A-Za-z0-9._-]"
-        clash = npm_bin_names(name, entry) & runner_bins
+        clash = {b.lower() for b in npm_bin_names(name, entry)} & runner_bins
         if clash:
             return f"{key} declares the runner bin {', '.join(sorted(clash))}"
     # Where a requirer at base loads each name it requires must not move,
