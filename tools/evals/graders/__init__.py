@@ -13,7 +13,8 @@ type and its arguments:
 
 Every grader returns pass, fail or incomplete. incomplete means the grader could
 not decide (bad pattern, path outside the work repo, missing executable,
-timeout). The runner never counts incomplete as a pass.
+timeout, a missing required key or an unknown key). The runner never counts
+incomplete as a pass.
 """
 from __future__ import annotations
 
@@ -122,7 +123,7 @@ def _command(spec: dict, ctx: Context) -> Verdict:
     try:
         proc = subprocess.run(argv, cwd=str(ctx.workdir), env=env, capture_output=True,
                               timeout=ctx.timeout_s, stdin=subprocess.DEVNULL)
-    except (FileNotFoundError, PermissionError) as exc:
+    except OSError as exc:
         return Verdict(INCOMPLETE, f"cannot run command: {exc.__class__.__name__}")
     except subprocess.TimeoutExpired:
         return Verdict(INCOMPLETE, "command timed out")
@@ -140,10 +141,26 @@ def _expand(argv: list[str], env: dict) -> list[str]:
 
 
 GRADERS = {"regex": _regex, "file_exists": _file_exists, "command": _command}
+# type -> (required keys, optional keys). `name` is set by load_graders.
+KEYS = {"regex": (("pattern",), ("target",)), "file_exists": (("path",), ()), "command": (("command",), ())}
+
+
+def _config_problem(spec: dict) -> str | None:
+    required, optional = KEYS[spec["type"]]
+    missing = [k for k in required if not spec.get(k)]
+    unknown = sorted(set(spec) - {"type", "name", *required, *optional})
+    if missing:
+        return f"missing required key {', '.join(missing)}"
+    if unknown:
+        return f"unknown key {', '.join(unknown)}"
+    return None
 
 
 def grade(spec: dict, ctx: Context) -> Verdict:
     fn = GRADERS.get(spec.get("type", ""))
     if fn is None:
         return Verdict(INCOMPLETE, f"unsupported grader type {spec.get('type')!r}")
+    problem = _config_problem(spec)
+    if problem:
+        return Verdict(INCOMPLETE, f"grader config error: {problem}")
     return fn(spec, ctx)

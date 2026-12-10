@@ -9,6 +9,7 @@ A case is a folder:
 
     run.py --cases DIR [--arm NAME=CONFIG_DIR ...] [--runs N] [--max-cost-usd USD]
     run.py --cases DIR --pilot 20     measure cost per run; writes no results file
+    run.py --cases DIR --pilot 1 --host-login   one direct call on the host login; no canary
     run.py --billing                  report the billing source; prints no secret
 
 Each trial runs headless in a clean temp git repo with a temp HOME. The arm's
@@ -145,6 +146,7 @@ class RunResult:
     cost_usd: float | None
     settings_errors: list[str] = field(default_factory=list)
     error: str | None = None
+    permission_denials: int = 0
 
 
 def _flag(name: str, env: dict) -> str:
@@ -199,10 +201,15 @@ class ClaudeDriver:
         return cmd
 
     def install_canary(self, config_dir: Path, marker: Path) -> bool:
-        """Add a SessionStart hook that appends the nonce to the marker file. False
-        when settings.json holds a defaultMode Claude Code would reject."""
+        """Add a SessionStart hook that appends the nonce to the marker file. False when
+        settings.json is malformed or holds a defaultMode Claude Code would reject."""
         path = Path(config_dir) / "settings.json"
-        body = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        try:
+            body = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return False
+        if not isinstance(body, dict):
+            return False
         mode = (body.get("permissions") or {}).get("defaultMode")
         if mode is not None and mode not in VALID_DEFAULT_MODES:
             return False
@@ -216,23 +223,51 @@ class ClaudeDriver:
         debug = req.transcript_path.with_suffix(".debug.log")
         cmd = self.command(req.prompt, model=req.model, max_cost_usd=req.max_cost_usd, debug_file=debug)
         code, err = _run_child(cmd, req)
-        text, cost, is_error = "", None, False
-        for line in req.transcript_path.read_text(encoding="utf-8", errors="replace").splitlines():
-            try:
-                event = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if event.get("type") == "result":
-                text = event.get("result") or ""
-                cost = event.get("total_cost_usd")
-                is_error = bool(event.get("is_error"))
-        errors = []
+        res = self._result(req.transcript_path, code, err)
         if debug.is_file():
-            errors = [ln.strip() for ln in debug.read_text(encoding="utf-8", errors="replace").splitlines()
-                      if SETTINGS_ERROR_RE.search(ln)]
-        ok = code == 0 and err is None and not is_error
+            res.settings_errors = [ln.strip() for ln in debug.read_text(encoding="utf-8", errors="replace").splitlines()
+                                   if SETTINGS_ERROR_RE.search(ln)]
+        return res
+
+    @staticmethod
+    def _result(path: Path, code: int | None, err: str | None) -> RunResult:
+        """Read the `result` event. A run with none (timeout, crash, bare exit 0) is not ok
+        and reports no cost; the runner then charges the budget it was given."""
+        events = []
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        try:
+            whole = json.loads(raw)
+            events = whole if isinstance(whole, list) else [whole]
+        except json.JSONDecodeError:
+            for line in raw.splitlines():
+                try:
+                    events.append(json.loads(line))
+                except json.JSONDecodeError:
+                    continue
+        final = next((e for e in reversed(events) if isinstance(e, dict) and e.get("type") == "result"), None)
+        if final is None:
+            return RunResult(False, code, "", None, [], err or f"no result event (exit {code})")
+        text = final.get("result") or ""
+        cost = final.get("total_cost_usd")
+        cost = float(cost) if isinstance(cost, (int, float)) else None
+        ok = code == 0 and err is None and not final.get("is_error")
         why = err or (f"exit {code}: {text[:120]}" if not ok else None)
-        return RunResult(ok, code, text, cost, errors, why)
+        return RunResult(ok, code, text, cost, [], why, len(final.get("permission_denials") or []))
+
+    def host_login_command(self, prompt: str, *, model: str | None, max_cost_usd: float) -> list[str]:
+        """One headless call on the host's own login. No user settings load, no hook is
+        installed, and nothing is saved: `--no-session-persistence`."""
+        cmd = [self.binary, "-p", prompt, "--output-format", "json", "--no-session-persistence",
+               "--setting-sources", "project", "--strict-mcp-config", "--permission-mode", "default",
+               "--allowedTools", "Read,Glob,Grep", "--max-budget-usd", f"{max_cost_usd:g}"]
+        if model:
+            cmd += ["--model", model]
+        return cmd
+
+    def run_host_login(self, req: RunRequest) -> RunResult:
+        cmd = self.host_login_command(req.prompt, model=req.model, max_cost_usd=req.max_cost_usd or 0)
+        code, err = _run_child(cmd, req)
+        return self._result(req.transcript_path, code, err)
 
     @staticmethod
     def _status(env: dict) -> str:
@@ -247,15 +282,14 @@ class ClaudeDriver:
             status = json.loads(self._status_fn(env) or "{}")
         except json.JSONDecodeError:
             status = {}
-        method = status.get("authMethod") if isinstance(status.get("authMethod"), str) else None
+        method = status.get("authMethod")
+        method = method if isinstance(method, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", method) else None
         if env.get("ANTHROPIC_API_KEY"):
             source = "api-key"
         elif env.get("CLAUDE_CODE_OAUTH_TOKEN") or method == "claude.ai":
             source = "subscription"
-        elif method:
-            source = "api-key"
         else:
-            source = "unknown"
+            source = "unknown"  # no other login method is labelled until its billing is known
         return {"harness": "claude", "source": source, "login_method": method or "unknown",
                 "ANTHROPIC_API_KEY": _flag("ANTHROPIC_API_KEY", env),
                 "CLAUDE_CODE_OAUTH_TOKEN": _flag("CLAUDE_CODE_OAUTH_TOKEN", env),
@@ -330,10 +364,21 @@ def _git(args: list[str], cwd: Path, env: dict) -> None:
                    stdin=subprocess.DEVNULL)
 
 
+def check_arm_dir(arm: Path) -> None:
+    settings = Path(arm) / "settings.json"
+    if settings.exists():
+        real, root = settings.resolve(), Path(arm).resolve()
+        if root != real and root not in real.parents:
+            raise EvalError(f"arm {arm}: settings.json resolves outside the arm directory ({real.parent}); "
+                            "copy the file into the arm directory first")
+
+
 class Sandbox:
     """root/{home/.claude, work, tmp, canary.marker}: a clean git repo and a temp HOME."""
 
     def __init__(self, parent_env: dict, driver, arm_config: Path | None, case: Case | None):
+        if arm_config is not None:
+            check_arm_dir(arm_config)
         self.root = Path(tempfile.mkdtemp(prefix="ccgm-eval-"))
         self.home, self.work, self.tmp = self.root / "home", self.root / "work", self.root / "tmp"
         self.config = self.home / ".claude"
@@ -342,7 +387,10 @@ class Sandbox:
         for d in (self.config, self.work, self.tmp):
             d.mkdir(parents=True)
         if arm_config is not None:
-            shutil.copytree(arm_config, self.config, dirs_exist_ok=True, symlinks=True)
+            # Dereference links: a copied link would let the canary or a trial write through
+            # into the live install it points at.
+            shutil.copytree(arm_config, self.config, dirs_exist_ok=True, symlinks=False,
+                            ignore_dangling_symlinks=True)
         self.canary_ok = driver.install_canary(self.config, self.marker)
         env = {k: parent_env[k] for k in ENV_ALLOWLIST if k in parent_env}
         env.update({k: parent_env[k] for k in driver.auth_env if parent_env.get(k)})
@@ -366,10 +414,28 @@ class Sandbox:
         shutil.rmtree(self.root, ignore_errors=True)
 
 
-def audit_reads(transcript_text: str, roots: list[str]) -> list[str]:
-    """Absolute paths a session's tool calls named outside the sandbox roots.
-    Runs after the fact: it flags a run, it does not prevent a read."""
+URL_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9+.-]*://\S+")
+TOKEN_SPLIT_RE = re.compile(r"""[\s;|&"'`()<>=:,{}\[\]]+""")
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v)
+
+
+def audit_reads(transcript_text: str, roots: list[str], cwd: str | None = None) -> list[str]:
+    """Paths a session's tool calls named that resolve outside the sandbox roots. Every
+    string in a tool input, nested ones included, is split into words and each word is
+    resolved against the trial cwd: `/`, `/**` globs, `~` and `..` escapes all count. It
+    over-flags on purpose. Runs after the fact: it flags a run, it does not prevent a read."""
     allowed = set(roots) | {os.path.realpath(r) for r in roots}
+    base = cwd or roots[0]
     found: set[str] = set()
     for line in transcript_text.splitlines():
         try:
@@ -380,9 +446,14 @@ def audit_reads(transcript_text: str, roots: list[str]) -> list[str]:
         for block in content if isinstance(content, list) else []:
             if not (isinstance(block, dict) and block.get("type") == "tool_use"):
                 continue
-            for value in (block.get("input") or {}).values():
-                for path in ABS_PATH_RE.findall(value) if isinstance(value, str) else []:
-                    path = path.rstrip(".,;:)'\"")
+            for text in _strings(block.get("input") or {}):
+                for word in TOKEN_SPLIT_RE.split(URL_RE.sub(" ", text)):
+                    if not word:
+                        continue
+                    if word.startswith("~"):
+                        found.add(word)
+                        continue
+                    path = os.path.normpath(word if word.startswith("/") else os.path.join(base, word))
                     if path.startswith(SYSTEM_READ_PREFIXES):
                         continue
                     if any(path == a or path.startswith(a.rstrip("/") + "/") for a in allowed):
@@ -434,27 +505,35 @@ class Spend:
         return max(0.0, self.cap - self.total)
 
 
-def _charge(driver, res: RunResult, cfg: Config) -> float:
+def _charge(driver, res: RunResult, cfg: Config, budget: float) -> tuple[float, bool]:
+    """(cost, missing). A cost-reporting harness that gave no cost (timeout, crash, no
+    result event) is charged the whole budget it was handed, so the cap stays hard."""
     if driver.reports_cost:
-        return float(res.cost_usd or 0.0)
-    return float(cfg.assume_cost or 0.0)
+        if res.cost_usd is None:
+            return float(budget), True
+        return float(res.cost_usd), False
+    return float(cfg.assume_cost or 0.0), False
 
 
 def check_canary(cfg: Config, driver, env: dict, spend: Spend, log) -> list[str]:
     """Fail closed: one problem string per arm that cannot prove its hooks loaded."""
     problems = []
     for arm, config in cfg.arms.items():
+        if spend.exhausted:
+            problems.append(f"{arm}: the spend cap was reached before this arm's canary")
+            continue
         sb = Sandbox(env, driver, config, None)
         try:
             if not sb.canary_ok:
                 problems.append(f"{arm}: driver {driver.name} cannot install the canary hook, or settings.json "
-                                "holds a value the harness rejects")
+                                "is malformed or holds a value the harness rejects")
                 continue
+            budget = min(spend.remaining, 0.5)
             req = RunRequest(prompt_with_marker(CANARY_PROMPT), sb.work, sb.env, sb.config, cfg.model,
-                             min(spend.remaining, 0.5), cfg.timeout_s,
+                             budget, cfg.timeout_s,
                              cfg.run_dir / "transcripts" / f"canary-{arm}.jsonl", f"canary:{arm}")
             res = driver.run(req)
-            spend.add(_charge(driver, res, cfg))
+            spend.add(_charge(driver, res, cfg, budget)[0])
             if res.settings_errors:
                 problems.append(f"{arm}: harness skipped invalid settings: {res.settings_errors[0]}")
             elif not res.ok:
@@ -480,15 +559,19 @@ def run_cell(cfg: Config, driver, env: dict, arm: str, case: Case, run_no: int, 
         req = RunRequest(prompt_with_marker(case.prompt), sb.work, sb.env, sb.config, case.model or cfg.model,
                          spend.remaining, cfg.timeout_s, transcript, "trial")
         res = driver.run(req)
-        cost = _charge(driver, res, cfg)
+        cost, no_cost = _charge(driver, res, cfg, req.max_cost_usd or 0.0)
         spend.add(cost)
         cell.update(cost_usd=round(cost, 6), transcript=str(transcript))
         text = transcript.read_text(encoding="utf-8", errors="replace") if transcript.is_file() else ""
         if not res.ok:
             cell["reason"] = f"driver-error: {res.error}"
+        elif no_cost:
+            cell["reason"] = "no-result: the harness reported no cost"
+        elif res.permission_denials:
+            cell["reason"] = "permission-denied"
         elif not sb.hooks_loaded():
             cell["reason"] = "hooks-not-loaded"
-        elif bad := audit_reads(text, [str(sb.root)]):
+        elif bad := audit_reads(text, [str(sb.root)], cwd=str(sb.work)):
             cell["reason"] = "invalid: out-of-bounds read " + ", ".join(bad[:3])
         else:
             ctx = graders.Context(sb.work, res.text, text, case.dir,
@@ -581,6 +664,7 @@ def run_pilot(cfg: Config, driver, env: dict, n: int, out) -> int:
         for p in problems:
             log(f"  {p}")
         return 1
+    canary_cost = spend.total
     arm = next(iter(cfg.arms))
     pilot_cases = cfg.cases[:n]
     costs, capped = [], False
@@ -598,6 +682,7 @@ def run_pilot(cfg: Config, driver, env: dict, n: int, out) -> int:
     report = {"pilot_runs": len(costs), "cost_per_run_usd": round(per_run, 6),
               "pilot_total_usd": round(sum(costs), 6), "full_run_cells": full_runs,
               "projected_full_run_usd": round(per_run * full_runs, 6), "incomplete": capped,
+              "canary_cost_usd": round(canary_cost, 6), "total_spend_usd": round(spend.total, 6),
               "harness": cfg.harness, "prereg_sha": cfg.prereg_sha, "scored": False}
     path = cfg.run_dir / "pilot-cost.json"
     path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
@@ -622,28 +707,85 @@ def plugin_eval_command(binary: str, target: Path, *, eval_dir: str, json_path: 
     return cmd
 
 
-def run_plugin_eval(cfg: Config, args, exec_fn, out) -> int:
-    """Run the same cases through `claude plugin eval` when it exists. It supports
-    regex and file_exists graders only. Exit 0 ok, 2 partial (cost ceiling), else error."""
+def run_plugin_eval_pilot(cfg: Config, driver, env: dict, args, exec_fn, out) -> int:
+    """Pilot-only. The hook canary runs first. The JSON that `claude plugin eval` writes
+    is not parsed here, so no mean, interval or run count exists and a scored run on this
+    engine is refused. Exit 0 ok, 2 partial (cost ceiling), else error."""
+    log = lambda msg: print(msg, file=out)  # noqa: E731
     for case in cfg.cases:
         bad = [g["name"] for g in case.graders if g.get("type") not in ("regex", "file_exists")]
         if bad:
             raise EvalError(f"case {case.name}: plugin eval cannot run graders {bad}; use the native engine")
+    if len(cfg.arms) > 1:
+        raise EvalError("the plugin-eval engine takes one arm (it compares only with and without the plugin)")
     target = Path(args.plugin_target or "")
     if not args.plugin_target or not target.is_dir():
         raise EvalError("--engine plugin-eval needs --plugin-target DIR (the plugin that holds the cases)")
+    spend = Spend(cfg.cap_usd)
+    problems = check_canary(cfg, driver, env, spend, log)
+    if problems:
+        log("canary failed, so the plugin eval did not start:")
+        for p in problems:
+            log(f"  {p}")
+        return 1
     json_path = cfg.run_dir / "plugin-eval.json"
     cmd = plugin_eval_command(shutil.which("claude") or "claude", target, eval_dir=Path(args.cases).name,
-                              json_path=json_path, cap_usd=cfg.cap_usd, runs=cfg.runs, model=cfg.model)
-    if exec_fn(["claude", "plugin", "eval", "--help"]) != 0:
+                              json_path=json_path, cap_usd=spend.remaining, runs=cfg.runs, model=cfg.model)
+    if exec_fn([cmd[0], "plugin", "eval", "--help"]) != 0:
         raise EvalError("`claude plugin eval` is not available in this Claude Code version")
     code = exec_fn(cmd)
-    status = {0: "complete", 2: "incomplete"}.get(code)
-    summary = {"engine": "plugin-eval", "prereg_sha": cfg.prereg_sha, "commit": cfg.commit, "cap_usd": cfg.cap_usd,
-               "exit_code": code, "status": status or "error", "raw": str(json_path)}
-    (cfg.run_dir / "plugin-eval-summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-    print(f"plugin eval exit {code}; raw result {json_path}", file=out)
+    status = {0: "complete", 2: "incomplete"}.get(code, "error")
+    summary = {"engine": "plugin-eval", "scored": False, "prereg_sha": cfg.prereg_sha, "commit": cfg.commit,
+               "cap_usd": cfg.cap_usd, "canary_cost_usd": round(spend.total, 6), "exit_code": code,
+               "status": status, "raw": str(json_path),
+               "note": "output not parsed: no mean, interval or run count"}
+    (cfg.run_dir / "plugin-eval-pilot.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+    log(f"plugin eval exit {code}; raw result {json_path} (not parsed)")
     return {0: 0, 2: 2}.get(code, 1)
+
+
+def run_host_login_pilot(cfg: Config, driver, env: dict, n: int, out) -> int:
+    """One direct call per case on the host's own login, with no canary and no scored run.
+    The call loads no user settings, installs no hook, saves no session and runs in a fresh
+    temp directory. The runner writes nothing under the real config directory."""
+    log = lambda msg: print(msg, file=out)  # noqa: E731
+    host_env = {k: env[k] for k in ENV_ALLOWLIST + ("HOME", "USER", "LOGNAME") if k in env}
+    host_env.update({k: env[k] for k in driver.auth_env if env.get(k)})
+    host_env["DISABLE_AUTOUPDATER"] = "1"
+    spend, costs, failed = Spend(cfg.cap_usd), [], 0
+    for case in cfg.cases[:n]:
+        if spend.exhausted:
+            break
+        cwd = Path(tempfile.mkdtemp(prefix="ccgm-eval-host-"))
+        try:
+            budget = spend.remaining
+            req = RunRequest(prompt_with_marker(case.prompt), cwd, host_env, cwd, case.model or cfg.model, budget,
+                             cfg.timeout_s, cfg.run_dir / "transcripts" / f"host-{case.name}.json", "host-login")
+            res = driver.run_host_login(req)
+        finally:
+            shutil.rmtree(cwd, ignore_errors=True)
+        cost = float(res.cost_usd) if res.cost_usd is not None else budget
+        spend.add(cost)
+        if res.ok and res.cost_usd is not None:
+            costs.append(cost)
+        else:
+            failed += 1
+            log(f"run failed: {res.error}")
+    if not costs:
+        log("host-login pilot measured no runs")
+        return 2
+    per_run = statistics.fmean(costs)
+    full_runs = sum((cfg.runs or c.runs) * len(cfg.arms) for c in cfg.cases)
+    report = {"host_login": True, "canary": "not run", "pilot_runs": len(costs), "failed_runs": failed,
+              "cost_per_run_usd": round(per_run, 6), "pilot_total_usd": round(sum(costs), 6),
+              "total_spend_usd": round(spend.total, 6), "canary_cost_usd": 0.0, "full_run_cells": full_runs,
+              "projected_full_run_usd": round(per_run * full_runs, 6), "model": cfg.model,
+              "harness": cfg.harness, "prereg_sha": cfg.prereg_sha, "scored": False}
+    path = cfg.run_dir / "pilot-cost.json"
+    path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    log(f"host-login pilot: {len(costs)} runs, measured cost per run ${per_run:.4f}")
+    log(f"cost report: {path} (no results file written)")
+    return 0 if not failed else 2
 
 
 # ---------------------------------------------------------------------------
@@ -678,15 +820,18 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--model")
     p.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_S)
     p.add_argument("--seed", type=int, default=DEFAULT_SEED)
-    p.add_argument("--pilot", type=int, metavar="N", help="run N cases once, report cost; no scored run")
+    p.add_argument("--pilot", type=int, metavar="N", help="run N cases once (N >= 1), report cost; no scored run")
+    p.add_argument("--host-login", action="store_true",
+                   help="pilot only: call the claude driver directly on the host login, with no canary "
+                        "(needs CCGM_HOME outside ~/.claude); refuses scored runs")
     p.add_argument("--billing", action="store_true", help="report the billing source; no run")
     p.add_argument("--results", help="results file path (default: the run directory)")
     p.add_argument("--unsafe-skip-permissions", action="store_true",
                    help="claude: --dangerously-skip-permissions (no OS sandbox; reads are audited after the fact)")
     p.add_argument("--engine", choices=("native", "plugin-eval"), default="native")
     p.add_argument("--plugin-target")
-    p.add_argument("--prereg-sha", help="override the resolved pre-registration commit (tests)")
-    p.add_argument("--commit", help="override the HEAD commit (tests)")
+    p.add_argument("--prereg-sha", help=argparse.SUPPRESS)  # test-only; needs CCGM_EVAL_TEST=1
+    p.add_argument("--commit", help=argparse.SUPPRESS)
     return p.parse_args(argv)
 
 
@@ -712,6 +857,19 @@ def main(argv: list[str] | None = None, *, drivers: dict | None = None, env: dic
             return 0
         if not args.cases:
             raise EvalError("--cases is required")
+        if args.max_cost_usd <= 0:
+            raise EvalError("--max-cost-usd must be greater than 0")
+        if args.assume_cost_per_run is not None and args.assume_cost_per_run <= 0:
+            raise EvalError("--assume-cost-per-run must be greater than 0")
+        if args.pilot is not None and args.pilot < 1:
+            raise EvalError("--pilot must be 1 or more")
+        if args.host_login and args.pilot is None:
+            raise EvalError("--host-login runs a pilot only and refuses scored runs: add --pilot N")
+        if args.engine == "plugin-eval" and args.pilot is None:
+            raise EvalError("scored runs on the plugin-eval engine are refused: its JSON output is not parsed, "
+                            "so no mean, interval or run count can be reported. Use the native engine, or --pilot N")
+        if args.prereg_sha and env.get("CCGM_EVAL_TEST") != "1":
+            raise EvalError("--prereg-sha is a test-only override and needs CCGM_EVAL_TEST=1")
         cases = load_cases(Path(args.cases))
         arms: dict[str, Path | None] = {}
         for spec in args.arm:
@@ -727,16 +885,27 @@ def main(argv: list[str] | None = None, *, drivers: dict | None = None, env: dic
         if not driver.reports_cost and args.assume_cost_per_run is None:
             raise EvalError(f"harness {driver.name} reports no cost: pass --assume-cost-per-run USD so the "
                             "spend cap can hold")
+        if args.host_login:
+            if not hasattr(driver, "run_host_login"):
+                raise EvalError(f"--host-login is not available for harness {driver.name}")
+            if not env.get("CCGM_HOME"):
+                raise EvalError("--host-login needs CCGM_HOME set to a directory outside ~/.claude")
+            real = (Path(env.get("HOME") or Path.home()) / ".claude").resolve()
+            chosen = Path(env["CCGM_HOME"]).expanduser().resolve()
+            if chosen == real or real in chosen.parents:
+                raise EvalError("--host-login must not write under ~/.claude: set CCGM_HOME elsewhere")
         home = Path(env.get("CCGM_HOME") or Path("~/.claude").expanduser())
         run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()) + f"-{os.getpid()}-{secrets.token_hex(2)}"
         run_dir = home / "evals" / run_id
         (run_dir / "transcripts").mkdir(parents=True)
         cfg = Config(cases, arms, args.runs, args.max_cost_usd, run_dir, args.model, args.timeout, args.seed,
                      prereg, commit, driver.name, args.assume_cost_per_run)
+        if args.host_login:
+            return run_host_login_pilot(cfg, driver, env, args.pilot, out)
         if args.engine == "plugin-eval":
-            return run_plugin_eval(cfg, args, exec_fn or (lambda cmd: subprocess.run(
+            return run_plugin_eval_pilot(cfg, driver, env, args, exec_fn or (lambda cmd: subprocess.run(
                 cmd, stdin=subprocess.DEVNULL).returncode), out)
-        if args.pilot:
+        if args.pilot is not None:
             return run_pilot(cfg, driver, env, args.pilot, out)
         return run_scored(cfg, driver, env, out, Path(args.results) if args.results else None)
     except EvalError as exc:

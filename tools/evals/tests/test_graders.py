@@ -80,6 +80,19 @@ class GraderTest(unittest.TestCase):
         (self.work / "made.txt").write_text("x", encoding="utf-8")
         self.assertEqual(graders.grade(spec, self.ctx()).status, PASS)
 
+    def test_missing_or_unknown_key_is_a_config_error_not_a_pass(self):
+        for spec in ({"type": "regex"}, {"type": "regex", "patern": "x"}, {"type": "regex", "pattern": ""},
+                     {"type": "regex", "pattern": "hello", "extra": "1"},
+                     {"type": "file_exists"}, {"type": "file_exists", "path": "x", "oops": "1"},
+                     {"type": "command"}, {"type": "command", "command": "true", "oops": "1"}):
+            self.assertEqual(graders.grade(spec, self.ctx()).status, INCOMPLETE, spec)
+
+    def test_command_oserror_is_incomplete(self):
+        (self.work / "noshebang").write_bytes(b"\x00\x01binary")
+        (self.work / "noshebang").chmod(0o755)
+        spec = {"type": "command", "command": "./noshebang"}
+        self.assertEqual(graders.grade(spec, self.ctx()).status, INCOMPLETE)
+
     def test_unknown_type_is_incomplete(self):
         self.assertEqual(graders.grade({"type": "llm"}, self.ctx()).status, INCOMPLETE)
 

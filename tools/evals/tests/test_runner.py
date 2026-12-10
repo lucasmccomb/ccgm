@@ -2,6 +2,7 @@
 no test starts a real binary or reads a credential file."""
 import json
 import os
+from shutil import rmtree as shutil_rmtree
 import re
 import subprocess
 import sys
@@ -23,8 +24,10 @@ class FakeDriver:
     reports_cost = True
     auth_env = ("FAKE_API_KEY",)
 
-    def __init__(self, cost=0.1, hooks_load=True, answer="the answer is 42", writes=None, settings_errors=None):
+    def __init__(self, cost=0.1, hooks_load=True, answer="the answer is 42", writes=None, settings_errors=None,
+                 trial_cost=-1, denials=0, trial_ok=True):
         self.cost, self.hooks_load, self.answer = cost, hooks_load, answer
+        self.trial_cost, self.denials, self.trial_ok = trial_cost, denials, trial_ok
         self.writes = writes or {}
         self.settings_errors = settings_errors or []
         self.requests = []
@@ -40,8 +43,12 @@ class FakeDriver:
         for rel, text in self.writes.items():
             (req.cwd / rel).write_text(text, encoding="utf-8")
         req.transcript_path.write_text(json.dumps({"type": "result", "result": self.answer}) + "\n", encoding="utf-8")
-        return run.RunResult(ok=True, exit_code=0, text=self.answer, cost_usd=self.cost,
-                             settings_errors=list(self.settings_errors))
+        trial = "canary" not in req.label
+        cost = self.cost if not trial or self.trial_cost == -1 else self.trial_cost
+        return run.RunResult(ok=self.trial_ok or not trial, exit_code=0, text=self.answer, cost_usd=cost,
+                             settings_errors=list(self.settings_errors),
+                             permission_denials=self.denials if trial else 0,
+                             error=None if self.trial_ok or not trial else "timeout")
 
     def billing(self, env):
         return {"harness": "fake", "source": "api-key" if env.get("FAKE_API_KEY") else "subscription",
@@ -65,7 +72,7 @@ class RunnerTest(unittest.TestCase):
         self.cases = self.tmp / "cases"
         self.cases.mkdir()
         self.home = self.tmp / "ccgm-home"
-        self.env = {"PATH": os.environ.get("PATH", ""), "CCGM_HOME": str(self.home)}
+        self.env = {"PATH": os.environ.get("PATH", ""), "CCGM_HOME": str(self.home), "CCGM_EVAL_TEST": "1"}
 
     def main(self, argv, driver, env=None):
         full = ["--harness", "fake", "--cases", str(self.cases), "--prereg-sha", PREREG, "--commit", "b" * 40, *argv]
@@ -305,6 +312,175 @@ class RunnerTest(unittest.TestCase):
         unsafe = run.ClaudeDriver(binary="claude", unsafe_skip_permissions=True)
         self.assertIn("--dangerously-skip-permissions", unsafe.command("P", model="m", max_cost_usd=1, debug_file=None))
 
+    # --- review findings (PR 1270) ----------------------------------------------
+    def test_arm_symlinks_are_copied_as_files_and_never_written_through(self):
+        real = self.tmp / "real-rule.md"
+        real.write_text("original", encoding="utf-8")
+        arm = self.tmp / "arm"
+        (arm / "rules").mkdir(parents=True)
+        (arm / "rules" / "r.md").symlink_to(real)
+        sb = run.Sandbox({"PATH": os.environ["PATH"]}, FakeDriver(), arm, None)
+        self.addCleanup(sb.close)
+        copy = sb.config / "rules" / "r.md"
+        self.assertFalse(copy.is_symlink())
+        copy.write_text("changed", encoding="utf-8")
+        self.assertEqual(real.read_text(encoding="utf-8"), "original")
+
+    def test_arm_with_settings_outside_the_copy_is_refused(self):
+        real = self.tmp / "real-settings.json"
+        real.write_text('{"hooks": {}}', encoding="utf-8")
+        arm = self.tmp / "arm"
+        arm.mkdir()
+        (arm / "settings.json").symlink_to(real)
+        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
+        code, out = self.main(["--runs", "1", "--arm", f"A={arm}"], FakeDriver())
+        self.assertEqual(code, 1)
+        self.assertIn("settings.json", out)
+        self.assertNotIn("CCGM_EVAL_CANARY", real.read_text(encoding="utf-8"))
+
+    def test_run_without_a_cost_is_charged_its_whole_budget(self):
+        for i in range(3):
+            make_case(self.cases, f"c{i}", ["type: regex\npattern: 42"])
+        drv = FakeDriver(cost=0.1, trial_cost=None, trial_ok=False)
+        code, _ = self.main(["--runs", "1", "--max-cost-usd", "3"], drv)
+        data = json.loads(self.results_files()[0].read_text(encoding="utf-8"))
+        self.assertEqual([c["status"] for c in data["cells"]], ["incomplete"] * 3)
+        self.assertEqual(data["cells"][1]["reason"], "spend-cap")
+        self.assertAlmostEqual(data["cells"][0]["cost_usd"], 2.9)
+        self.assertEqual(len([r for r in drv.requests if "canary" not in r.label]), 1)
+
+    def test_claude_run_with_no_result_event_is_not_ok(self):
+        fake = self.tmp / "fakeclaude"
+        fake.write_text("#!/bin/sh\nsleep 30\n", encoding="utf-8")
+        fake.chmod(0o755)
+        drv = run.ClaudeDriver(binary=str(fake))
+        sb = run.Sandbox({"PATH": os.environ["PATH"]}, drv, None, None)
+        self.addCleanup(sb.close)
+        res = drv.run(run.RunRequest("p", sb.work, sb.env, sb.config, None, 5.0, 1, self.tmp / "t.jsonl"))
+        self.assertFalse(res.ok)
+        self.assertIsNone(res.cost_usd)
+        fake.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        res = drv.run(run.RunRequest("p", sb.work, sb.env, sb.config, None, 5.0, 5, self.tmp / "t2.jsonl"))
+        self.assertFalse(res.ok)
+
+    def test_permission_denial_makes_the_cell_incomplete(self):
+        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
+        self.main(["--runs", "1"], FakeDriver(denials=1))
+        data = json.loads(self.results_files()[0].read_text(encoding="utf-8"))
+        self.assertEqual(data["cells"][0]["status"], "incomplete")
+        self.assertEqual(data["cells"][0]["reason"], "permission-denied")
+
+    def test_pilot_must_be_one_or_more(self):
+        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
+        for n in ("0", "-2"):
+            drv = FakeDriver()
+            code, out = self.main(["--pilot", n], drv)
+            self.assertEqual(code, 1, n)
+            self.assertEqual(drv.requests, [])
+        self.assertEqual(self.results_files(), [])
+
+    def test_malformed_arm_settings_fail_the_canary_with_a_message(self):
+        arm = self.tmp / "arm"
+        arm.mkdir()
+        (arm / "settings.json").write_text("{not json", encoding="utf-8")
+        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
+        drv = run.ClaudeDriver(binary="/nonexistent")
+        code, out = self.main(["--harness", "claude", "--runs", "1", "--arm", f"A={arm}"], drv)
+        self.assertEqual(code, 1)
+        self.assertIn("settings.json", out)
+        self.assertIn("canary", out.lower())
+
+    def test_prereg_override_needs_the_test_env_flag(self):
+        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
+        env = {k: v for k, v in self.env.items() if k != "CCGM_EVAL_TEST"}
+        drv = FakeDriver()
+        code, out = self.main(["--runs", "1"], drv, env=env)
+        self.assertEqual(code, 1)
+        self.assertIn("CCGM_EVAL_TEST", out)
+        self.assertEqual(drv.requests, [])
+        self.assertNotIn("--prereg-sha", run.parse_args.__doc__ or "")
+        helptext = subprocess.run([sys.executable, str(EVALS / "run.py"), "--help"], capture_output=True,
+                                  text=True).stdout
+        self.assertNotIn("--prereg-sha", helptext)
+
+    def test_claude_billing_labels_each_method_exactly(self):
+        for method, want in (("claude.ai", "subscription"), ("none", "unknown"), ("oauth_token", "unknown"),
+                             ("future-method", "unknown")):
+            drv = run.ClaudeDriver(binary="x", status_fn=lambda env, m=method: json.dumps({"authMethod": m}))
+            rep = drv.billing({})
+            self.assertEqual(rep["source"], want, method)
+        drv = run.ClaudeDriver(binary="x", status_fn=lambda env: json.dumps({"authMethod": "bad value\nwith junk"}))
+        self.assertEqual(drv.billing({})["login_method"], "unknown")
+
+    def test_pilot_report_includes_the_canary_cost(self):
+        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
+        self.main(["--pilot", "1"], FakeDriver(cost=0.3))
+        rep = json.loads(next(self.home.rglob("pilot-cost.json")).read_text(encoding="utf-8"))
+        self.assertAlmostEqual(rep["canary_cost_usd"], 0.3)
+        self.assertAlmostEqual(rep["total_spend_usd"], 0.6)
+
+    def test_cap_and_assumed_cost_must_be_positive(self):
+        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
+        for flag, val in (("--max-cost-usd", "0"), ("--max-cost-usd", "-1"), ("--assume-cost-per-run", "0")):
+            drv = FakeDriver()
+            code, out = self.main(["--runs", "1", flag, val], drv)
+            self.assertEqual(code, 1, (flag, val))
+            self.assertEqual(drv.requests, [])
+
+    # --- host-login pilot ---------------------------------------------------------
+    def fake_claude(self, cost="0.0123"):
+        script = self.tmp / "claude-fake"
+        script.write_text(
+            "#!/bin/sh\n"
+            f'printf \'{{"type":"result","is_error":false,"result":"SMOKE-OK","total_cost_usd":{cost},'
+            '"permission_denials":[]}\\n\'\n'
+            f'pwd > "{self.tmp}/pwd.out"\nprintf "%s\\n" "$@" > "{self.tmp}/args.out"\n'
+            f'printf "%s" "$HOME" > "{self.tmp}/home.out"\n',
+            encoding="utf-8")
+        script.chmod(0o755)
+        return script
+
+    def host_main(self, argv, env_extra=None):
+        script = self.fake_claude()
+        env = dict(self.env, HOME=str(self.tmp / "realhome"), **(env_extra or {}))
+        (self.tmp / "realhome").mkdir(exist_ok=True)
+        drv = run.ClaudeDriver(binary=str(script))
+        out = self.tmp / "o.txt"
+        with open(out, "w", encoding="utf-8") as fh:
+            code = run.main(["--harness", "claude", "--cases", str(self.cases), "--prereg-sha", PREREG,
+                             "--host-login", *argv], drivers={"claude": drv}, env=env, stdout=fh)
+        return code, out.read_text(encoding="utf-8")
+
+    def test_host_login_pilot_runs_once_in_a_temp_cwd_and_records_cost(self):
+        make_case(self.cases, "c1", ["type: regex\npattern: SMOKE-OK"])
+        code, out = self.host_main(["--pilot", "1", "--model", "claude-haiku-4-5", "--max-cost-usd", "5"])
+        self.assertEqual(code, 0, out)
+        args = (self.tmp / "args.out").read_text(encoding="utf-8").splitlines()
+        self.assertIn("--no-session-persistence", args)
+        self.assertEqual(args[args.index("--output-format") + 1], "json")
+        self.assertEqual(args[args.index("--model") + 1], "claude-haiku-4-5")
+        self.assertEqual(args[args.index("--max-budget-usd") + 1], "5")
+        self.assertEqual(args[args.index("--setting-sources") + 1], "project")
+        self.assertEqual(args[args.index("-p") + 1].splitlines()[0], run.MARKER_LINE)
+        self.assertEqual((self.tmp / "home.out").read_text(encoding="utf-8"), str(self.tmp / "realhome"))
+        cwd = (self.tmp / "pwd.out").read_text(encoding="utf-8").strip()
+        self.assertNotIn(str(self.tmp / "realhome"), cwd)
+        rep = json.loads(next(self.home.rglob("pilot-cost.json")).read_text(encoding="utf-8"))
+        self.assertTrue(rep["host_login"])
+        self.assertAlmostEqual(rep["cost_per_run_usd"], 0.0123)
+        self.assertEqual(self.results_files(), [])
+        self.assertEqual(list((self.tmp / "realhome").rglob("*")), [])
+
+    def test_host_login_refuses_scored_runs_and_real_config_output(self):
+        make_case(self.cases, "c1", ["type: regex\npattern: SMOKE-OK"])
+        code, out = self.host_main(["--runs", "1"])
+        self.assertEqual(code, 1)
+        self.assertIn("pilot", out)
+        self.assertEqual(self.results_files(), [])
+        code, out = self.host_main(["--pilot", "1"], env_extra={"CCGM_HOME": str(self.tmp / "realhome" / ".claude")})
+        self.assertEqual(code, 1)
+        self.assertEqual(list((self.tmp / "realhome").rglob("*")), [])
+
     # --- claude plugin eval engine ---------------------------------------------
     def test_plugin_eval_command_is_capped_and_unpublished(self):
         cmd = run.plugin_eval_command("claude", Path("/p"), eval_dir="cases", json_path=Path("/o.json"),
@@ -313,24 +489,57 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("--no-publish", cmd)
         self.assertEqual(cmd[cmd.index("--runs") + 1], "2")
 
-    def test_plugin_eval_engine_maps_exit_codes_and_refuses_command_graders(self):
-        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
+    def plugin_main(self, argv, drv, exec_fn):
         plugin = self.tmp / "plugin"
-        plugin.mkdir()
+        plugin.mkdir(exist_ok=True)
+        out = self.tmp / "o.txt"
+        with open(out, "w", encoding="utf-8") as fh:
+            code = run.main(["--harness", "fake", "--cases", str(self.cases), "--prereg-sha", PREREG,
+                             "--engine", "plugin-eval", "--plugin-target", str(plugin), *argv],
+                            drivers={"fake": drv}, env=self.env, stdout=fh, exec_fn=exec_fn)
+        return code, out.read_text(encoding="utf-8")
+
+    def test_plugin_eval_refuses_scored_runs(self):
+        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
         calls = []
-        for code, want in ((0, 0), (2, 2), (1, 1)):
-            calls.clear()
-            exec_fn = lambda cmd, code=code: (calls.append(cmd), 0 if "--help" in cmd else code)[1]
-            out = self.tmp / "o.txt"
-            with open(out, "w", encoding="utf-8") as fh:
-                got = run.main(["--harness", "fake", "--cases", str(self.cases), "--prereg-sha", PREREG,
-                                "--engine", "plugin-eval", "--plugin-target", str(plugin)],
-                               drivers={"fake": FakeDriver()}, env=self.env, stdout=fh, exec_fn=exec_fn)
-            self.assertEqual(got, want)
-        make_case(self.cases, "c2", ["type: command\ncommand: true"])
-        code, out = self.main(["--engine", "plugin-eval", "--plugin-target", str(plugin)], FakeDriver())
+        code, out = self.plugin_main([], FakeDriver(), lambda cmd: calls.append(cmd) or 0)
         self.assertEqual(code, 1)
-        self.assertIn("native engine", out)
+        self.assertIn("pilot", out)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.results_files(), [])
+
+    def test_plugin_eval_pilot_runs_the_canary_first_and_maps_exit_codes(self):
+        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
+        for code, want in ((0, 0), (2, 2), (1, 1)):
+            drv = FakeDriver()
+            calls = []
+            exec_fn = lambda cmd, code=code: (calls.append(cmd), 0 if "--help" in cmd else code)[1]
+            got, _ = self.plugin_main(["--pilot", "1"], drv, exec_fn)
+            self.assertEqual(got, want)
+            self.assertEqual(len(drv.requests), 1)
+            self.assertIn("canary", drv.requests[0].label)
+        self.assertEqual(self.results_files(), [])
+
+    def test_plugin_eval_pilot_fails_closed_when_hooks_did_not_load(self):
+        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
+        calls = []
+        code, out = self.plugin_main(["--pilot", "1"], FakeDriver(hooks_load=False),
+                                     lambda cmd: calls.append(cmd) or 0)
+        self.assertEqual(code, 1)
+        self.assertEqual(calls, [])
+
+    def test_plugin_eval_refuses_command_graders_and_several_arms(self):
+        make_case(self.cases, "c2", ["type: command\ncommand: true"])
+        code, out = self.plugin_main(["--pilot", "1"], FakeDriver(), lambda cmd: 0)
+        self.assertEqual((code, "native engine" in out), (1, True))
+        (self.tmp / "a").mkdir()
+        (self.tmp / "b").mkdir()
+        shutil_rmtree(self.cases / "c2")
+        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
+        code, out = self.plugin_main(["--pilot", "1", "--arm", f"A={self.tmp / 'a'}", "--arm", f"B={self.tmp / 'b'}"],
+                                     FakeDriver(), lambda cmd: 0)
+        self.assertEqual(code, 1)
+        self.assertIn("one arm", out)
 
     def test_failed_canary_session_fails_closed(self):
         make_case(self.cases, "c1", ["type: regex\npattern: 42"])
@@ -342,19 +551,29 @@ class RunnerTest(unittest.TestCase):
         self.assertIn("Not logged in", out)
         self.assertEqual(self.results_files(), [])
 
-    # --- out-of-bounds read audit -------------------------------------------
+    # --- out-of-bounds read audit ---------------------------------------------
+    def audit(self, *inputs):
+        events = [{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "name": "T", "input": i} for i in inputs]}}]
+        return run.audit_reads("\n".join(json.dumps(e) for e in events), ["/tmp/sbx"], cwd="/tmp/sbx/work")
+
     def test_audit_flags_reads_outside_the_sandbox(self):
-        root = "/tmp/sbx"
-        events = [
-            {"type": "assistant", "message": {"content": [
-                {"type": "tool_use", "name": "Read", "input": {"file_path": "/tmp/sbx/work/a.txt"}},
-                {"type": "tool_use", "name": "Read", "input": {"file_path": "/home/someone/secret.txt"}},
-                {"type": "tool_use", "name": "Bash", "input": {"command": "cat /usr/share/x /opt/other/y"}},
-            ]}},
-        ]
-        text = "\n".join(json.dumps(e) for e in events)
-        bad = run.audit_reads(text, [root])
-        self.assertEqual(sorted(bad), ["/home/someone/secret.txt", "/opt/other/y"])
+        bad = self.audit({"file_path": "/tmp/sbx/work/a.txt"}, {"file_path": "/home/someone/secret.txt"},
+                         {"command": "cat /usr/share/x /opt/other/y"})
+        self.assertEqual(bad, ["/home/someone/secret.txt", "/opt/other/y"])
+
+    def test_audit_flags_root_globs_relative_escapes_and_nested_inputs(self):
+        self.assertIn("/", self.audit({"pattern": "BEGIN", "path": "/"}))
+        self.assertTrue(self.audit({"pattern": "/**/*.pem"}))
+        self.assertTrue(self.audit({"command": "cat ../../../../../../Users/someone/.netrc"}))
+        self.assertTrue(self.audit({"command": "cd / && cat Users/someone/.netrc"}))
+        self.assertIn("/Users/someone/x", self.audit({"edits": [{"file_path": "/Users/someone/x"}]}))
+        self.assertIn("/Users/someone/bin", self.audit({"command": "PATH=/x:/Users/someone/bin foo"}))
+        self.assertTrue(self.audit({"command": "cat ~/.netrc"}))
+
+    def test_audit_keeps_inside_paths_and_urls_quiet(self):
+        self.assertEqual(self.audit({"file_path": "src/a.py"}, {"command": "ls ./sub && cat ../work/a"},
+                                    {"url": "https://example.com/a/b"}), [])
 
 
 if __name__ == "__main__":
