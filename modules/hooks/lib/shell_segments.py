@@ -16,7 +16,9 @@ inside unquoted heredoc bodies. The command that holds a substitution keeps
 its full text, so a commit message built from `$(cat <<'EOF' ... EOF)` still
 carries the message. Quoted text (`'...'`, `"..."`, `$'...'`), escaped
 operators and heredoc bodies stay inside their segment; a heredoc whose
-delimiter is quoted in any part stays literal. `#` comments are dropped.
+delimiter is quoted in any part stays literal. A `#` that starts a new word begins a comment, which is
+dropped; a `#` inside a word (after an escape pair, a quote or a
+substitution) is plain text.
 Leading shell keywords (`if`, `then`, `do`, `!`, ...) are dropped so
 `if git commit ...` is seen as `git commit ...`.
 
@@ -30,8 +32,9 @@ auto-allow an ambiguous command.
     policy_segments(command) -> (segments, ambiguous)
 
 The lexer's segments plus those of a coarse split that ignores quoting and
-cuts at every operator and bracket. Policy checks use this union so a lexer
-bug can only add segments to inspect, never hide one.
+comments and cuts at every operator and bracket. Policy checks use this union
+so a lexer bug can only add segments to inspect, never hide one. The coarse
+split never strips comments: a commented-out command still counts.
 
     leading_assignments(segment) -> dict[str, str]
 
@@ -56,13 +59,9 @@ _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 _KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "time"})
 _CLOSERS = frozenset({"fi", "done", "esac"})
 _WORD_BREAK = " \t\n;&|<>()"
-# Characters after which an unquoted `#` starts a comment.
-_COMMENT_AFTER = " \t\n;&|()"
 
-# Coarse split: every operator and bracket, quotes ignored. Comments (a `#`
-# at the start of the command or after a blank) are cut first.
+# Coarse split: every operator and bracket; quotes and comments ignored.
 COARSE_SPLIT = re.compile(r"&&|\|\||\$\(|[<>]\(|[;|&\n(){}`]")
-_COARSE_COMMENT = re.compile(r"(?:^|(?<=[ \t]))#[^\n]*")
 
 
 def segment_command(command: str) -> tuple[list[str], bool]:
@@ -83,8 +82,7 @@ def split_segments(command: str) -> list[str]:
 
 
 def coarse_segments(command: str) -> list[str]:
-    text = _COARSE_COMMENT.sub("", command or "")
-    return [p.strip() for p in COARSE_SPLIT.split(text) if p.strip()]
+    return [p.strip() for p in COARSE_SPLIT.split(command or "") if p.strip()]
 
 
 def policy_segments(command: str) -> tuple[list[str], bool]:
@@ -308,14 +306,18 @@ class _Lexer:
         start = i
         heredocs: list[tuple[str, bool, bool]] = []
         depth = 0  # plain-word parentheses, e.g. arr=(a b)
+        # True while the lexer is inside a word: a `#` there is plain text.
+        # Only unquoted blanks and operators end a word.
+        in_word = False
 
         def flush(at: int) -> None:
-            nonlocal start
+            nonlocal start, in_word
             text = _clean("".join(cur))
             if text:
                 self.found.append((start, text))
             cur.clear()
             start = at
+            in_word = False
 
         def at_command_start() -> bool:
             return not "".join(cur).strip()
@@ -335,31 +337,34 @@ class _Lexer:
                 flush(i + 1)
                 return i + 1
 
-            if c == "\\" and i + 1 < n:
-                cur.append(s[i:i + 2])
-                i += 2
+            if c in " \t":
+                in_word = False
+                cur.append(c)
+                i += 1
                 continue
-            if c == "#" and (i == 0 or s[i - 1] in _COMMENT_AFTER):
+            if c == "#" and not in_word:
                 j = s.find("\n", i)
                 i = n if j == -1 else j
                 continue
+            if c == "\\" and i + 1 < n:
+                if s[i + 1] == "\n":  # line continuation joins, not a word
+                    cur.append(s[i:i + 2])
+                    i += 2
+                    continue
+                in_word = True
+                cur.append(s[i:i + 2])
+                i += 2
+                continue
             if s.startswith("$'", i):
                 j = self._ansi_c(i)
-                cur.append(s[i:j])
-                i = j
-                continue
-            if c == "'":
+            elif c == "'":
                 j = self._single(i)
-                cur.append(s[i:j])
-                i = j
-                continue
-            if c == '"':
+            elif c == '"':
                 j = self._double(i)
-                cur.append(s[i:j])
-                i = j
-                continue
-            j = self._substitution(i)
+            else:
+                j = self._substitution(i)
             if j is not None:
+                in_word = True
                 cur.append(s[i:j])
                 i = j
                 continue
@@ -369,6 +374,7 @@ class _Lexer:
                     i = self.run(i + 1, ")")
                     start = i
                     continue
+                in_word = True
                 depth += 1
                 cur.append(c)
                 i += 1
@@ -378,6 +384,7 @@ class _Lexer:
                     depth -= 1
                 else:
                     self.ambiguous = True  # stray `)`, e.g. a case pattern
+                in_word = True
                 cur.append(c)
                 i += 1
                 continue
@@ -392,6 +399,7 @@ class _Lexer:
                     end, delim, quoted = word
                     heredocs.append((delim, s.startswith("<<-", i), quoted))
                     cur.append(s[i:end])
+                    in_word = True
                     i = end
                     continue
             if c == "\n":
@@ -409,6 +417,7 @@ class _Lexer:
                 if (c == "&" and (prev in "<>" or s.startswith("&>", i))) or (
                     c == "|" and prev == ">"
                 ):
+                    in_word = True
                     cur.append(c)
                     i += 1
                     continue
@@ -416,6 +425,7 @@ class _Lexer:
                 i += 2 if s.startswith(("&&", "||", "|&", ";;"), i) else 1
                 start = i
                 continue
+            in_word = True
             cur.append(c)
             i += 1
         if heredocs or closer is not None:

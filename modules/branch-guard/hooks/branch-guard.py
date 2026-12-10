@@ -71,15 +71,13 @@ import subprocess
 import sys
 from pathlib import Path
 
-# Coarse split: every operator and bracket, quotes ignored; comments (a `#`
-# at the start or after a blank) cut first. Same as shell_segments.COARSE_SPLIT.
+# Coarse split: every operator and bracket; quotes and comments ignored, so it
+# only over-splits. Same as shell_segments.COARSE_SPLIT.
 _FALLBACK_SPLIT = re.compile(r"&&|\|\||\$\(|[<>]\(|[;|&\n(){}`]")
-_FALLBACK_COMMENT = re.compile(r"(?:^|(?<=[ \t]))#[^\n]*")
 
 
 def coarse_split(command: str) -> list[str]:
-    text = _FALLBACK_COMMENT.sub("", command)
-    return [p.strip() for p in _FALLBACK_SPLIT.split(text) if p.strip()]
+    return [p.strip() for p in _FALLBACK_SPLIT.split(command) if p.strip()]
 
 
 sys.path.insert(0, os.path.expanduser("~/.claude/lib"))

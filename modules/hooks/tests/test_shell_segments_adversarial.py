@@ -43,7 +43,15 @@ ANSI_C = [
     row("ansi-stash", "echo $'it\\'s' && git stash", "feat", "deny", why="stash"),
 ]
 COMMENTS = [
-    row("comment-hides-chain", "git status # && git commit -m x", "main", "allow"),
+    # The lexer drops a real comment, but the coarse split never strips
+    # comments, so the commit after `#` still counts: fail closed.
+    row("comment-hides-chain", "git status # && git commit -m x", "main", "deny"),
+    # A `#` inside a word is not a comment.
+    row("hash-after-escaped-space", "echo a\\ # && git push --force origin main", "feat", "deny"),
+    row("hash-after-quote", 'echo "x"# ; git commit -m y', "main", "deny"),
+    row("hash-after-quoted-hash", "echo '#'# && git commit -m y", "main", "deny"),
+    row("hash-after-escaped-operator", "echo a\\;# && git commit -m y", "main", "deny"),
+    row("hash-after-substitution", "echo $(true)# && git commit -m y", "main", "deny"),
     row("comment-ends-at-newline", "echo x # note\ngit add .", "main", "deny", via="guard"),
     row("newline-indented-commit", "echo ok\n git commit -m x", "main", "deny"),
     row("hash-inside-word-is-not-comment", "echo a#b && git add .", "main", "deny", via="guard"),
@@ -118,6 +126,15 @@ class Test02Lexer(unittest.TestCase):
 
     def test_comment_is_dropped(self):
         self.assertEqual(self.mod.split_segments("git status # && git commit -m x"), ["git status"])
+
+    def test_hash_inside_a_word_is_not_a_comment(self):
+        for cmd in ("echo a\\ # && git commit -m y", 'echo "x"# ; git commit -m y',
+                    "echo a\\;# && git commit -m y", "echo $(true)# && git commit -m y"):
+            with self.subTest(cmd=cmd):
+                self.assertIn("git commit -m y", self.mod.split_segments(cmd))
+
+    def test_coarse_split_never_strips_comments(self):
+        self.assertIn("git commit -m x", self.mod.coarse_segments("git status # && git commit -m x"))
 
     def test_quoted_delimiter_body_is_literal(self):
         segs = self.mod.split_segments("cat <<'EOF'\n$(git stash)\nEOF")
