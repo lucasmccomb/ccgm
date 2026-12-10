@@ -137,7 +137,8 @@ def git_workflow_check(data: dict) -> "hd.Result":
             egw.evaluate_segment(command, data.get("cwd"))
     except egw.Uncertain as exc:
         # Undecidable now: ask, or hard-block in bypass mode (fail closed).
-        bypass = data.get("permission_mode") == "bypassPermissions"
+        # Same modes the standalone hook treats as bypass (dontAsk, auto too).
+        bypass = hd.hook_utils.is_bypass_mode(data)
         return hd.Result(hd.HARD_BLOCK if bypass else hd.ASK, str(exc))
     except SystemExit as exc:
         if exc.code == 2:

@@ -549,6 +549,8 @@ ROUND25 = [
     *both_modes("git-dir-sep-commit", "git --git-dir x commit -m '#1217: x'", "feat", "deny", "deny"),
     *both_modes("work-tree-eq-commit", "git --work-tree=x commit -m '#1217: x'", "feat", "deny", "deny"),
     *both_modes("work-tree-sep-add-guard", "git --work-tree x add .", "feat", "deny", "deny", via="guard"),
+    row("missing-C-reset-dontAsk", "git -C /nonexistent-dir-q9 reset --hard origin/main", "feat", "deny", via="dispatch", mode="dontAsk"),
+    row("missing-C-reset-auto", "git -C /nonexistent-dir-q9 reset --hard origin/main", "feat", "deny", via="dispatch", mode="auto"),
     *both_modes("missing-C-commit-main", "git -C no-such-dir commit -m x", "main", "deny", "deny"),
 ]
 # Each hook call in a CAPS row must finish inside this bound (seconds).
