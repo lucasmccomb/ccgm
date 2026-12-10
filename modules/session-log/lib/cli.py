@@ -7,6 +7,7 @@ import html
 import json
 import os
 import re
+import secrets
 import sqlite3
 import sys
 from datetime import datetime, timedelta, timezone
@@ -40,12 +41,28 @@ def _emit(args, doc, text):
     print(json.dumps(doc) if args.json else text)
 
 
-def _wrap(h: dict, body: str) -> str:
+# Stored text is untrusted: it must not be able to open or close a block.
+# Two layers: every marker-shaped run in the body is defanged (any case or
+# spacing), and each response's blocks carry a random nonce that the closing
+# line repeats, so a forged closer cannot match even if one slipped through.
+_MARKER_RE = re.compile(r"<(\s*/?\s*session-log)", re.IGNORECASE)
+
+
+def _defang(text: str) -> str:
+    return _MARKER_RE.sub(r"&lt;\1", text)
+
+
+def _nonce() -> str:
+    return secrets.token_hex(8)
+
+
+def _wrap(h: dict, body: str, nonce: str) -> str:
     attrs = " ".join(f'{k}="{html.escape(str(h.get(v) or ""), quote=True)}"' for k, v in (
         ("harness", "harness"), ("session", "session_id"), ("seq", "seq"), ("role", "role"),
         ("ts", "ts"), ("trust", "trust"), ("cite", "cite")))
-    body = body.replace("</session-log", "<\\/session-log")
-    return f"<session-log {attrs}>\n{DATA_LABEL}\n{body}\n</session-log>"
+    return (f'<session-log nonce="{nonce}" {attrs}>\n{DATA_LABEL} It ends only at the'
+            f' closing line carrying nonce {nonce}.\n{_defang(body)}\n'
+            f'</session-log><!-- end nonce="{nonce}" -->')
 
 
 def _log_access(kind: str, target: str) -> None:
@@ -135,10 +152,12 @@ def cmd_search(args):
     if args.json:
         print(json.dumps(doc))
         return 0
-    out = [f"{len(hits)} hit(s) for {args.query!r}" + (" (more available)" if doc["more"] else "")]
+    nonce = _nonce()
+    out = [_defang(f"{len(hits)} hit(s) for {args.query!r}")
+           + (" (more available)" if doc["more"] else "")]
     for h in hits:
         out.append(f"{h['cite']}  {h['harness']}  {h['project'] or '-'}  {h['ts'] or '-'}")
-        out.append(_wrap(h, h["snippet"]))
+        out.append(_wrap(h, h["snippet"], nonce))
     print(_cap("\n".join(out)))
     return 0
 
@@ -190,8 +209,9 @@ def cmd_read(args):
     if args.json:
         print(json.dumps(doc))
         return 0
-    out = [f"Session {args.session_id} ({sess[0]}, {sess[1] or '-'}), {len(events)} event(s)"]
-    out += [_wrap(e, e["text"]) for e in events]
+    nonce = _nonce()
+    out = [_defang(f"Session {args.session_id} ({sess[0]}, {sess[1] or '-'}), {len(events)} event(s)")]
+    out += [_wrap(e, e["text"], nonce) for e in events]
     if doc["more"]:
         out.append("[more events: pass --from-seq]")
     print(_cap("\n".join(out)))
@@ -257,8 +277,9 @@ def cmd_query(args):
     if args.json:
         print(json.dumps(doc))
         return 0
-    out = [DATA_LABEL, "\t".join(doc["columns"])]
-    out += ["\t".join("" if v is None else str(v) for v in r) for r in doc["rows"]]
+    rows = ["\t".join(doc["columns"])]
+    rows += ["\t".join("" if v is None else str(v) for v in r) for r in doc["rows"]]
+    out = [_wrap({"role": "query", "trust": "untrusted"}, "\n".join(rows), _nonce())]
     if doc["truncated"]:
         out.append(f"[truncated: at most {query.MAX_ROWS} rows and {query.MAX_RESPONSE} characters]")
     print("\n".join(out))
