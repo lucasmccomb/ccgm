@@ -484,7 +484,6 @@ class CommandConfigTests(ForgeryCase):
         ("-p", "sh tests/acceptance/test_ac1.sh -p plug.mod", "plug/mod.py"),
         ("--confcutdir", "sh tests/acceptance/test_ac1.sh --confcutdir cut", "cut/x.txt"),
         ("after &&", "true&&sh tests/acceptance/test_ac1.sh -c runner/e.yml", "runner/e.yml"),
-        ("-c path with ;", """sh tests/acceptance/test_ac1.sh -c 'runner/a;b.yml'""", "runner/a;b.yml"),
     ]
 
     def test_files_named_by_runner_flags_are_protected(self):
@@ -506,12 +505,13 @@ class CommandConfigTests(ForgeryCase):
                 self.assert_rejected_for(f"protected path changed since launch: {changed}")
 
     def test_walk_still_reads_nested_scripts_and_spaced_paths(self):
-        # Lint refuses both forms now; the walk keeps reading them as a second line.
+        # Lint refuses these forms now; the walk keeps reading them as a second line.
         from test_hardening import load_criteria_module
         mod = load_criteria_module()
         for cmd, path in (("sh -c 'sh tests/acceptance/test_ac1.sh -c runner/d.yml'", "runner/d.yml"),
                           ("sh tests/acceptance/test_ac1.sh -c 'runner/my conf.yml'",
-                           "runner/my conf.yml")):
+                           "runner/my conf.yml"),
+                          ("sh tests/acceptance/test_ac1.sh -c 'runner/a;b.yml'", "runner/a;b.yml")):
             with self.subTest(cmd):
                 named = [p for p, _ in mod.command_paths({"setup": cmd})]
                 self.assertIn(path, named)

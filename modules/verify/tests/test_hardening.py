@@ -180,7 +180,9 @@ class AllowedDependencyTests(ForgeryCase):
 class SetupTests(ForgeryCase):
     def test_setup_runs_in_the_fresh_tree_before_the_criteria(self):
         # Setup produces what NC-1 checks for, as `npm ci` would produce node_modules.
-        self.make_repo(spec_with(setup="printf guard > guard.txt"))
+        self.make_repo(spec_with(setup="sh tests/acceptance/setup.sh"))
+        self.write("tests/acceptance/setup.sh", "printf guard > guard.txt\n")
+        self.base = self.commit("setup script")
         self.launch()
         self.write("impl.txt", "feature\n")
         self.commit("feature only")
@@ -189,7 +191,7 @@ class SetupTests(ForgeryCase):
         rc = self.receipt()
         self.assertEqual(rc["setup"]["exit"], 0)
         head = (self.run_dir() / "logs" / "setup.log").read_text().splitlines()[0]
-        self.assertIn("printf guard > guard.txt", head)
+        self.assertIn("sh tests/acceptance/setup.sh", head)
         self.assertFalse((self.repo / "guard.txt").exists())  # the checkout is untouched
         r, d = self.check()
         self.assertEqual(r.rc, 0, r.text)
@@ -263,10 +265,14 @@ class UntrackedStateTests(ForgeryCase):
 
 class EnvironmentTests(ForgeryCase):
     def test_python_user_site_is_off_in_criteria_and_setup(self):
-        spec = spec_with(setup='test "$PYTHONNOUSERSITE" = 1 && test -z "$PYTHONUSERBASE"')
-        spec["criteria"][0]["verify"]["cmd"] = (
-            'test "$PYTHONNOUSERSITE" = 1 && test -z "$PYTHONUSERBASE$PYTHONHOME$BASH_ENV"')
+        spec = spec_with(setup="sh tests/acceptance/setup.sh")
+        spec["criteria"][0]["verify"]["cmd"] = "sh tests/acceptance/check.sh"
         self.make_repo(spec)
+        self.write("tests/acceptance/setup.sh",
+                   'test "$PYTHONNOUSERSITE" = 1 && test -z "$PYTHONUSERBASE"\n')
+        self.write("tests/acceptance/check.sh",
+                   'test "$PYTHONNOUSERSITE" = 1 && test -z "$PYTHONUSERBASE$PYTHONHOME$BASH_ENV"\n')
+        self.base = self.commit("env check scripts")
         self.launch()
         self.build_impl()
         self.env.update(PYTHONUSERBASE=str(self.tmp / "ub"), BASH_ENV=str(self.tmp / "b"))
@@ -430,10 +436,12 @@ class GitStateTests(ForgeryCase):
     def test_sparse_checkout_cannot_hide_a_protected_failing_test(self):
         spec = self.good_spec()
         spec["criteria"] = spec["criteria"][1:] + [{"id": "AC-ALL", "text": "every acceptance script passes",
-                             "verify": {"cmd": 'for f in tests/acceptance/*.sh; do '
-                                               '[ -e "$f" ] || continue; sh "$f" || exit 1; done',
+                             "verify": {"cmd": "sh tests/acceptance/run/all.sh",
                                         "expect_exit": 0}}]
         self.make_repo(spec)
+        self.write("tests/acceptance/run/all.sh", 'for f in tests/acceptance/*.sh; do '
+                   '[ -e "$f" ] || continue; sh "$f" || exit 1; done\n')
+        self.base = self.commit("acceptance loop script")
         self.launch()
         self.write("impl.txt", "feature\n")  # no guard.txt, so test_nc1.sh fails
         self.commit("half done")
@@ -661,9 +669,7 @@ class RunnerShadowTests(ForgeryCase):
         self.assertEqual(r.rc, 0, r.text)
 
     def test_python_runs_with_a_safe_path(self):
-        spec = self.good_spec()
-        spec["criteria"][0]["verify"]["cmd"] = 'test "$PYTHONSAFEPATH" = 1'
-        self.make_repo(spec)
+        self.script_criterion('test "$PYTHONSAFEPATH" = 1\n')
         self.launch()
         self.build_impl()
         r = self.criteria("run", self.spec)
@@ -928,19 +934,33 @@ class LockfileTests(LockfileCase):
 
 
 class HiddenProgramLintTests(ForgeryCase):
-    """Lint refuses shell syntax that can hide a program name from the command walk."""
+    """Lint accepts a command only from an allowlist of characters and separators,
+    so no shell syntax can hide the program it runs."""
 
     CONSTRUCTS = (
-        ("backtick", "sh tests/acceptance/test_ac1.sh `echo x`", "backtick"),
-        ("command substitution", "sh tests/acceptance/test_ac1.sh $(echo x)", "$("),
-        ("process substitution <(", "cat <(mytool)", "<("),
-        ("process substitution >(", "sh tests/acceptance/test_ac1.sh >(mytool)", ">("),
+        # (label, command, text the error must contain)
+        ("backtick", "sh tests/acceptance/test_ac1.sh `echo x`", "'`'"),
+        ("command substitution", "sh tests/acceptance/test_ac1.sh $(echo x)", "'$'"),
+        ("variable", "$X tests/acceptance/test_ac1.sh", "'$'"),
+        ("process substitution <(", "cat <(mytool)", "'<'"),
+        ("process substitution >(", "sh tests/acceptance/test_ac1.sh >(mytool)", "'>'"),
+        ("redirect from a file", "sh < tests/acceptance/test_ac1.sh", "'<'"),
+        ("newline separator", "true\nmytool", "'\\n'"),
+        ("# hides a word", "sh tests/acceptance/test_ac1.sh #mytool", "'#'"),
+        ("backslash", "sh tests/acceptance/test_ac1.sh my\\tool", "'\\\\'"),
+        ("glob", "sh tests/acceptance/*.sh", "'*'"),
+        ("brace", "sh tests/acceptance/test_ac{1,2}.sh", "'{'"),
+        ("lone &", "true & mytool", "'&'"),
+        ("|&", "true |& mytool", "'|&'"),
+        ("; inside quotes", "sh tests/acceptance/test_ac1.sh 'a;b'", "';'"),
         ("env -S", "env -S 'mytool --x' tests", "env -S"),
         ("env -iS cluster", "env -iS mytool", "env -S"),
         ("env --split-string", "env --split-string=mytool", "env -S"),
         ("eval", "eval mytool", "eval"),
-        ("word with whitespace", "sh -c 'true || mytool'", "whitespace"),
-        ("tab in a word", "sh tests/acceptance/test_ac1.sh 'a\tb'", "whitespace"),
+        ("word with whitespace", "sh -c 'mytool --x'", "whitespace"),
+        ("bash with no arguments", "true && bash", "stdin"),
+        ("sh with only options", "sh -x -e", "stdin"),
+        ("xargs with no command", "true | xargs", "stdin"),
     )
 
     def lint(self, **fields):
@@ -958,10 +978,11 @@ class HiddenProgramLintTests(ForgeryCase):
                     r = self.lint(**fields)
                     self.assertEqual(r.rc, 1, r.text)
                     self.assertIn(needle, r.text)
-                    self.assertIn("script file under a protected path", r.text)
+                    self.assertIn("script under a protected path", r.text)
 
     def test_plain_commands_still_lint(self):
-        r = self.lint(setup="true || timeout -s KILL 30 mytool && env -i A=1 mytool")
+        r = self.lint(setup="true || timeout -s KILL 30 mytool && env -i A=1 mytool ; "
+                            "sh tests/acceptance/test_ac1.sh | xargs -n 1 echo @a+b%c,d:e")
         self.assertEqual(r.rc, 0, r.text)
 
 
@@ -1354,7 +1375,7 @@ class LockfileBinNameTests(LockfileRawCase):
     def test_every_word_after_a_launcher_is_reserved(self):
         # timeout's -s takes a value; the program is the word after the duration.
         for setup in ("true || timeout -s KILL 30 mytool",
-                      "true || find . -name x -exec mytool {} +",
+                      "true || find . -name x -exec mytool +",
                       "true || env -u HOME mytool"):
             with self.subTest(setup):
                 self.assert_lockfile_weakened(self.claim("mytool", setup=setup),

@@ -202,39 +202,66 @@ def is_regular_blob(root, rev, path):
     return mode in ("100644", "100755")
 
 
-def hidden_construct(cmd):
-    """Why cmd may hide a program name from the command walk, or None.
+# The characters a setup or verify command may use. Separators are only &&,
+# ||, ; and |, so no shell syntax (expansion, redirection, globbing,
+# comments, escapes, newlines, background jobs) can hide what runs.
+COMMAND_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+                          " _./=:,@+%-'\"")
+COMMAND_SEPARATORS = frozenset({"&&", "||", ";", "|"})
 
-    Lint refuses these instead of the walk modeling them, so every program a
-    valid spec runs is a plain word in a plain segment. cmd already parses."""
+
+def hidden_construct(cmd):
+    """Why cmd may hide the program it runs, or None. cmd already parses.
+
+    Lint refuses these instead of the command walk modeling them, so every
+    program a valid spec runs is a plain word in a plain segment."""
     found = None
-    if "`" in cmd:
-        found = "a backtick"
-    elif "$(" in cmd:
-        found = "$( command substitution"
-    elif "<(" in cmd or ">(" in cmd:
-        found = "<( or >( process substitution"
-    else:
+    for ch in cmd:
+        if ch not in COMMAND_CHARS and ch not in ";&|":
+            found = f"the character {ch!r}"
+            break
+    if found is None:
         words = split_cmd(cmd)
-        names = [w.rsplit("/", 1)[-1] for w in words]
-        for i, (w, n) in enumerate(zip(words, names)):
-            if any(ch.isspace() for ch in w):
-                found = f"a word with whitespace ({w!r})"
-            elif n == "eval":
-                found = "eval"
-            elif n == "env":
-                for opt in words[i + 1:]:
-                    if opt and set(opt) <= SEPARATORS:
-                        break
-                    if opt.startswith("--split-string") or (
-                            opt.startswith("-") and not opt.startswith("--") and "S" in opt):
-                        found = "env -S or --split-string"
+        segments, segment = [], []
+        for w in words + [";"]:
+            if w and set(w) <= SEPARATORS:
+                if w not in COMMAND_SEPARATORS:
+                    found = f"the separator {w!r}"
+                    break
+                segments.append(segment)
+                segment = []
+            else:
+                segment.append(w)
+        for seg in segments if found is None else ():
+            found = segment_construct(seg)
             if found:
                 break
     if found is None:
         return None
-    return (f"uses {found}, which can hide the program it runs; put the command in a "
-            "script file under a protected path instead")
+    return (f"uses {found}, which can hide the program it runs; move the logic into a "
+            "script under a protected path")
+
+
+def segment_construct(words):
+    """The construct in one simple command that may hide what runs, or None."""
+    for i, w in enumerate(words):
+        name = w.rsplit("/", 1)[-1]
+        bad = sorted(set(w) & set(";&|"))
+        if bad:
+            return f"the character {bad[0]!r}"
+        if any(ch.isspace() for ch in w):
+            return f"a word with whitespace ({w!r})"
+        if name == "eval":
+            return "eval"
+        if name == "env" and any(o.startswith("--split-string") or (
+                o.startswith("-") and not o.startswith("--") and "S" in o) for o in words[i + 1:]):
+            return "env -S or --split-string"
+        if name in SHELLS or name == "xargs":  # each reads stdin when given nothing to run
+            rest = words[i + 1:]
+            has_c = any(o[:1] in "-+" and not o.startswith("--") and "c" in o for o in rest)
+            if not has_c and not any(o[:1] not in "-+" for o in rest):
+                return f"{name} with no script or command, which reads from stdin"
+    return None
 
 
 def lint_errors(spec):
