@@ -232,8 +232,10 @@ def lint_warnings(spec):
 
 
 # Runner flags whose value names a config file, plugin or directory the run
-# depends on. A -c value that looks like a shell script (sh -c '...') is
-# parsed in turn instead of being taken as a path.
+# depends on. A -c value is always protected as a path and also parsed as a
+# nested script (sh -c '...'). SCRIPT_CHARS only decides whether the path
+# must exist: a script never does, and an absent protected path that a
+# builder adds still shows in the protected diff.
 VALUE_FLAGS = ("-c", "-p", "--config-file", "--rootdir", "--confcutdir")
 SCRIPT_CHARS = set(" \t\n;&|<>$`'\"()")
 GLOB_CHARS = re.compile(r"([*?\[\\])")
@@ -265,7 +267,7 @@ def command_paths(spec):
             else:
                 values, must = [value], False
         else:
-            values, must = [value], True
+            values, must = [value], not SCRIPT_CHARS.intersection(value)
         for v in values:
             v = os.path.normpath(v)
             if v not in (".", "") and not os.path.isabs(v) and not v.startswith(".."):
@@ -292,10 +294,11 @@ def command_paths(spec):
                     flag, value = tok[:2], tok[2:]
                 if value is None:
                     continue
-                if flag == "-c" and SCRIPT_CHARS.intersection(value):
+                # Every -c value is both a path and a nested script: no
+                # character test decides which, so neither reading is lost.
+                add(value, flag)
+                if flag == "-c":
                     nested.append(value)
-                else:
-                    add(value, flag)
         queue, depth = nested, depth + 1
     return found
 

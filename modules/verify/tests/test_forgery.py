@@ -471,6 +471,9 @@ class CommandConfigTests(ForgeryCase):
         ("--confcutdir", "sh tests/acceptance/test_ac1.sh --confcutdir cut", "cut/x.txt"),
         ("nested sh -c", "sh -c 'sh tests/acceptance/test_ac1.sh -c runner/d.yml'", "runner/d.yml"),
         ("after &&", "true&&sh tests/acceptance/test_ac1.sh -c runner/e.yml", "runner/e.yml"),
+        ("-c path with a space", """sh tests/acceptance/test_ac1.sh -c 'runner/my conf.yml'""",
+         "runner/my conf.yml"),
+        ("-c path with ;", """sh tests/acceptance/test_ac1.sh -c 'runner/a;b.yml'""", "runner/a;b.yml"),
     ]
 
     def test_files_named_by_runner_flags_are_protected(self):
