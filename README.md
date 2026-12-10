@@ -23,7 +23,7 @@ Modular configuration system for [Claude Code](https://docs.anthropic.com/en/doc
 
 ## What is CCGM?
 
-CCGM is a curated collection of <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
+CCGM is a curated collection of <!-- ccgm:generated module-count -->85<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
 
 Each module is self-contained with its own README, so you can also [copy individual files manually](#manual-installation) without the installer.
 
@@ -170,7 +170,7 @@ claude plugin install code-quality@ccgm     # install any module as a plugin
 | Rules (`rules/*.md`) | Auto-loaded | Injected by a SessionStart hook, opt-in via `CCGM_PLUGIN_RULE_INJECTION=true` |
 | Deep `settings.json` merge + global `CLAUDE.md` | Yes | No |
 
-The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plugin.json` files are **generated** from `modules/*/module.json` by `modules/plugin-marketplace/lib/gen_marketplace.py` — never hand-edited. See the [plugin-marketplace module](modules/plugin-marketplace/README.md).
+The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plugin.json` files are **generated** from `modules/*/module.json` by `tools/marketplace/lib/gen_marketplace.py` — never hand-edited. See the [marketplace tooling](tools/marketplace/README.md).
 
 ## Module Catalog
 
@@ -233,7 +233,6 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **output-formatting** | patterns | `/explain`, `/output-medium` | Output formatting for text addressed to the operator: copy-pasteable content goes in fenced code blocks, and a medium ladder (prose, diagram, page, video) picks the lowest medium that carries the… | - |
 | **output-styles** | patterns | - | Packages the always-on TONE rules (terse communication, autonomous execution, copy-paste formatting) as Claude Code output styles — a system-prompt layer fixed at session start and prompt-cached —… | - |
 | **persist** | workflow | `/persist` | Opt-in Stop hook that keeps the main agent working on a declared task until it is marked done. | settings |
-| **plugin-marketplace** [BETA] | core | - | Maintainer tooling that projects CCGM's modules into a native Claude Code plugin marketplace (.claude-plugin/marketplace.json + per-module plugin.json), additively. | - |
 | **pr-feedback** | workflow | `/resolve-pr-feedback` | Structured resolver for PR review comments. | skill-authoring, subagent-patterns |
 | **pr-review-toolkit** | commands | `/scope-drift` | Augments the external pr-review-toolkit plugin with scope-drift detection (compare stated intent to actual diff) and a Fix-First output format (AUTO-FIXED vs NEEDS INPUT). | - |
 | **relevance-injection** [BETA] | workflow | `/rules-scope` | Opt-in, backward-compatible relevance-scoped rule injection plus a tiered always-on safety core. | hooks |
@@ -372,9 +371,9 @@ The `docs/` directory contains comprehensive documentation:
 |----------|-------------|
 | [Getting Started](docs/getting-started.md) | Installation walkthrough, first session, prerequisites |
 | [Install via Agent](docs/install-via-agent.md) | Per-preset paste-blocks and how to dry-run them safely |
-| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> modules |
+| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->85<!-- /ccgm:generated module-count --> modules |
 | [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->107<!-- /ccgm:generated command-count --> slash commands and skills |
-| [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->41<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
+| [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->40<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
 | [Presets](docs/presets.md) | Preset breakdowns and recommendations |
 | [Installer](docs/installer.md) | How the installer works, updating, uninstalling |
 | [Configuration](docs/configuration.md) | Customization, template variables, settings overrides |

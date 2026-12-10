@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-HOOK = REPO_ROOT / "modules" / "plugin-marketplace" / "hooks" / "plugin-rule-inject.py"
+HOOK = REPO_ROOT / "tools" / "marketplace" / "plugin-rule-inject.py"
 
 
 def _load():
@@ -112,3 +112,11 @@ def test_truthy_values():
     assert not hook._truthy("0")
     assert not hook._truthy(None)
     assert not hook._truthy("")
+
+
+def test_plugin_root_comes_from_the_environment_only(tmp_path, monkeypatch):
+    # The hook is shared, so its own location says nothing about which plugin runs it.
+    monkeypatch.delenv("CLAUDE_PLUGIN_ROOT", raising=False)
+    assert hook._plugin_root() is None
+    monkeypatch.setenv("CLAUDE_PLUGIN_ROOT", str(tmp_path))
+    assert hook._plugin_root() == tmp_path

@@ -57,7 +57,6 @@ Hooks are registered in `settings.json` under the `hooks` key. Each hook specifi
 | `permission-event-logger.py` | autoheal | PermissionRequest, PostToolUse, PostToolUseFailure |
 | `permission-request-suppress.py` | autoheal | PermissionRequest |
 | `persist-stop.py` | persist | Stop |
-| `plugin-rule-inject.py` | plugin-marketplace | - |
 | `port-check.py` | hooks | - |
 | `precompact-reflection.py` | self-improving | PreCompact |
 | `pretooluse-bash-dispatch.py` | hooks | PreToolUse |

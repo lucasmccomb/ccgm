@@ -17,7 +17,8 @@ import json
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-LIB = REPO_ROOT / "modules" / "plugin-marketplace" / "lib"
+LIB = REPO_ROOT / "tools" / "marketplace" / "lib"
+SHARED_HOOK = REPO_ROOT / "tools" / "marketplace" / "plugin-rule-inject.py"
 
 
 def _load_module(name: str, path: Path):
@@ -80,7 +81,7 @@ def test_generator_check_is_clean():
     changed = gen.generate(check=True)
     assert changed == [], (
         "Generated marketplace files are stale. Run "
-        "python3 modules/plugin-marketplace/lib/gen_marketplace.py. Stale: "
+        "python3 tools/marketplace/lib/gen_marketplace.py. Stale: "
         + ", ".join(changed)
     )
 
@@ -132,12 +133,19 @@ def test_rules_bearing_plugins_wire_the_hook():
         if has_rule:
             assert "hooks" in plugin, f"{name} has rules but no SessionStart hook wired"
             cmd = plugin["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+            # one shared hook, named relative to the plugin root
             assert "plugin-rule-inject.py" in cmd
-            # the hook copy must exist on disk inside the plugin
-            hook = REPO_ROOT / "modules" / name / gen.HOOK_REL
-            assert hook.is_file(), f"{name} is missing its rule-inject hook copy"
+            rel = cmd.split("${CLAUDE_PLUGIN_ROOT}/", 1)[1].rstrip('"')
+            resolved = (REPO_ROOT / "modules" / name / rel).resolve()
+            assert resolved == SHARED_HOOK.resolve(), f"{name} hook path {rel} does not reach {SHARED_HOOK}"
         else:
             assert "hooks" not in plugin, f"{name} has no rules but a hook is wired"
+
+
+def test_no_module_carries_a_hook_copy():
+    copies = sorted((REPO_ROOT / "modules").glob("*/hooks/plugin-rule-inject.py"))
+    assert copies == [], f"hook copies remain: {copies}"
+    assert SHARED_HOOK.is_file()
 
 
 def test_validator_passes_on_committed_output():

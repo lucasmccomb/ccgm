@@ -767,23 +767,6 @@
       ]
     },
     {
-      "category": "core",
-      "description": "Maintainer tooling that projects CCGM's modules into a native Claude Code plugin marketplace (.claude-plugin/marketplace.json + per-module plugin.json), additively. The bash installer stays the canonical full-fidelity path. Ships the generator, a JSON-schema validator, and the SessionStart rule-injection hook that bridges the plugin-CLAUDE.md-not-loaded gap.",
-      "keywords": [
-        "status:beta"
-      ],
-      "name": "plugin-marketplace",
-      "source": "./plugin-marketplace",
-      "tags": [
-        "distribution",
-        "generator",
-        "marketplace",
-        "opt-in",
-        "plugin",
-        "session-start"
-      ]
-    },
-    {
       "category": "workflow",
       "description": "Structured resolver for PR review comments. /resolve-pr-feedback fetches unresolved review threads via GraphQL, triages new vs already-handled, and if 3+ new items arrive (or a cross-invocation signal fires) runs cluster analysis - categorizes each into 11 fixed concern categories and groups by category + spatial proximity. Clusters surface systemic issues instead of dispatching 10 one-off fixes. Parallel pr-comment-resolver subagents apply unambiguous fixes, post inline replies via gh api, and resolve threads; taste questions are batched for human decision.",
       "name": "pr-feedback",

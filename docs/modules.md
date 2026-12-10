@@ -1,6 +1,6 @@
 # Module Catalog
 
-CCGM contains <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
+CCGM contains <!-- ccgm:generated module-count -->85<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
 
 The tables below are generated from the manifests by `python3 lib/gen-docs.py`. Do not edit them by hand. Each module name links to the module's README, which holds its full behavior and setup. For commands and skills, see the [Commands Reference](commands.md). For preset membership, see [Presets](presets.md).
 
@@ -34,7 +34,6 @@ These modules form the foundation. The **standard** preset includes all of them.
 | [identity](../modules/identity/README.md) | stable | Two foundational context files that give Claude Code a persistent identity: soul.md (AI personality and philosophy) and human-context.md (who you are, your goals, and how you work). | - | 2 | 0 | 0 | 0 | 0 |
 | [live-testing-guard](../modules/live-testing-guard/README.md) | stable | Keeps agent-driven live testing off the machine the operator works on. | - | 1 | 0 | 0 | 0 | 0 |
 | [model-vetting](../modules/model-vetting/README.md) | stable | Security vetting gate for new AI models: before any open-weights or hosted model is integrated into the Claude Code harness or local dev system, verify weights provenance and integrity, file-format… | - | 0 | 0 | 1 | 0 | 0 |
-| [plugin-marketplace](../modules/plugin-marketplace/README.md) | beta | Maintainer tooling that projects CCGM's modules into a native Claude Code plugin marketplace (.claude-plugin/marketplace.json + per-module plugin.json), additively. | - | 1 | 0 | 0 | 0 | 1 |
 | [settings](../modules/settings/README.md) | stable | Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. | - | 0 | 0 | 0 | 0 | 1 |
 
 ## Category: commands

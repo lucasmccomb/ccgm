@@ -20,8 +20,7 @@ It is a pure projection:
     listing every module as a plugin (via `metadata.pluginRoot: "./modules"`).
 
 It NEVER edits module rule/command/agent/skill content. The only files it
-writes are the generated manifests and rule-hook copies, all of which are
-committed alongside this script.
+writes are the generated manifests, which are committed alongside this script.
 
 WHY EACH modules/<name> IS ITS OWN PLUGIN ROOT
 ----------------------------------------------
@@ -37,10 +36,12 @@ THE CLAUDE.md / rules GAP
 A plugin's root `CLAUDE.md` is NOT loaded as context, and a plugin can only
 contribute the `agent`/`subagentStatusLine` settings keys. Many CCGM modules
 are rules-only (`rules/*.md`). To preserve their value under the plugin path,
-modules that ship `type:"rule"` files get a SessionStart hook
-(`hooks/plugin-rule-inject.py`) wired into their generated `plugin.json`. That
-hook injects the plugin's own bundled rules as `additionalContext` at session
-start. This is the documented workaround for plugin-CLAUDE.md-not-loading.
+modules that ship `type:"rule"` files get a SessionStart hook wired into their
+generated `plugin.json`. The hook is one file,
+`tools/marketplace/plugin-rule-inject.py`; each `plugin.json` names it by a
+path relative to the marketplace root. It injects the plugin's own bundled
+rules as `additionalContext` at session start. This is the documented
+workaround for plugin-CLAUDE.md-not-loading.
 
 DETERMINISM
 -----------
@@ -53,11 +54,10 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 from pathlib import Path
 
-# Repo root is two levels up from this file: modules/plugin-marketplace/lib/.
+# Repo root is three levels up from this file: tools/marketplace/lib/.
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
 # Marketplace identity. `name` is public-facing (users type `plugin@ccgm`).
@@ -78,8 +78,10 @@ MARKETPLACE_DESCRIPTION = (
 MARKETPLACE_SCHEMA = "https://json.schemastore.org/claude-code-marketplace.json"
 PLUGIN_SCHEMA = "https://json.schemastore.org/claude-code-plugin-manifest.json"
 
-# Where the per-plugin rule-injection hook lives inside an INSTALLED plugin.
-HOOK_REL = "hooks/plugin-rule-inject.py"
+# The one rule-injection hook, relative to the marketplace root. A plugin root is
+# <marketplace root>/modules/<name>, so the hook is two levels up from it.
+HOOK_REL = "tools/marketplace/plugin-rule-inject.py"
+HOOK_COMMAND = 'python3 "${CLAUDE_PLUGIN_ROOT}/../../' + HOOK_REL + '"'
 
 
 def _load(path: Path) -> dict:
@@ -183,10 +185,7 @@ def build_plugin_manifest(name: str, manifest: dict) -> dict:
     if isinstance(tags, list) and tags:
         plugin["keywords"] = sorted({str(t) for t in tags if str(t)})
 
-    # Rules-bearing modules get the session-start rule injector. The hook is
-    # copied into each such plugin's hooks/ directory by the generator (see
-    # _ensure_rule_hook) so ${CLAUDE_PLUGIN_ROOT}/hooks/... resolves after the
-    # plugin is cached.
+    # Rules-bearing modules get the session-start rule injector, one shared file.
     if _has_rule(manifest):
         plugin["hooks"] = {
             "SessionStart": [
@@ -194,11 +193,7 @@ def build_plugin_manifest(name: str, manifest: dict) -> dict:
                     "hooks": [
                         {
                             "type": "command",
-                            "command": (
-                                'python3 "${CLAUDE_PLUGIN_ROOT}/'
-                                + HOOK_REL
-                                + '"'
-                            ),
+                            "command": HOOK_COMMAND,
                         }
                     ]
                 }
@@ -251,25 +246,6 @@ def _dump(path: Path, data: dict) -> bool:
     return True
 
 
-def _ensure_rule_hook(name: str, changed: "list[str]", check: bool) -> None:
-    """Copy the shared rule-injection hook into a rules-bearing plugin.
-
-    The hook source of truth is plugin-marketplace/hooks/plugin-rule-inject.py.
-    Each rules-bearing plugin needs its own copy because installed plugins
-    cannot reference files outside their directory. The copy is committed.
-    """
-    src = REPO_ROOT / "modules" / "plugin-marketplace" / HOOK_REL
-    dst = REPO_ROOT / "modules" / name / HOOK_REL
-    src_text = src.read_text(encoding="utf-8")
-    if dst.exists() and dst.read_text(encoding="utf-8") == src_text:
-        return
-    changed.append(str(dst.relative_to(REPO_ROOT)))
-    if not check:
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        dst.write_text(src_text, encoding="utf-8")
-        os.chmod(dst, 0o755)
-
-
 def generate(check: bool = False) -> "list[str]":
     """Generate (or, with check=True, dry-run) all marketplace files.
 
@@ -278,13 +254,8 @@ def generate(check: bool = False) -> "list[str]":
     manifests = _module_manifests()
     changed: "list[str]" = []
 
-    # Per-module plugin manifests + rule-hook copies.
+    # Per-module plugin manifests.
     for name, manifest in manifests:
-        # plugin-marketplace is the host module for the shared hook; it does not
-        # need a self-injected copy, but it still gets a plugin.json so it can
-        # be installed like any other plugin.
-        if _has_rule(manifest) and name != "plugin-marketplace":
-            _ensure_rule_hook(name, changed, check)
         plugin = build_plugin_manifest(name, manifest)
         dst = REPO_ROOT / "modules" / name / ".claude-plugin" / "plugin.json"
         if check:
@@ -323,7 +294,7 @@ def main(argv: "list[str] | None" = None) -> int:
     if args.check:
         if changed:
             print("Marketplace files are STALE. Re-run the generator:")
-            print("  python3 modules/plugin-marketplace/lib/gen_marketplace.py")
+            print("  python3 tools/marketplace/lib/gen_marketplace.py")
             print("\nFiles that would change:")
             for p in changed:
                 print(f"  {p}")

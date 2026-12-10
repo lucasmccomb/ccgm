@@ -1,8 +1,8 @@
-# plugin-marketplace
+# Marketplace tooling
 
 Maintainer tooling that makes CCGM installable as a **native Claude Code plugin marketplace** — additively. The bash installer (`start.sh`) remains the canonical, full-fidelity path.
 
-`rules/plugin-marketplace.md` is path-scoped (#1061): it carries `paths:` frontmatter and loads only after Claude reads a file matching one of `**/module.json`, `**/.claude-plugin/**`, `**/marketplace.json`. It costs no context at session start otherwise.
+This is repo tooling under `tools/marketplace/`. It is not an installable module.
 
 ## What it ships
 
@@ -10,8 +10,7 @@ Maintainer tooling that makes CCGM installable as a **native Claude Code plugin 
 |------|---------|
 | `lib/gen_marketplace.py` | Generator. Projects `modules/*/module.json` into `.claude-plugin/marketplace.json` + per-module `.claude-plugin/plugin.json`. Deterministic; `--check` for CI. |
 | `lib/validate_marketplace.py` | Dependency-free structural validator for the marketplace + every plugin manifest. CI fallback when the `claude` CLI is absent. |
-| `hooks/plugin-rule-inject.py` | SessionStart hook copied into every rules-bearing plugin. Injects that plugin's `rules/*.md` as `additionalContext` (opt-in via `CCGM_PLUGIN_RULE_INJECTION`). |
-| `rules/plugin-marketplace.md` | The rule explaining the two install paths and the generate-don't-hand-edit contract. |
+| `plugin-rule-inject.py` | The one SessionStart hook. Each rules-bearing plugin's `plugin.json` names it by a path relative to the marketplace root. It injects that plugin's `rules/*.md` as `additionalContext` (opt-in via `CCGM_PLUGIN_RULE_INJECTION`). |
 
 ## Why a marketplace projection
 
@@ -25,13 +24,13 @@ Claude Code plugins ship commands, agents, skills, hooks, and output styles — 
 
 ```bash
 # Regenerate after changing any module.json
-python3 modules/plugin-marketplace/lib/gen_marketplace.py
+python3 tools/marketplace/lib/gen_marketplace.py
 
 # CI: fail if committed output drifted from module.json
-python3 modules/plugin-marketplace/lib/gen_marketplace.py --check
+python3 tools/marketplace/lib/gen_marketplace.py --check
 
 # Validate (no claude CLI required)
-python3 modules/plugin-marketplace/lib/validate_marketplace.py
+python3 tools/marketplace/lib/validate_marketplace.py
 
 # Validate with the real CLI when available
 claude plugin validate .claude-plugin/marketplace.json --strict
@@ -50,16 +49,12 @@ claude plugin install code-quality@ccgm
 echo 'CCGM_PLUGIN_RULE_INJECTION=true' >> ~/.claude/.ccgm.env
 ```
 
-## Manual installation (without the CCGM installer)
+## The two install paths
 
-```bash
-mkdir -p ~/.claude/lib ~/.claude/hooks ~/.claude/rules
-cp lib/gen_marketplace.py ~/.claude/lib/
-cp lib/validate_marketplace.py ~/.claude/lib/
-cp hooks/plugin-rule-inject.py ~/.claude/hooks/
-cp rules/plugin-marketplace.md ~/.claude/rules/
-```
+The bash installer (`start.sh`) is canonical. The marketplace is an additive projection without the deep `settings.json` merge or the global `CLAUDE.md` context. A plugin's `CLAUDE.md` never loads, and a plugin sets only the `agent` and `subagentStatusLine` settings keys. When deep settings or always-on `CLAUDE.md` context matter, use the bash installer.
 
-## Status
+## Rules of the road
 
-`beta` — maintainer/distribution tooling, opt-in via `start.sh --add plugin-marketplace`. Not bundled in any preset.
+- Never hand-edit `marketplace.json` or any `plugin.json`. Edit `module.json` and run the generator.
+- Never change the bash path to suit the plugin path. The bash installer is canonical.
+- After a module change, run the generator and commit its output in the same change.

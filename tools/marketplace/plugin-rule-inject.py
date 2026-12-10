@@ -14,9 +14,9 @@ rules/*.md files bundled in THIS plugin (resolved via ${CLAUDE_PLUGIN_ROOT}) and
 emits them as `additionalContext`, so the plugin's guidance reaches Claude the
 same way the bash installer's ~/.claude/rules/ files do.
 
-The generator (gen_marketplace.py) copies this exact file into every
-rules-bearing plugin's hooks/ directory and wires the plugin.json SessionStart
-hook to call ${CLAUDE_PLUGIN_ROOT}/hooks/plugin-rule-inject.py.
+This is the one copy. The generator (lib/gen_marketplace.py) wires every
+rules-bearing plugin's plugin.json SessionStart hook to it, by a path relative
+to the marketplace root.
 
 OPT-IN BY DEFAULT
 -----------------
@@ -79,20 +79,17 @@ def _flag_enabled() -> bool:
 
 
 def _plugin_root() -> "Path | None":
-    """Resolve the plugin's installed root.
+    """Resolve the plugin's root from $CLAUDE_PLUGIN_ROOT, which Claude Code sets.
 
-    Prefers $CLAUDE_PLUGIN_ROOT (set by Claude Code for plugin hook processes).
-    Falls back to two levels up from this file (hooks/ -> plugin root) so the
-    hook is testable in-repo without the env var.
+    The hook file is shared by every plugin, so its own location cannot name
+    the plugin. Without the variable there is nothing to inject.
     """
     env_root = os.environ.get("CLAUDE_PLUGIN_ROOT")
     if env_root:
         p = Path(env_root)
         if p.is_dir():
             return p
-    here = Path(__file__).resolve()
-    cand = here.parent.parent  # hooks/<file> -> plugin root
-    return cand if cand.is_dir() else None
+    return None
 
 
 def _plugin_name(root: Path) -> str:

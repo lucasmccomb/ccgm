@@ -10,7 +10,7 @@
       {
         "hooks": [
           {
-            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/plugin-rule-inject.py\"",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/../../tools/marketplace/plugin-rule-inject.py\"",
             "type": "command"
           }
         ]

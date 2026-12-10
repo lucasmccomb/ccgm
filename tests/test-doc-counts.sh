@@ -321,11 +321,9 @@ fi
 # lib/gen-docs.py, so there is nothing to compare here.
 #
 # Hooks: derived from the module.json manifests themselves (every
-# "type": "hook" file across modules/*/module.json), excluding
-# hooks/plugin-rule-inject.py -- docs/hooks.md documents that exclusion
-# explicitly (plugin-marketplace's own hook, copied into every other
-# rules-bearing module's hooks/ directory so its generated plugin manifest
-# can register it, not a hook a user installs once). Asserting against the
+# "type": "hook" file across modules/*/module.json). The marketplace's
+# plugin-rule-inject.py lives in tools/marketplace/ and no module declares it.
+# Asserting against the
 # manifests -- instead of asserting docs/hooks.md's own section count against
 # itself -- is the #988 fix: a hook could previously be added to a
 # module.json and documented nowhere, and README + docs/hooks.md would still
@@ -341,20 +339,18 @@ for path in sorted(glob.glob("modules/*/module.json")):
     for file_path, meta in data.get("files", {}).items():
         if not isinstance(meta, dict) or meta.get("type") != "hook":
             continue
-        if file_path == "hooks/plugin-rule-inject.py":
-            continue
         total += 1
 print(total)
 PYEOF
 )
 HOOKS_DOC_COUNT=$(grep -cE '^### .*\.py$' docs/hooks.md 2>/dev/null | tr -d ' ' || true)
-echo "Derived hook manifest count (excluding plugin-rule-inject.py): $HOOK_MANIFEST_COUNT"
+echo "Derived hook manifest count: $HOOK_MANIFEST_COUNT"
 echo "Derived hooks-doc section count: $HOOKS_DOC_COUNT"
 
 if [ "$HOOKS_DOC_COUNT" = "$HOOK_MANIFEST_COUNT" ]; then
   ok "docs/hooks.md documents $HOOKS_DOC_COUNT hooks, matching the module.json manifests"
 else
-  fail "docs/hooks.md documents $HOOKS_DOC_COUNT hooks (### *.py sections), but modules/*/module.json declare $HOOK_MANIFEST_COUNT hooks (excluding plugin-rule-inject.py)
+  fail "docs/hooks.md documents $HOOKS_DOC_COUNT hooks (### *.py sections), but modules/*/module.json declare $HOOK_MANIFEST_COUNT hooks
   -> add a ### section for the missing hook(s), or remove a stale one."
 fi
 
