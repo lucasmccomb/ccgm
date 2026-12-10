@@ -1,9 +1,8 @@
 """Tests for the `app-improve` CLI (bin/app-improve).
 
 The CLI runs as a subprocess from a temp copy of the module, with HOME,
-APP_IMPROVE_STATE_DIR and APP_IMPROVE_CONFIG_DIR pointed at temp dirs. The
-copy gets stand-in widget files when the real ones are not on this branch.
-launchctl and security are recording fakes; nothing touches launchd or the
+APP_IMPROVE_STATE_DIR and APP_IMPROVE_CONFIG_DIR pointed at temp dirs, so a
+test can remove a widget file without touching the module. launchctl and security are recording fakes; nothing touches launchd or the
 real keychain.
 """
 
@@ -55,11 +54,7 @@ def mod(tmp_path):
     shutil.copytree(MODULE / "templates", dest / "templates")
     (dest / "widget").mkdir()
     for name in WIDGET_FILES:
-        src = MODULE / "widget" / name
-        if src.exists():
-            shutil.copy(src, dest / "widget" / name)
-        else:
-            (dest / "widget" / name).write_text(f"// stand-in for {name}\n")
+        shutil.copy(MODULE / "widget" / name, dest / "widget" / name)
     return dest
 
 
