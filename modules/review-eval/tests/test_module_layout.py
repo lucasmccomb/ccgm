@@ -66,8 +66,16 @@ class DefaultReviewerTests(unittest.TestCase):
             self.assertIn(rule, denied)
 
     def test_git_safe_env_disables_system_and_user_config_and_pager(self):
-        self.assertEqual(self.m.GIT_SAFE_ENV, {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
-                                               "GIT_PAGER": "cat"})
+        e = self.m.GIT_SAFE_ENV
+        self.assertEqual((e["GIT_CONFIG_NOSYSTEM"], e["GIT_CONFIG_GLOBAL"], e["GIT_PAGER"]),
+                         ("1", "/dev/null", "cat"))
+        # GIT_CONFIG_COUNT entries override the repo's own config for the reviewer's git calls
+        pairs = {e[f"GIT_CONFIG_KEY_{i}"]: e[f"GIT_CONFIG_VALUE_{i}"] for i in range(int(e["GIT_CONFIG_COUNT"]))}
+        self.assertEqual(pairs, {"core.hooksPath": "/dev/null", "core.fsmonitor": "false"})
+
+    def test_runner_git_calls_disable_hooks_and_fsmonitor(self):
+        self.assertIn("core.hooksPath=/dev/null", self.m.GIT)
+        self.assertIn("core.fsmonitor=false", self.m.GIT)
 
     def test_unsafe_reviewer_is_the_only_one_with_bypass(self):
         self.assertIn("bypassPermissions", self.m.UNSAFE_REVIEWER)

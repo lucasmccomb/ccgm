@@ -47,8 +47,16 @@ DEFAULT_REVIEWER = (_REVIEWER_BASE + " --permission-mode dontAsk "
                     # --output writes any path; the others run configured programs or read outside the repo.
                     'Bash(git * --output*),Bash(git * --ext-diff*),Bash(git * --textconv*),Bash(git * --no-index*)"')
 # Environment for every git process the runner and the reviewer start inside an example: no system or
-# user git config, no pager. The repo's own .git/config still applies (see README).
-GIT_SAFE_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_PAGER": "cat"}
+# user git config, no pager, no hooks, no fsmonitor program. GIT_CONFIG_COUNT entries override the repo's
+# own .git/config, so a hostile config cannot turn either back on for the reviewer's git calls.
+GIT_SAFE_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_PAGER": "cat",
+                "GIT_CONFIG_COUNT": "2",
+                "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null",
+                "GIT_CONFIG_KEY_1": "core.fsmonitor", "GIT_CONFIG_VALUE_1": "false"}
+# Every git call the runner makes carries these, so a hook or fsmonitor program in an untrusted
+# repo never runs (worktree add runs post-checkout; reset and status consult fsmonitor).
+GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+       "-c", "core.protectNTFS=true", "-c", "core.protectHFS=true"]
 UNSAFE_REVIEWER = _REVIEWER_BASE + " --permission-mode bypassPermissions"
 DEFAULT_JUDGE = "claude -p --output-format text --model sonnet"
 JUDGE_PROMPT = Path(__file__).resolve().parent.parent / "skills" / "review-eval" / "references" / "judge-prompt.md"
@@ -65,14 +73,14 @@ class EvalError(Exception):
 # ---------------------------------------------------------------- helpers
 
 def git(repo, *args, check=True, env=None):
-    p = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env)
+    p = subprocess.run([*GIT, "-C", str(repo), *args], capture_output=True, text=True, env=env)
     if check and p.returncode != 0:
         raise EvalError(f"git {' '.join(args)} failed in {repo}: {p.stderr.strip()}")
     return p.stdout
 
 
 def rev(repo, ref):
-    out = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+    out = subprocess.run([*GIT, "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
                          capture_output=True, text=True)
     if out.returncode != 0:
         raise EvalError(f"{ref!r} is not a commit in {repo}")
@@ -215,7 +223,7 @@ def test_lock_hash(examples):
 def materialize(repo, wt, base, head, isolate):
     wt = Path(wt)
     if wt.exists():
-        subprocess.run(["git", "-C", str(repo), "worktree", "remove", "--force", str(wt)],
+        subprocess.run([*GIT, "-C", str(repo), "worktree", "remove", "--force", str(wt)],
                        capture_output=True)
         shutil.rmtree(wt, ignore_errors=True)
     wt.parent.mkdir(parents=True, exist_ok=True)
@@ -223,25 +231,26 @@ def materialize(repo, wt, base, head, isolate):
         git(repo, "worktree", "add", "--detach", str(wt), head)
         return "worktree"
     # Isolated: a fresh two-commit repo (main = base tree, change = head tree) with no later history.
-    env = {**os.environ, "GIT_AUTHOR_NAME": "eval", "GIT_AUTHOR_EMAIL": "eval@example.invalid",
+    # Trees move by object, never by tar: git's own checkout applies verify_path, protectHFS and
+    # protectNTFS, so a tree entry named .git (any case) or a write through a symlink is refused.
+    env = {**os.environ, **GIT_SAFE_ENV, "GIT_AUTHOR_NAME": "eval", "GIT_AUTHOR_EMAIL": "eval@example.invalid",
            "GIT_COMMITTER_NAME": "eval", "GIT_COMMITTER_EMAIL": "eval@example.invalid",
            "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z"}
     wt.mkdir()
-    subprocess.run(["git", "-C", str(wt), "init", "-q", "-b", "main"], check=True)
-
-    def extract(commit):
-        with tempfile.NamedTemporaryFile(suffix=".tar") as tf:
-            subprocess.run(["git", "-C", str(repo), "archive", "--format=tar", "-o", tf.name, commit], check=True)
-            subprocess.run(["tar", "-xf", tf.name, "-C", str(wt)], check=True)
-
-    extract(base)
-    git(wt, "add", "-A", env=env)
-    git(wt, "commit", "-q", "--allow-empty", "-m", "base", env=env)
-    git(wt, "checkout", "-q", "-b", "change")
-    git(wt, "rm", "-rfq", "--ignore-unmatch", ".", env=env)
-    extract(head)
-    git(wt, "add", "-A", env=env)
-    git(wt, "commit", "-q", "--allow-empty", "-m", "change", env=env)
+    # An empty template keeps the source's or the system's hook samples out of the new repo.
+    git(wt, "init", "-q", "-b", "main", "--template=", env=env)
+    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    alt = wt / ".git" / "objects" / "info" / "alternates"
+    alt.parent.mkdir(parents=True, exist_ok=True)
+    alt.write_text(str(common / "objects") + "\n")  # borrow objects only long enough to commit the two trees
+    base_c = git(wt, "commit-tree", f"{base}^{{tree}}", "-m", "base", env=env).strip()
+    head_c = git(wt, "commit-tree", f"{head}^{{tree}}", "-p", base_c, "-m", "change", env=env).strip()
+    git(wt, "update-ref", "refs/heads/main", base_c, env=env)
+    git(wt, "update-ref", "refs/heads/change", head_c, env=env)
+    git(wt, "symbolic-ref", "HEAD", "refs/heads/change", env=env)
+    git(wt, "repack", "-a", "-d", "-q", env=env)  # copy the reachable objects in, then cut the link
+    alt.unlink()
+    git(wt, "reset", "--hard", "-q", "change", env=env)
     return "isolated"
 
 
@@ -473,13 +482,38 @@ def parse_usage(stdout):
     return num(obj.get("total_cost_usd")), num(obj.get("duration_ms"))
 
 
+def prepare_context_dir(wt, env):
+    """Give the reviewer a real, untracked .context directory, or abort.
+
+    The reviewer may write under .context (Edit(.context/**)). A change under review can plant .context as
+    a symlink, or track files under it, so that those writes land outside the worktree or inside tracked
+    content. Check before every run; never follow a link.
+    """
+    wt = Path(wt)
+    ctx = wt / ".context"
+    tracked = subprocess.run([*GIT, "-C", str(wt), "ls-files", "-z", "--", ".context"], capture_output=True,
+                             text=True, env=env).stdout
+    if tracked:
+        raise EvalError(f"{wt.name}: .context is tracked in the change under review "
+                        f"({tracked.split(chr(0))[0]}); refusing to run the reviewer", code=1)
+    if os.path.lexists(ctx):
+        if os.path.islink(ctx) or not ctx.is_dir():
+            raise EvalError(f"{wt.name}: .context is a symlink or not a directory; refusing to run the reviewer",
+                            code=1)
+        shutil.rmtree(ctx)  # leftovers from an earlier run; clean -fdx normally removed them already
+    ctx.mkdir()
+    if os.path.realpath(ctx) != os.path.join(os.path.realpath(wt), ".context"):
+        raise EvalError(f"{wt.name}: .context resolves outside the worktree; refusing to run the reviewer", code=1)
+
+
 def run_example(row, outdir, cmd_template, adapter, timeout):
     wt = Path(row["worktree"])
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     env = {**os.environ, **GIT_SAFE_ENV}
-    subprocess.run(["git", "-C", str(wt), "reset", "--hard", "-q"], capture_output=True, env=env)
-    subprocess.run(["git", "-C", str(wt), "clean", "-fdxq"], capture_output=True, env=env)
+    subprocess.run([*GIT, "-C", str(wt), "reset", "--hard", "-q"], capture_output=True, env=env)
+    subprocess.run([*GIT, "-C", str(wt), "clean", "-fdxq"], capture_output=True, env=env)
+    prepare_context_dir(wt, env)
     fields = {"worktree": str(wt), "base": row["review_base"], "head": row["review_head"], "id": row["id"],
               "out": str(outdir), "diff": row["diff"]}
     argv = [tok.format_map(fields) for tok in shlex.split(cmd_template)]
