@@ -16,10 +16,12 @@ survive bypass mode (GitHub issue #39344); exit 2 does.
 
 Bash commands are split by the shared lexer (hooks module,
 lib/shell_segments.py), plus a coarse split on every operator and bracket as
-a safety net. A mutating git segment from the lexer blocks (exit 2). A piece
-only the coarse split finds may be quoted text, so it asks instead (never in
-bypass mode). The inline escape hatch counts on a lexer segment when the
-lexer read the whole command without ambiguity. Where the lib is absent (a
+a safety net. A mutating git segment from the lexer blocks (exit 2). When
+the lexer reports ambiguity, every coarse piece counts like a lexer segment
+and blocks too. When it reads the command cleanly, a piece only the coarse
+split finds counts per shell_segments.advisory_decision: it asks outside
+bypass mode and is ignored in bypass mode. The inline escape hatch counts
+on a lexer segment of a cleanly read command. Where the lib is absent (a
 plugin install without the hooks module) only the coarse split runs, its
 segments block, and the inline hatch is not honored.
 
@@ -81,8 +83,11 @@ _FALLBACK_SPLIT = re.compile(r"&&|\|\||\$\(|[<>]\(|(?<![<>])&(?!>)|(?<!>)\||[;\n
 sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 sys.path.append(str(Path(__file__).resolve().parents[2] / "hooks" / "lib"))
 try:
-    from shell_segments import leading_assignments, policy_segments
+    from shell_segments import advisory_decision, leading_assignments, policy_segments
 except ImportError:  # plugin install without the hooks module
+
+    def advisory_decision(bypass: bool) -> str | None:
+        return None if bypass else "ask"
 
     def policy_segments(command: str) -> tuple[list[str], list[str], bool]:
         pieces = [p.strip() for p in _FALLBACK_SPLIT.split(command) if p.strip()]
@@ -446,7 +451,7 @@ def main() -> None:
             violation = default_branch_violation(_check_dir(c_path, cwd))
             if violation:
                 deny(f"`git {subcommand}`", *violation)
-        if data.get("permission_mode") != "bypassPermissions":
+        if advisory_decision(data.get("permission_mode") == "bypassPermissions"):
             for subcommand, c_path in advisory:
                 violation = default_branch_violation(_check_dir(c_path, cwd))
                 if violation:

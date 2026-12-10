@@ -7,7 +7,7 @@ Hard enforcement that no agent ever works directly on a repo's default branch (m
 Installs `branch-guard.py`, a PreToolUse hook wired (via settings.json merge) to Edit, MultiEdit, Write, NotebookEdit, the filesystem-MCP write tools, and Bash. While a repo's HEAD is on its default branch the hook hard-blocks (exit 2, survives bypass mode):
 
 - **File edits** whose target file lives inside that repo — keyed on the file's own repo (symlinks resolved), not the session cwd, so scratchpads and non-repo files are never affected
-- **Mutating git commands**: `git commit`, `git add`, `git stage`, `git apply` — every segment scanned (`&&`, `||`, `;`, `|`, `&`, newline, subshells, brace groups, `$()`, backticks), `git -C <path>` resolved against the repo it targets. A piece that only a quote-blind safety split finds (it may be quoted text) asks instead of blocking.
+- **Mutating git commands**: `git commit`, `git add`, `git stage`, `git apply` — every segment scanned (`&&`, `||`, `;`, `|`, `&`, newline, subshells, brace groups, `$()`, backticks), `git -C <path>` resolved against the repo it targets. When the command cannot be read with certainty (a `case` statement, an unclosed quote, a very long or deeply nested command), every piece of a quote-blind safety split counts and blocks too. When it reads cleanly, a piece only that split finds asks, and is ignored in bypass mode.
 
 The denial message teaches the fix: `git fetch origin && git checkout -b {issue#}-{short-desc} origin/<default>` (e.g. `1217-add-login-form`).
 

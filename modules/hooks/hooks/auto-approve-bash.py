@@ -37,7 +37,7 @@ sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 # Fallback for a checkout run in place: the module's own lib directory.
 sys.path.append(str(Path(__file__).resolve().parent.parent / "lib"))
 import hook_utils  # noqa: E402
-from shell_segments import leading_assignments, policy_segments  # noqa: E402
+from shell_segments import advisory_decision, leading_assignments, policy_segments  # noqa: E402
 
 # Settings file locations in precedence order (highest first)
 SETTINGS_FILES = [
@@ -470,8 +470,9 @@ def main() -> None:
     if decision == "allow" and ambiguous:
         decision = None
 
-    # 4. Pieces only the coarse split sees can raise the verdict to ask.
-    if decision != "deny":
+    # 4. Pieces only the coarse split sees can raise the verdict to ask
+    #    (shell_segments.advisory_decision; bypass mode returned above).
+    if decision != "deny" and advisory_decision(False):
         finding = coarse_finding(coarse_only, allow_patterns, deny_patterns)
         if finding:
             decision, reason = "ask", finding

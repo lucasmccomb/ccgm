@@ -29,7 +29,11 @@ named-coproc `{ ...; }` bodies, heredocs fed to sh, bash, zsh, dash or ksh
 
 `ambiguous` is True when the lexer met input it cannot read with certainty:
 an unterminated quote, substitution, group or heredoc, a heredoc with no
-delimiter word, an unmatched `$((`, or a stray `)` (as in `case` patterns).
+delimiter word, an unmatched `$((`, a stray `)`, a `case` statement, or a
+`(` inside a word that is not an array, an extended glob or a function
+header.
+A heredoc or pipe that feeds a shell through a pipe, or feeds a command the
+lexer cannot name (`$SH`, a substitution), is ambiguous too.
 A caller must not auto-allow an ambiguous command. Input longer than
 MAX_LENGTH or nested deeper than MAX_DEPTH is not lexed at all: it comes
 back as `([], True)` at once, so a hostile input can neither crash the hook
@@ -37,19 +41,19 @@ nor stall it. Lexing is linear in the input length, and results are cached,
 so every check in one hook call shares one lexing pass.
 
     policy_segments(command) -> (segments, coarse_only, ambiguous)
+    advisory_decision(bypass) -> "ask" | None
 
-Past a cap, the coarse pieces stand in for the lexer's segments (there is no
-lexer reading to trust), so hard blocks still apply and the command never
-auto-allows.
+A coarse split ignores quoting and comments and cuts at every operator and
+bracket, but not inside redirections (`2>&1`, `&>`, `>&2`, `<&`, `>|`). It
+never strips comments. How its pieces count depends on the lexer:
 
-`segments` are the lexer's. `coarse_only` are the extra pieces a coarse split
-finds that ignores quoting and comments and cuts at every operator and
-bracket (but not inside redirections such as `2>&1`, `&>`, `>&2`, `<&` and
-`>|`). A piece that begins a lexer segment is not extra: it is the same
-command, cut short. The coarse split never strips comments: a commented-out command still
-counts. A finding on a coarse-only piece raises the verdict to ask at most;
-deny and hard blocks need the lexer's own segments, so quoted text that only
-looks like a command never hard-blocks.
+- Ambiguous (including past a cap): the lexer's reading cannot be trusted,
+  so every coarse piece joins `segments` and counts fully, hard blocks
+  included, in every mode. `coarse_only` is empty.
+- Clean: the lexer is authoritative. A piece inside the offset range of the
+  lexer segment that covers it is dropped. The rest are `coarse_only`: a
+  finding on one asks outside bypass mode and is ignored in bypass mode
+  (`advisory_decision`). Every caller uses that one rule.
 
     leading_assignments(segment) -> dict[str, str]
 
@@ -73,11 +77,18 @@ __all__ = [
 ]
 
 _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
-_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "time"})
+_KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "time", "coproc"})
 MAX_DEPTH = 64  # nested substitutions, groups and $(( )) forms
 MAX_LENGTH = 16 * 1024
 _CLOSERS = frozenset({"fi", "done", "esac"})
 _SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
+# Words that run the command after them, and their options that take a value.
+_WRAPPERS = frozenset(
+    {"env", "sudo", "doas", "command", "builtin", "exec", "nohup", "xargs", "time", "nice",
+     "timeout", "stdbuf"}
+)
+_WRAPPER_VALUE_OPTS = frozenset({"-u", "-g", "-n", "-I", "-P", "-L", "-d", "-s", "-k"})
+_DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
 # What may precede a `{ ...; }` body: a function header or a named coproc.
 _BODY_HEADER = re.compile(
     r"\s*(?:function\s+[^\s()]+(?:\s*\(\s*\))?|[^\s()]+\s*\(\s*\)|coproc\s+[^\s()]+)\s*"
@@ -96,8 +107,8 @@ class _Capped(Exception):
 
 
 @functools.lru_cache(maxsize=256)
-def _lex(command: str) -> tuple[tuple[str, ...], bool, bool]:
-    """(segments, ambiguous, capped)."""
+def _lex(command: str) -> tuple[tuple[tuple[int, int, str], ...], bool, bool]:
+    """((start, end, text) per segment, ambiguous, capped)."""
     if len(command) > MAX_LENGTH:
         return (), True, True
     lexer = _Lexer(command)
@@ -105,19 +116,13 @@ def _lex(command: str) -> tuple[tuple[str, ...], bool, bool]:
         lexer.run(0, None)
     except _Capped:
         return (), True, True
-    found = sorted(lexer.found, key=lambda item: item[0])
-    seen: set = set()
-    out: list[str] = []
-    for item in found:
-        if item not in seen:
-            seen.add(item)
-            out.append(item[1])
-    return tuple(out), lexer.ambiguous, False
+    found = sorted(dict.fromkeys(lexer.found), key=lambda item: item[0])
+    return tuple(found), lexer.ambiguous, False
 
 
 def segment_command(command: str) -> tuple[list[str], bool]:
-    segments, ambiguous, _ = _lex(command or "")
-    return list(segments), ambiguous
+    items, ambiguous, _ = _lex(command or "")
+    return [text for _, _, text in items], ambiguous
 
 
 def split_segments(command: str) -> list[str]:
@@ -125,30 +130,52 @@ def split_segments(command: str) -> list[str]:
 
 
 def coarse_segments(command: str) -> list[str]:
-    return [p.strip() for p in COARSE_SPLIT.split(command or "") if p.strip()]
+    return [text for _, _, text in _coarse_spans(command or "")]
+
+
+def _coarse_spans(command: str) -> list[tuple[int, int, str]]:
+    """(start, end, text) for each stripped coarse piece."""
+    out: list[tuple[int, int, str]] = []
+    at = 0
+    for m in [*COARSE_SPLIT.finditer(command), None]:
+        stop = m.start() if m else len(command)
+        piece = command[at:stop]
+        text = piece.strip()
+        if text:
+            begin = at + len(piece) - len(piece.lstrip())
+            out.append((begin, begin + len(text), text))
+        if m:
+            at = m.end()
+    return out
+
+
+def advisory_decision(bypass: bool) -> str | None:
+    """How a finding on a coarse-only piece counts: ask, or nothing in bypass."""
+    return None if bypass else "ask"
 
 
 def policy_segments(command: str) -> tuple[list[str], list[str], bool]:
-    segments, ambiguous, capped = _lex(command or "")
-    if capped:
-        # Past a cap there is no lexer reading; the coarse pieces stand in
-        # for it, so the hard blocks still run on them (fail closed).
-        return list(dict.fromkeys(coarse_segments(command))), [], True
-    segments = list(segments)
-    # A coarse piece that begins a lexer segment is that same command, cut
-    # short by a quoted operator; the lexer already judged it in full.
-    ordered = sorted(segments)
+    command = command or ""
+    items, ambiguous, _ = _lex(command)
+    segments = [text for _, _, text in items]
+    pieces = _coarse_spans(command)
+    if ambiguous:
+        # The lexer's reading cannot be trusted: every coarse piece counts.
+        return list(dict.fromkeys(segments + [t for _, _, t in pieces])), [], True
+    # Drop a piece that lies inside the lexer segment covering its offsets.
+    starts = [a for a, _, _ in items]  # items are sorted by start
+    reach: list[int] = []  # furthest end among segments starting at or before
+    for _, b, _ in items:
+        reach.append(max(b, reach[-1]) if reach else b)
     have = set(segments)
     coarse_only: list[str] = []
-    for piece in coarse_segments(command):
-        if piece in have:
+    for begin, end, text in pieces:
+        k = bisect.bisect_right(starts, begin) - 1
+        if (k >= 0 and reach[k] >= end) or text in have:
             continue
-        at = bisect.bisect_left(ordered, piece)
-        if at < len(ordered) and ordered[at].startswith(piece):
-            continue
-        have.add(piece)
-        coarse_only.append(piece)
-    return segments, coarse_only, ambiguous
+        have.add(text)
+        coarse_only.append(text)
+    return segments, coarse_only, False
 
 
 def leading_assignments(segment: str) -> dict[str, str]:
@@ -193,19 +220,47 @@ def _clean(text: str) -> str:
     return text
 
 
-def _runs_shell(cur: list) -> bool:
-    """True if the command in `cur` is a shell (its stdin heredoc runs)."""
-    words = _clean("".join(cur)).split()
-    while words and _ASSIGNMENT_RE.match(words[0]):
-        words.pop(0)
-    return bool(words) and words[0].rsplit("/", 1)[-1] in _SHELLS
+def _unquote(word: str) -> str:
+    return word.replace("\\", "").replace("'", "").replace('"', "")
+
+
+def _consumer(raw: str) -> str:
+    """What the command in `raw` is: "shell", "unknown" or "other".
+
+    Skips assignments and wrappers (`env`, `sudo -u x`, `xargs`, ...),
+    unquotes the name and takes its basename. A name the lexer cannot know
+    statically (`$SH`, a substitution) is "unknown".
+    """
+    words = _clean(raw).split()
+    i, wrapped = 0, False
+    while i < len(words):
+        word = words[i]
+        if _ASSIGNMENT_RE.match(word):
+            i += 1
+        elif _unquote(word).rsplit("/", 1)[-1] in _WRAPPERS:
+            i, wrapped = i + 1, True
+        elif wrapped and word.startswith("-"):
+            i += 2 if word in _WRAPPER_VALUE_OPTS else 1
+        elif wrapped and _DURATION_RE.match(word):
+            i += 1
+        else:
+            break
+    if i >= len(words):
+        return "other"
+    name = re.split(r"[<>|;&]", words[i], maxsplit=1)[0]
+    if "$" in name or "`" in name:
+        return "unknown"
+    name = _unquote(name)
+    if not name:
+        return "unknown"
+    return "shell" if name.rsplit("/", 1)[-1] in _SHELLS else "other"
 
 
 class _Lexer:
     def __init__(self, s: str):
         self.s = s
         self.n = len(s)
-        self.found: list[tuple[int, str]] = []
+        self.found: list[tuple[int, int, str]] = []  # (start, end, text)
         self.ambiguous = False
         self.depth = 0
 
@@ -354,7 +409,7 @@ class _Lexer:
         sub = _Lexer(text)
         sub.depth = self.depth
         sub.run(0, None)
-        self.found.extend((offset + at, seg) for at, seg in sub.found)
+        self.found.extend((offset + a, offset + b, seg) for a, b, seg in sub.found)
         if sub.ambiguous:
             self.ambiguous = True
 
@@ -420,15 +475,23 @@ class _Lexer:
         in_word = False
         # True once cur holds more than blanks; keeps the start check O(1).
         has_text = False
+        # True when a pipe feeds the segment being read.
+        fed = False
 
         def flush(at: int) -> None:
-            nonlocal start, in_word, has_text
-            text = _clean("".join(cur))
+            nonlocal start, in_word, has_text, fed
+            raw = "".join(cur)
+            text = _clean(raw)
             if text:
-                self.found.append((start, text))
+                # cur is the source text from `start` on, after leading blanks.
+                self.found.append((start, start + len(raw.strip()), text))
+                if text.split(None, 1)[0] == "case":
+                    self.ambiguous = True  # case bodies are not segmented
+                if fed and _consumer(raw) != "other":
+                    self.ambiguous = True  # a pipe feeds a shell or an unknown
             cur.clear()
             start = at
-            in_word = has_text = False
+            in_word = has_text = fed = False
 
         def at_command_start() -> bool:
             return not has_text
@@ -497,11 +560,22 @@ class _Lexer:
                 i = j
                 continue
             if c == "(":
-                if at_command_start():
+                header = (
+                    not at_command_start()
+                    and len(cur) <= _HEADER_CHUNKS
+                    and _BODY_HEADER.fullmatch("".join(cur))
+                )
+                if at_command_start() or header:
+                    # A subshell, or a function's `( ... )` body.
                     flush(i)
                     i = self.run(i + 1, ")")
                     start = i
                     continue
+                prev = s[i - 1] if i > 0 else ""
+                if prev not in "=@?*+!" and not s.startswith("()", i):
+                    # Not an array, an extended glob or a function header:
+                    # the lexer cannot say what this parenthesis opens.
+                    self.ambiguous = True
                 in_word = True
                 depth += 1
                 cur.append(c)
@@ -539,7 +613,10 @@ class _Lexer:
             if c == "\n":
                 if heredocs:
                     cur.append(c)
-                    i = self._heredoc_bodies(i + 1, heredocs, cur, _runs_shell(cur))
+                    kind = _consumer("".join(cur))
+                    if kind == "unknown":
+                        self.ambiguous = True
+                    i = self._heredoc_bodies(i + 1, heredocs, cur, kind == "shell")
                     heredocs = []
                 else:
                     i += 1
@@ -557,6 +634,7 @@ class _Lexer:
                     i += 1
                     continue
                 flush(i)
+                fed = c == "|" and not s.startswith("||", i)
                 i += 2 if s.startswith(("&&", "||", "|&", ";;"), i) else 1
                 start = i
                 continue

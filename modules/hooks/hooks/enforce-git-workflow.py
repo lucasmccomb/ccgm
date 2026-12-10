@@ -53,7 +53,7 @@ sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 # Fallback for a checkout run in place: the module's own lib directory.
 sys.path.append(str(Path(__file__).resolve().parent.parent / "lib"))
 import hook_utils  # noqa: E402
-from shell_segments import policy_segments  # noqa: E402
+from shell_segments import advisory_decision, policy_segments  # noqa: E402
 
 # ─── Protected branches ──────────────────────────────────────────────
 # Any branch matching one of these names (case-insensitive) is blocked
@@ -887,15 +887,19 @@ def evaluate_segment(segment: str, cwd: str | None) -> None:
     _branch_rules_segment(segment, cwd)
 
 
-def evaluate(command: str, cwd: str | None) -> None:
-    """Every rule on every lexer segment of `command`; a violation hard-blocks.
+def evaluate(command: str, cwd: str | None, bypass: bool = False) -> None:
+    """Every rule on every segment of `command`; a violation hard-blocks.
 
-    A piece only the coarse split finds may be quoted text, so a violation
-    there asks (exit 0 with an ask decision) instead of blocking.
+    The segments are the lexer's, plus every coarse piece when the lexer
+    reports ambiguity. A piece only the coarse split finds in a cleanly read
+    command counts per advisory_decision: a violation there asks (exit 0
+    with an ask decision) outside bypass mode and is ignored in bypass mode.
     """
     lexed, coarse_only, _ = policy_segments(command)
     for segment in lexed:
         evaluate_segment(segment, cwd)
+    if advisory_decision(bypass) is None:
+        return
     for piece in coarse_only:
         buf = io.StringIO()
         try:
@@ -924,7 +928,7 @@ def main() -> None:
     if not command:
         sys.exit(0)
 
-    evaluate(command, input_data.get("cwd"))
+    evaluate(command, input_data.get("cwd"), hook_utils.is_bypass_mode(input_data))
 
     # No deny → exit silently, let other hooks handle allow/deny
     sys.exit(0)

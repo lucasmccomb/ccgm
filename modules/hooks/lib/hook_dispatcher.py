@@ -49,9 +49,10 @@ allowed only when every segment is. Checks marked `per_segment=False` (the
 advisory ones) run once on the whole envelope.
 
 A segmenter may mark a segment envelope ADVISORY_SEGMENT (a piece only a
-coarse safety split found). Such a segment can raise the chain to ask at
-most: its deny or hard_block becomes ask, its allow or pass counts for
-nothing, and it is skipped in bypass mode.
+coarse safety split found while the lexer read the command cleanly). How it
+counts comes from shell_segments.advisory_decision, the one rule every Bash
+gate shares: outside bypass mode its deny or hard_block becomes ask and its
+allow or pass counts for nothing; in bypass mode it is ignored.
 
 The dispatcher does NOT replace hook_utils; it composes its primitives.
 redact_secrets-before-truncation, fcntl file locking, and bypass detection
@@ -75,6 +76,7 @@ from typing import Callable, Optional
 
 sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 import hook_utils  # noqa: E402
+from shell_segments import advisory_decision  # noqa: E402
 
 __all__ = [
     "ALLOW",
@@ -262,8 +264,8 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
               other decisions settle the segment (later checks skipped).
            e. Otherwise keep the segment's strongest decision by
               DECISION_RANK (ties keep the earlier check).
-         An ADVISORY_SEGMENT is skipped in bypass mode; otherwise its
-         verdict is ask when it would deny or hard-block, else nothing.
+         An ADVISORY_SEGMENT counts per advisory_decision: skipped in
+         bypass mode, else ask when it would deny or hard-block.
       5. Run the whole-envelope checks (per_segment=False) once; a decisive
          result counts like one more segment.
       6. Emit the strictest segment verdict by CHAIN_RANK.
@@ -290,7 +292,8 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
 
     for unit in units:
         advisory = bool(unit.get(ADVISORY_SEGMENT))
-        if advisory and bypass:
+        ceiling = advisory_decision(bypass) if advisory else None
+        if advisory and ceiling is None:
             continue
         seg_decision, seg_reason = PASS, ""
         for check in manifest.ordered():
@@ -309,7 +312,7 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
         if advisory:
             if CHAIN_RANK[seg_decision] < CHAIN_RANK[ASK]:
                 continue
-            seg_decision = ASK
+            seg_decision = ceiling
             seg_reason = (
                 "Part of this command, read without its quoting, looks like a "
                 "blocked command, so it is not auto-approved:\n" + seg_reason

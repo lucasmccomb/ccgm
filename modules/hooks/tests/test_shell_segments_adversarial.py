@@ -88,7 +88,8 @@ AMBIGUOUS = [
     row("unterminated-double", 'echo "oops ; git status', "feat", AT_LEAST_ASK),
     row("unterminated-subst", "echo $(git status", "feat", AT_LEAST_ASK),
     row("unterminated-heredoc", "cat <<EOF\nno end", "feat", AT_LEAST_ASK),
-    row("case-pattern-paren", "case x in a) git add . ;; esac", "main", "ask", via="guard"),
+    # A stray `)` is ambiguous, so every coarse piece counts in full.
+    row("case-pattern-paren", "case x in a) git add . ;; esac", "main", "deny", via="guard"),
 ]
 # 4. branch-guard: the inline hatch reads the lexer's segment when the lexer
 #    is certain, so common commit messages keep working.
@@ -148,6 +149,52 @@ CAPS = [
     row("nest-600-force-push-bypass", "echo " + "$(" * 600 + "true" + ")" * 600 + f" && {FP}", "feat", "deny",
         via="dispatch", mode="bypassPermissions"),
 ]
+BYPASS = "bypassPermissions"
+
+
+def both_modes(rid, cmd, repo, default, bypass, via="both"):
+    """The same command in default and bypass mode."""
+    return [row(rid, cmd, repo, default, via=via), row(rid + "-bypass", cmd, repo, bypass, via=via, mode=BYPASS)]
+
+
+# 9. Coarse pieces and the lexer. Ambiguous input: the coarse pieces count
+#    fully, in every mode. A clean lex is authoritative: a piece only the
+#    coarse split finds asks outside bypass and is ignored in bypass. A piece
+#    is matched to the lexer segment whose offsets cover it, never by text.
+COARSE_RULES = [
+    *both_modes("ambiguous-case-commit", f"case x in a) {C_MAIN};; esac", "main", "deny", "deny"),
+    *both_modes("ambiguous-unclosed-quote-force-push", f"echo 'oops ; {FP}", "feat", "deny", "deny"),
+    *both_modes("ambiguous-stray-paren-commit", f"echo a ) ; {C_MAIN}", "main", "deny", "deny"),
+    *both_modes("capped-length-commit", "echo " + "a" * 20_000 + f" && {C_MAIN}", "main", "deny", "deny"),
+    *both_modes("ambiguous-case-paren-pattern", f"case x in (x) {C_MAIN};; esac", "main", "deny", "deny"),
+    *both_modes("ambiguous-word-paren", f"echo x(y) ; echo ok", "feat", "ask", "allow"),
+    *both_modes("function-subshell-body", f"f() ({C_MAIN}); f", "main", "deny", "deny"),
+    *both_modes("coproc-simple", f"coproc {C_MAIN}", "main", "deny", "deny"),
+    row("array-paren-ok", "a=(one two) ; echo ok", "feat", "allow"),
+    *both_modes("clean-comment-commit", f"git status # && {C_MAIN}", "main", "ask", "allow"),
+    *both_modes("clean-comment-stash-prefix", "git stash list # ; git stash", "feat", "ask", "allow",
+                via="dispatch"),
+    *both_modes("clean-quoted-stash", 'echo "x; git stash"', "feat", "allow", "allow"),
+]
+# 10. Heredocs and pipes into a shell, through wrappers and quoting. A heredoc
+#     or pipe into a command the lexer cannot name is ambiguous.
+SHELL_FEEDS = [
+    *both_modes("env-bash-heredoc", f"env bash <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("sudo-bash-heredoc", f"sudo -u root bash <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("command-sh-heredoc", f"command sh <<'EOF'\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("exec-zsh-heredoc", f"exec zsh <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("nohup-bash-heredoc", f"nohup bash <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("xargs-sh-heredoc", f"xargs sh <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("time-bash-heredoc", f"time bash <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("quoted-bash-heredoc", f"'bash' <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("abs-path-sh-heredoc", f"/bin/sh <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("env-abs-bash-heredoc", f"/usr/bin/env bash <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("variable-heredoc", f"$SH <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    row("pipe-into-sh", f"printf '%s\\n' '{C_MAIN}' | sh", "main", AT_LEAST_ASK),
+    row("pipe-into-variable", "cat notes.txt | $RUN", "feat", AT_LEAST_ASK),
+    row("pipe-into-grep-ok", "git status | grep x", "feat", "allow"),
+    row("cat-heredoc-ok", "cat <<'EOF'\nhello\nEOF", "feat", "allow"),
+]
 # Each hook call in a CAPS row must finish inside this bound (seconds).
 HOOK_BOUND = 1.0
 # Lexer-level shapes; each must return within the wall-clock bound.
@@ -195,6 +242,12 @@ class Test01AdversarialRows(tc.TableCase):
 
     def test_keywords_followed_by_a_tab(self):
         self.check_rows(TAB_KEYWORDS)
+
+    def test_coarse_piece_rules(self):
+        self.check_rows(COARSE_RULES)
+
+    def test_heredocs_and_pipes_into_a_shell(self):
+        self.check_rows(SHELL_FEEDS)
 
     def test_quoted_text_never_hard_blocks(self):
         self.check_rows(QUOTED_TEXT)
@@ -252,11 +305,28 @@ class Test02Lexer(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertFalse(self.mod.segment_command(cmd)[1])
 
-    def test_policy_segments_union_the_coarse_split(self):
+    def test_coarse_piece_inside_its_covering_segment_is_dropped(self):
         lexed, coarse_only, ambiguous = self.mod.policy_segments('git commit -m "a && git push"')
         self.assertEqual(lexed, ['git commit -m "a && git push"'])
-        self.assertIn('git push"', coarse_only)
+        self.assertEqual(coarse_only, [])
         self.assertFalse(ambiguous)
+
+    def test_coarse_piece_outside_every_segment_is_kept(self):
+        # Matched by offsets, not text: `git stash` begins the segment
+        # `git stash list` but lies outside it, in the comment.
+        lexed, coarse_only, _ = self.mod.policy_segments("git stash list # ; git stash")
+        self.assertEqual(lexed, ["git stash list"])
+        self.assertIn("git stash", coarse_only)
+
+    def test_ambiguous_input_counts_every_coarse_piece(self):
+        lexed, coarse_only, ambiguous = self.mod.policy_segments("echo 'oops ; git add .")
+        self.assertTrue(ambiguous)
+        self.assertIn("git add .", lexed)
+        self.assertEqual(coarse_only, [])
+
+    def test_advisory_decision(self):
+        self.assertEqual(self.mod.advisory_decision(False), "ask")
+        self.assertIsNone(self.mod.advisory_decision(True))
 
     def test_coarse_split_keeps_redirections(self):
         for cmd in ("echo hi 2>&1", "echo hi &>/dev/null", "echo hi >&2", "cat <&3", "echo hi >| f"):
