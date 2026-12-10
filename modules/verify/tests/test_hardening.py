@@ -592,7 +592,10 @@ class FlagScopeTests(ForgeryCase):
         self.make_repo(spec)
         r = self.criteria("lint", self.spec)
         self.assertNotEqual(r.rc, 0, r.text)
-        self.assertIn("runner/a.ini", r.text)
+        # Lint refuses these commands for their shell syntax; the walk behind
+        # it must still name the config the nested script reads.
+        named = [p for p, _ in load_criteria_module().command_paths(spec)]
+        self.assertIn("runner/a.ini", named)
 
     def test_runner_config_flag_still_must_exist(self):
         for cmd in ("pytest -c runner/a.ini -q", "python3 -m pytest -c runner/a.ini",
@@ -960,7 +963,30 @@ class HiddenProgramLintTests(ForgeryCase):
         ("word with whitespace", "sh -c 'mytool --x'", "whitespace"),
         ("bash with no arguments", "true && bash", "stdin"),
         ("sh with only options", "sh -x -e", "stdin"),
-        ("xargs with no command", "true | xargs", "stdin"),
+        ("xargs with no command", "true && xargs", "stdin"),
+        # Shell keywords and builtins in program position.
+        ("if block", "if true; then jest; fi", "'if'"),
+        ("trap", "trap jest EXIT", "'trap'"),
+        ("source", "source tests/acceptance/env", "'source'"),
+        ("dot", ". tests/acceptance/env", "'.'"),
+        ("while", "while true; do jest; done", "'while'"),
+        ("export", "export A=1", "'export'"),
+        ("command with an option", "command -p jest", "'command'"),
+        ("exec with nothing to run", "exec", "'exec'"),
+        # Programs fed through stdin.
+        ("shell after a pipe", "true | sh tests/acceptance/test_ac1.sh", "after a pipe"),
+        ("xargs after a pipe", "true | xargs mytool", "after a pipe"),
+        ("node after a pipe", "true | node x.js", "after a pipe"),
+        ("python after a pipe", "true | python3 x.py", "after a pipe"),
+        ("perl after a pipe", "true | perl x.pl", "after a pipe"),
+        ("shell -s", "sh -s mytool", "-s"),
+        ("shell -es cluster", "bash -es mytool", "-s"),
+        ("shell reads -", "sh - mytool", "stdin"),
+        ("node reads /dev/stdin", "node /dev/stdin", "stdin"),
+        ("python reads /dev/fd/0", "python3 /dev/fd/0", "stdin"),
+        ("ruby reads /proc/self/fd/0", "ruby /proc/self/fd/0", "stdin"),
+        ("node with no script", "node", "stdin"),
+        ("python with only options", "python3 -u -B", "stdin"),
     )
 
     def lint(self, **fields):
@@ -982,7 +1008,8 @@ class HiddenProgramLintTests(ForgeryCase):
 
     def test_plain_commands_still_lint(self):
         r = self.lint(setup="true || timeout -s KILL 30 mytool && env -i A=1 mytool ; "
-                            "sh tests/acceptance/test_ac1.sh | xargs -n 1 echo @a+b%c,d:e")
+                            "command mytool && exec mytool @a+b%c,d:e | grep -c x ; "
+                            "python3 -m pytest -q && node x.js && sh tests/acceptance/test_ac1.sh")
         self.assertEqual(r.rc, 0, r.text)
 
 

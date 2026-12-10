@@ -222,18 +222,18 @@ def hidden_construct(cmd):
             break
     if found is None:
         words = split_cmd(cmd)
-        segments, segment = [], []
+        segments, segment, before = [], [], None
         for w in words + [";"]:
             if w and set(w) <= SEPARATORS:
                 if w not in COMMAND_SEPARATORS:
                     found = f"the separator {w!r}"
                     break
-                segments.append(segment)
-                segment = []
+                segments.append((segment, before == "|"))
+                segment, before = [], w
             else:
                 segment.append(w)
-        for seg in segments if found is None else ():
-            found = segment_construct(seg)
+        for seg, piped in segments if found is None else ():
+            found = segment_construct(seg, piped)
             if found:
                 break
     if found is None:
@@ -242,8 +242,29 @@ def hidden_construct(cmd):
             "script under a protected path")
 
 
-def segment_construct(words):
-    """The construct in one simple command that may hide what runs, or None."""
+# Shell keywords and builtins that run, define or hide other commands. A
+# segment may not start with one; `command` and `exec` are allowed only as a
+# plain wrapper in front of a program.
+SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "while", "until", "do", "done",
+                            "for", "case", "esac", "in", "select", "function", "coproc", "trap",
+                            "alias", "source", ".", "builtin", "command", "exec", "eval", "let",
+                            "declare", "typeset", "export", "readonly", "local", "set"})
+INTERPRETERS = re.compile(r"^(node|nodejs|python[0-9.]*|perl|ruby|deno|bun)$")
+STDIN_PATHS = re.compile(r"^(-|/dev/stdin|/dev/fd/.*|/proc/self/fd/.*)$")
+
+
+def segment_construct(words, piped=False):
+    """The construct in one simple command that may hide what runs, or None.
+    piped: the segment reads the previous one's output through |."""
+    first = 0
+    while first < len(words) and "=" in words[first] and not words[first].startswith("-"):
+        first += 1  # VAR=value assignments
+    while first < len(words) and words[first] in ("command", "exec"):
+        if first + 1 >= len(words) or words[first + 1].startswith("-"):
+            return f"the shell keyword or builtin {words[first]!r}"
+        first += 1  # a plain wrapper; judge the program after it
+    if first < len(words) and words[first] in SHELL_KEYWORDS:
+        return f"the shell keyword or builtin {words[first]!r}"
     for i, w in enumerate(words):
         name = w.rsplit("/", 1)[-1]
         bad = sorted(set(w) & set(";&|"))
@@ -256,11 +277,20 @@ def segment_construct(words):
         if name == "env" and any(o.startswith("--split-string") or (
                 o.startswith("-") and not o.startswith("--") and "S" in o) for o in words[i + 1:]):
             return "env -S or --split-string"
-        if name in SHELLS or name == "xargs":  # each reads stdin when given nothing to run
-            rest = words[i + 1:]
-            has_c = any(o[:1] in "-+" and not o.startswith("--") and "c" in o for o in rest)
-            if not has_c and not any(o[:1] not in "-+" for o in rest):
-                return f"{name} with no script or command, which reads from stdin"
+        shell, interp = name in SHELLS, bool(INTERPRETERS.match(name))
+        if not (shell or interp or name == "xargs"):
+            continue
+        if piped:
+            return f"{name} after a pipe (it can run what the pipe feeds it)"
+        rest = words[i + 1:]
+        clusters = [o[1:] for o in rest if o[:1] in "-+" and not o.startswith("--") and len(o) > 1]
+        if shell and any("s" in c for c in clusters):
+            return f"{name} -s (a script read from stdin)"
+        if (shell or interp) and any(STDIN_PATHS.match(o) for o in rest):
+            return f"{name} with a script read from stdin"
+        has_c = shell and any("c" in c for c in clusters)
+        if not has_c and not any(o[:1] not in "-+" for o in rest):
+            return f"{name} with nothing to run (it reads stdin)"
     return None
 
 
