@@ -483,7 +483,8 @@ class CommandConfigTests(ForgeryCase):
         ("--rootdir", "sh tests/acceptance/test_ac1.sh --rootdir=rootd", "rootd/x.txt"),
         ("-p", "sh tests/acceptance/test_ac1.sh -p plug.mod", "plug/mod.py"),
         ("--confcutdir", "sh tests/acceptance/test_ac1.sh --confcutdir cut", "cut/x.txt"),
-        ("after &&", "true&&sh tests/acceptance/test_ac1.sh -c runner/e.yml", "runner/e.yml"),
+        ("after &&", "sh tests/acceptance/test_ac1.sh&&sh tests/acceptance/test_ac1.sh -c runner/e.yml",
+         "runner/e.yml"),
     ]
 
     def test_files_named_by_runner_flags_are_protected(self):

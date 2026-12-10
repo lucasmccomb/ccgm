@@ -248,7 +248,16 @@ def hidden_construct(cmd):
 SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "while", "until", "do", "done",
                             "for", "case", "esac", "in", "select", "function", "coproc", "trap",
                             "alias", "source", ".", "builtin", "command", "exec", "eval", "let",
-                            "declare", "typeset", "export", "readonly", "local", "set"})
+                            "declare", "typeset", "export", "readonly", "local", "set",
+                            "time", "hash", "enable", "unset", "shopt", "cd", "umask", "ulimit",
+                            "read", "mapfile", "readarray", "wait", "jobs", "fg", "bg", "disown",
+                            "kill", "getopts", "shift", "return", "break", "continue",
+                            "times", "type", "printf", "true", "false", "test", "["})
+# echo and exit stay allowed: neither runs another program, spec_programs still
+# reserves both names, and #1221's protected run tests use `echo ...` and `exit 3`.
+# The only programs a pipe may feed: filters that read text and run nothing.
+PIPE_FILTERS = frozenset({"grep", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "cat"})
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 INTERPRETERS = re.compile(r"^(node|nodejs|python[0-9.]*|perl|ruby|deno|bun)$")
 STDIN_PATHS = re.compile(r"^(-|/dev/stdin|/dev/fd/.*|/proc/self/fd/.*)$")
 
@@ -257,14 +266,17 @@ def segment_construct(words, piped=False):
     """The construct in one simple command that may hide what runs, or None.
     piped: the segment reads the previous one's output through |."""
     first = 0
-    while first < len(words) and "=" in words[first] and not words[first].startswith("-"):
-        first += 1  # VAR=value assignments
     while first < len(words) and words[first] in ("command", "exec"):
         if first + 1 >= len(words) or words[first + 1].startswith("-"):
             return f"the shell keyword or builtin {words[first]!r}"
         first += 1  # a plain wrapper; judge the program after it
     if first < len(words) and words[first] in SHELL_KEYWORDS:
         return f"the shell keyword or builtin {words[first]!r}"
+    for w in words:
+        if ASSIGNMENT.match(w):
+            return f"the environment setting {w!r}"
+    if piped and first < len(words) and words[first] not in PIPE_FILTERS:
+        return f"{words[first]!r} after a pipe, where only {', '.join(sorted(PIPE_FILTERS))} may run"
     for i, w in enumerate(words):
         name = w.rsplit("/", 1)[-1]
         bad = sorted(set(w) & set(";&|"))

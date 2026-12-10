@@ -209,7 +209,9 @@ class SetupTests(ForgeryCase):
         self.assert_rejected_for("setup")
 
     def test_edited_setup_log_fails(self):
-        self.make_repo(spec_with(setup="true"))
+        self.make_repo(spec_with(setup="sh tests/acceptance/noop.sh"))
+        self.write("tests/acceptance/noop.sh", "")
+        self.base = self.commit("no-op setup script")
         self.launch()
         self.build_impl()
         self.assertEqual(self.criteria("run", self.spec).rc, 0)
@@ -953,17 +955,17 @@ class HiddenProgramLintTests(ForgeryCase):
         ("backslash", "sh tests/acceptance/test_ac1.sh my\\tool", "'\\\\'"),
         ("glob", "sh tests/acceptance/*.sh", "'*'"),
         ("brace", "sh tests/acceptance/test_ac{1,2}.sh", "'{'"),
-        ("lone &", "true & mytool", "'&'"),
-        ("|&", "true |& mytool", "'|&'"),
+        ("lone &", "mytool & mytool", "'&'"),
+        ("|&", "mytool |& mytool", "'|&'"),
         ("; inside quotes", "sh tests/acceptance/test_ac1.sh 'a;b'", "';'"),
         ("env -S", "env -S 'mytool --x' tests", "env -S"),
         ("env -iS cluster", "env -iS mytool", "env -S"),
         ("env --split-string", "env --split-string=mytool", "env -S"),
         ("eval", "eval mytool", "eval"),
         ("word with whitespace", "sh -c 'mytool --x'", "whitespace"),
-        ("bash with no arguments", "true && bash", "stdin"),
+        ("bash with no arguments", "mytool && bash", "stdin"),
         ("sh with only options", "sh -x -e", "stdin"),
-        ("xargs with no command", "true && xargs", "stdin"),
+        ("xargs with no command", "mytool && xargs", "stdin"),
         # Shell keywords and builtins in program position.
         ("if block", "if true; then jest; fi", "'if'"),
         ("trap", "trap jest EXIT", "'trap'"),
@@ -974,11 +976,11 @@ class HiddenProgramLintTests(ForgeryCase):
         ("command with an option", "command -p jest", "'command'"),
         ("exec with nothing to run", "exec", "'exec'"),
         # Programs fed through stdin.
-        ("shell after a pipe", "true | sh tests/acceptance/test_ac1.sh", "after a pipe"),
-        ("xargs after a pipe", "true | xargs mytool", "after a pipe"),
-        ("node after a pipe", "true | node x.js", "after a pipe"),
-        ("python after a pipe", "true | python3 x.py", "after a pipe"),
-        ("perl after a pipe", "true | perl x.pl", "after a pipe"),
+        ("shell after a pipe", "mytool | sh tests/acceptance/test_ac1.sh", "after a pipe"),
+        ("xargs after a pipe", "mytool | xargs mytool", "after a pipe"),
+        ("node after a pipe", "mytool | node x.js", "after a pipe"),
+        ("python after a pipe", "mytool | python3 x.py", "after a pipe"),
+        ("perl after a pipe", "mytool | perl x.pl", "after a pipe"),
         ("shell -s", "sh -s mytool", "-s"),
         ("shell -es cluster", "bash -es mytool", "-s"),
         ("shell reads -", "sh - mytool", "stdin"),
@@ -987,6 +989,18 @@ class HiddenProgramLintTests(ForgeryCase):
         ("ruby reads /proc/self/fd/0", "ruby /proc/self/fd/0", "stdin"),
         ("node with no script", "node", "stdin"),
         ("python with only options", "python3 -u -B", "stdin"),
+        # Environment settings, pipe targets and builtins.
+        ("assignment prefix", "A=1 sh tests/acceptance/test_ac1.sh", "'A=1'"),
+        ("assignment through env", "env A=1 mytool", "'A=1'"),
+        ("standalone assignment", "A=1", "'A=1'"),
+        ("program after a pipe", "mytool | sed s/a/b/", "'sed'"),
+        ("time", "time jest", "'time'"),
+        ("cd", "cd tests && jest", "'cd'"),
+        ("true", "true || jest", "'true'"),
+        ("test", "test -f x", "'test'"),
+        ("printf", "printf x", "'printf'"),
+        ("type", "type jest", "'type'"),
+        ("unset", "unset A", "'unset'"),
     )
 
     def lint(self, **fields):
@@ -1007,9 +1021,10 @@ class HiddenProgramLintTests(ForgeryCase):
                     self.assertIn("script under a protected path", r.text)
 
     def test_plain_commands_still_lint(self):
-        r = self.lint(setup="true || timeout -s KILL 30 mytool && env -i A=1 mytool ; "
-                            "command mytool && exec mytool @a+b%c,d:e | grep -c x ; "
-                            "python3 -m pytest -q && node x.js && sh tests/acceptance/test_ac1.sh")
+        r = self.lint(setup="mytool || timeout -s KILL 30 mytool && env -i mytool ; "
+                            "command mytool && exec mytool @a+b%c,d:e | grep -c x | sort | wc -l ; "
+                            "python3 -m pytest -q --tb=short && node x.js | head -n 1 ; "
+                            "sh tests/acceptance/test_ac1.sh")
         self.assertEqual(r.rc, 0, r.text)
 
 
@@ -1370,7 +1385,8 @@ class LockfileBinNameTests(LockfileRawCase):
             "integrity": "sha512-x"}
         after["packages"][""]["dependencies"] = {"left-pad": "^1.3.0"}
         mutate(after["packages"])
-        return self.change({"package.json": manifest({}), "package-lock.json": json.dumps(base) + "\n"},
+        return self.change({"package.json": manifest({}), "package-lock.json": json.dumps(base) + "\n",
+                            "tests/acceptance/noop.sh": ""},
                            {"package.json": manifest({"left-pad": "^1.3.0"}),
                             "package-lock.json": json.dumps(after) + "\n"},
                            allowed_dependencies={"package.json": ["left-pad"]},
@@ -1386,7 +1402,7 @@ class LockfileBinNameTests(LockfileRawCase):
         with self.subTest("verify.cmd"):
             self.assert_lockfile_weakened(self.claim("sh"), "package-lock.json")
         with self.subTest("setup"):
-            self.assert_lockfile_weakened(self.claim("mytool", setup="true || mytool --x"),
+            self.assert_lockfile_weakened(self.claim("mytool", setup="sh tests/acceptance/noop.sh || mytool --x"),
                                           "package-lock.json")
 
     def test_newly_reserved_fixed_names_are_weakening(self):
@@ -1401,9 +1417,9 @@ class LockfileBinNameTests(LockfileRawCase):
 
     def test_every_word_after_a_launcher_is_reserved(self):
         # timeout's -s takes a value; the program is the word after the duration.
-        for setup in ("true || timeout -s KILL 30 mytool",
-                      "true || find . -name x -exec mytool +",
-                      "true || env -u HOME mytool"):
+        for setup in ("sh tests/acceptance/noop.sh || timeout -s KILL 30 mytool",
+                      "sh tests/acceptance/noop.sh || find . -name x -exec mytool +",
+                      "sh tests/acceptance/noop.sh || env -u HOME mytool"):
             with self.subTest(setup):
                 self.assert_lockfile_weakened(self.claim("mytool", setup=setup),
                                               "package-lock.json")
