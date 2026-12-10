@@ -7,6 +7,7 @@ a usable prefix behind.
 from __future__ import annotations
 
 import re
+from urllib.parse import parse_qsl, quote
 
 DEFAULT_LIMIT = 4096
 
@@ -31,7 +32,25 @@ _PATTERNS = [
 ]
 
 
-def redact(text, limit=DEFAULT_LIMIT, keep="head"):
+# A query key kept as-is; any other key may itself be a token (`?eyJhbGciOi…`).
+SAFE_QUERY_KEY = re.compile(r"[A-Za-z0-9_.\-\[\]]{1,32}")
+
+
+def mask_query(route):
+    """Keep a route's path and safe query names; replace every value, and
+    every key outside SAFE_QUERY_KEY, with `…`, and drop the fragment. Query
+    strings carry OAuth codes, magic-link tokens and session ids, and the
+    route goes into the brief and the GitHub issue. Same output as the
+    widget's safeRoute()."""
+    if route is None:
+        return None
+    path, _, query = str(route).partition("#")[0].partition("?")
+    names = [quote(k, safe="!*'()") if SAFE_QUERY_KEY.fullmatch(k) else "…"
+             for k, _ in parse_qsl(query, keep_blank_values=True)]
+    return path + ("?" + "&".join(f"{k}=…" for k in names) if names else "")
+
+
+def redact(text,limit=DEFAULT_LIMIT, keep="head"):
     """Mask secrets in `text`, then cap it at `limit` characters.
 
     keep="head" keeps the start (request text); keep="tail" keeps the end

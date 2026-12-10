@@ -34,6 +34,21 @@ export function capBytes(value, maxBytes) {
   return str.slice(0, read);
 }
 
+// A query key kept as-is; any other key may itself be a token (`?eyJhbGciOi…`).
+const SAFE_QUERY_KEY = /^[A-Za-z0-9_.\-[\]]{1,32}$/;
+
+// The route to send: the pathname plus the safe query names, every value and
+// every other key replaced by `…`, no fragment. Query strings carry OAuth
+// codes, magic-link tokens and session ids, and the route ends up in a GitHub
+// issue. Same output as redact.py's mask_query().
+export function safeRoute(pathname, search) {
+  const query = String(search ?? '').split('#')[0];
+  const names = [...new URLSearchParams(query).keys()];
+  if (names.length === 0) return pathname;
+  const shown = names.map((k) => (SAFE_QUERY_KEY.test(k) ? encodeURIComponent(k) : '…'));
+  return `${pathname}?${shown.map((k) => `${k}=…`).join('&')}`;
+}
+
 function base64DecodedLength(b64) {
   const padding = b64.endsWith('==') ? 2 : b64.endsWith('=') ? 1 : 0;
   return Math.floor((b64.length * 3) / 4) - padding;
@@ -452,7 +467,7 @@ function defineElement() {
       }
       const payload = buildPayload({
         text,
-        route: location.pathname + location.search,
+        route: safeRoute(location.pathname, location.search),
         selector: this.picked && this.picked.selector,
         domSubtree: this.picked && this.picked.domSubtree,
         consoleErrors: this.consoleLog.text(),

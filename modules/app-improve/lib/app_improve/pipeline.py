@@ -28,7 +28,7 @@ import threading
 import time
 
 from . import checks, config, gitutil, github, land, prompt, queue, recovery, registry, risk, runner, settings, undo
-from .redact import redact
+from .redact import mask_query, redact
 
 TEXT_MAX_BYTES = 8 * 1024
 FIELD_CAPS = {
@@ -139,6 +139,9 @@ def validate_request(body):
         value = _optional_str(body, key, cap)
         if value:
             request[key] = value
+    if "route" in request:
+        # An older widget sends the raw query; keep only the names.
+        request["route"] = mask_query(request["route"])
     shot = None
     if body.get("screenshotPngBase64") is not None:
         shot = decode_screenshot(body["screenshotPngBase64"])
@@ -553,7 +556,8 @@ class Pipeline:
         the draft PR that closes it. Returns (issue_url, pr_url)."""
         gh = _github(repo, self.gh_bin)
         gh.push_branch(branch)
-        issue_body = f"Route: {request.get('route') or '-'}\nBuild: {request.get('buildSha') or '-'}\n"
+        # The store masked the query at load; redact() catches secret-shaped path tokens.
+        issue_body = f"Route: {redact(request.get('route')) or '-'}\nBuild: {request.get('buildSha') or '-'}\n"
         issue_url = gh.create_issue(request["text"], issue_body)
         number = github.URL_RE.match(issue_url).group(3)
         lines = [f"Closes #{number}", "", f"Land mode: {landed.mode}"]
