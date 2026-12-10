@@ -106,20 +106,36 @@ def compile_item(item):
         item["error"] = item.get("error") or "missing Check"
 
 
-def parse_diff(text):
-    """Return {path: {"added": [lines], "removed": [lines]}} from `git diff -U0`."""
-    files, cur = {}, None
-    for line in text.splitlines():
+def parse_diff(text, names):
+    """Return ({path: {"added": [...], "removed": [...]}}, error or None).
+
+    `names` is the exact path list from `git diff --name-only -z`, in diff
+    order. A `diff --git` line always opens a file section (hunk lines start
+    with +, -, space or backslash). Inside a section, `---`/`+++` are header
+    lines only before the first `@@`; after it a line is classified by its
+    first character alone, so added content `++x` is never dropped.
+    """
+    files = {n: {"added": [], "removed": []} for n in names}
+    index, in_hunk, cur = -1, False, None
+    for line in text.split("\n"):
         if line.startswith("diff --git "):
-            m = re.match(r"diff --git a/(.*) b/(.*)$", line)
-            cur = files.setdefault(m.group(2), {"added": [], "removed": []}) if m else None
-        elif cur is None or line.startswith(("+++", "---")):
+            index += 1
+            in_hunk = False
+            cur = files[names[index]] if index < len(names) else None
+        elif cur is None:
+            continue
+        elif line.startswith("@@"):
+            in_hunk = True
+        elif not in_hunk:
             continue
         elif line.startswith("+"):
             cur["added"].append(line[1:])
         elif line.startswith("-"):
             cur["removed"].append(line[1:])
-    return files
+    error = None
+    if index + 1 != len(names):
+        error = f"diff has {index + 1} file sections but --name-only lists {len(names)}; line triggers may be missed"
+    return files, error
 
 
 def match_item(item, files):
@@ -153,7 +169,12 @@ def run(base, head):
     diff = git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", f"{base}...{head}")
     if diff.returncode != 0:
         return None, f"git diff {base}...{head} failed: {diff.stderr.strip()}"
-    files = parse_diff(diff.stdout)
+    names = git("diff", "--name-only", "-z", "--no-renames", f"{base}...{head}")
+    if names.returncode != 0:
+        return None, f"git diff --name-only {base}...{head} failed: {names.stderr.strip()}"
+    files, parse_error = parse_diff(diff.stdout, [n for n in names.stdout.split("\0") if n])
+    if parse_error:
+        out["errors"].append({"id": "(diff)", "error": parse_error})
     files.pop(CHECKLIST_PATH, None)  # its own trigger text would match itself
     items = parse_checklist(shown.stdout)
     out["items_total"] = len(items)

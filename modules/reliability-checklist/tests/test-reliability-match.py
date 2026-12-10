@@ -188,6 +188,84 @@ class MatchTest(unittest.TestCase):
         self.assertEqual(self.ids(out), ["RC-10"])
         self.assertEqual(out["errors"][0]["id"], "RC-9")
 
+    def use_checklist(self, text):
+        write(self.root, ".claude/reliability-checklist.md", text)
+        commit(self.root, "checklist")
+        self.branch()
+
+    def test_added_line_starting_with_plusplus_is_seen(self):
+        self.use_checklist("""## RC-20: plusplus
+
+- **Trigger:**
+  - added: `^\\+\\+evil`
+- **Check:** x
+- **Incidents:** #1
+""")
+        write(self.root, "lib/a.txt", "++evil\n")  # diff line is "+++evil"
+        commit(self.root, "c")
+        self.assertEqual(self.ids(self.match()), ["RC-20"])
+
+    def test_removed_line_starting_with_dashdash_is_seen(self):
+        write(self.root, "lib/a.txt", "--x\nkeep\n")
+        commit(self.root, "seed")
+        self.use_checklist("""## RC-21: dashdash
+
+- **Trigger:**
+  - removed: `^--x`
+- **Check:** x
+- **Incidents:** #1
+""")
+        write(self.root, "lib/a.txt", "keep\n")  # diff line is "---x"
+        commit(self.root, "c")
+        self.assertEqual(self.ids(self.match()), ["RC-21"])
+
+    def test_path_containing_space_b_slash(self):
+        self.use_checklist("""## RC-22: odd path
+
+- **Trigger:**
+  - paths: `dir b/*.sql`
+  - added: `drop table`
+- **Check:** x
+- **Incidents:** #1
+""")
+        write(self.root, "dir b/x.sql", "drop table t;\n")
+        commit(self.root, "c")
+        out = self.match()
+        self.assertEqual(self.ids(out), ["RC-22"])
+        self.assertEqual(out["matched"][0]["reasons"][0]["file"], "dir b/x.sql")
+        self.assertEqual(out["errors"], [])
+
+    def test_path_with_spaces_and_unicode(self):
+        self.use_checklist("""## RC-23: spaced path
+
+- **Trigger:**
+  - paths: `my docs/*.md`
+- **Check:** x
+- **Incidents:** #1
+""")
+        write(self.root, "my docs/r\u00e9sum\u00e9 notes.md", "x\n")
+        commit(self.root, "c")
+        out = self.match()
+        self.assertEqual(self.ids(out), ["RC-23"])
+        self.assertEqual(out["matched"][0]["reasons"][0]["file"], "my docs/r\u00e9sum\u00e9 notes.md")
+
+    def test_binary_and_mode_only_changes_do_not_misalign_sections(self):
+        self.use_checklist("""## RC-24: after odd files
+
+- **Trigger:**
+  - paths: `z/**`
+  - added: `needle`
+- **Check:** x
+- **Incidents:** #1
+""")
+        with open(os.path.join(self.root, "a.bin"), "wb") as f:
+            f.write(b"\x00\x01\x02")
+        write(self.root, "z/f.txt", "needle\n")
+        commit(self.root, "c")
+        out = self.match()
+        self.assertEqual(self.ids(out), ["RC-24"])
+        self.assertEqual(out["errors"], [])
+
     def test_unresolvable_base_exits_2(self):
         sh(self.root, "git", "rm", "-q", ".claude/reliability-checklist.md")
         commit(self.root, "rm")
