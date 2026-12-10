@@ -174,7 +174,7 @@ JSON
   # identical copy with a link on run one (existing behavior), and run two
   # prunes that registration. Run three has nothing left to change.
   CCGM_NON_INTERACTIVE=1 bash "$ROOT/update.sh" --prune </dev/null >"$dir/prune-warm.log" 2>&1
-  mtime() { stat -f %m "$1" 2>/dev/null || stat -c %Y "$1"; }
+  mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
   cp "$CL/settings.json" "$dir/settings.after-first"
   local m1 m2
   m1="$(mtime "$CL/settings.json")"
