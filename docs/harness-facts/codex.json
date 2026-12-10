@@ -1,7 +1,7 @@
 {
   "facts": [
     {
-      "evidence_sha256": "441cbaac1569d9feade707818f9f6e0b51a9571f21feb3010abbb20a8cf8f606",
+      "evidence_sha256": "56acc31f4eeeab8b5e979a0bb18fa821a84cd68c35331abbc21994b0da2c485a",
       "fact": "exec_exit_codes_on_failure",
       "harness": "codex",
       "observed": {
@@ -9,34 +9,36 @@
         "strict_config_unknown_key": 1,
         "unknown_flag": 2
       },
-      "probed_at": "2026-12-10T17:10:09Z",
+      "probed_at": "2026-12-10T17:58:59Z",
       "version": "0.175.0"
     },
     {
-      "evidence_sha256": "4eca575ea600890aba8305b25faaadc4e4d643dd3eefac49823a27668598143f",
+      "evidence_sha256": "8d0477fa80003c68c2be5261cc6bbaa931d62db23f5874914c9f0dc6099545ed",
       "fact": "global_agents_md_counts_toward_cap",
       "harness": "codex",
       "observed": {
-        "cap_bytes": 32768,
-        "global_25kib_plus_project_20kib_both_whole": true,
         "global_counts_toward_cap": false,
-        "project_file_40kib_alone_truncated": true
+        "project_cap_bytes_between": [
+          32800,
+          32900
+        ],
+        "project_lines_loaded_with_25000_byte_global": 200
       },
-      "probed_at": "2026-12-10T17:09:54Z",
+      "probed_at": "2026-12-10T17:58:43Z",
       "version": "0.175.0"
     },
     {
-      "evidence_sha256": "3206b070a93d77d002d45e049912227a7bc07863eb684f0e1e28b2e23854518b",
+      "evidence_sha256": "e734fc6f73da469b6745f81ed0052a4adbd77a439fd47e5aaddbf9039665386d",
       "fact": "pretooluse_tool_names",
       "harness": "codex",
       "observed": {
-        "unobservable": "a PreToolUse payload exists only after an authenticated model turn; the only credentials sit in the user's Codex home, and the user-level hooks there run on every turn and cannot be switched off from the command line"
+        "unobservable": "a PreToolUse payload exists only after a model turn that calls a tool; that needs an authenticated provider or a local stub provider, and the probe has neither"
       },
-      "probed_at": "2026-12-10T17:09:54Z",
+      "probed_at": "2026-12-10T17:58:43Z",
       "version": "0.175.0"
     },
     {
-      "evidence_sha256": "e198bbd8b424b51fdbbc4801772ca4d2e38676cfe13ebcf7020a7a1a11f595fc",
+      "evidence_sha256": "fbbec2a1fbbc87a31808012bcf1d928fbdb656bd00a60706e3e3d4195cb9fe04",
       "fact": "skill_extra_frontmatter_loads",
       "harness": "codex",
       "observed": {
@@ -49,18 +51,18 @@
         ],
         "loads": true
       },
-      "probed_at": "2026-12-10T17:09:54Z",
+      "probed_at": "2026-12-10T17:58:43Z",
       "version": "0.175.0"
     },
     {
-      "evidence_sha256": "19c2820b2e81c58d5a5216ebd79606a06c7d757bfd2a7d6b7c27d111fe39f5cc",
+      "evidence_sha256": "b53daf21bb8ed84adce87f48e0e13117a437251ed94507817bd82484a0059135",
       "fact": "skills_user_path",
       "harness": "codex",
       "observed": {
         "codex_home_skills_loaded": true,
         "home_agents_skills_loaded": true
       },
-      "probed_at": "2026-12-10T17:09:54Z",
+      "probed_at": "2026-12-10T17:58:43Z",
       "version": "0.175.0"
     }
   ],

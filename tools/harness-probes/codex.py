@@ -1,12 +1,19 @@
-"""Codex CLI fact probes. Every probe runs in a fresh temp HOME, CODEX_HOME and cwd.
+"""Codex CLI fact probes. Every probe runs in a fresh temp HOME, CODEX_HOME and cwd,
+with a scrubbed environment: no API keys, no OPENAI_* or CODEX_* variables other than
+the temp CODEX_HOME.
 
-Most facts come from `codex debug prompt-input`, which renders the model-visible
-input without a model call. No probe reads a credential file. The binary is called
-by absolute path, so a shell alias with a bypass flag never applies.
+Each fact has two functions. `<fact>(ctx)` runs the probe and returns the raw evidence
+(JSON or text bytes). `derive_<fact>(evidence)` turns that evidence into the observed
+value with no I/O, so --check can re-derive a stored value from its evidence file.
+
+Most facts come from `codex debug prompt-input`, which renders the model-visible input
+without a model call. No probe reads a credential file. The binary is called by absolute
+path, so a shell alias with a bypass flag never applies.
 """
 import json
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 
@@ -20,7 +27,7 @@ FACTS = [
     "exec_exit_codes_on_failure",
 ]
 
-# Model-free probes. --check --reprobe runs these again.
+# Model-free probes. --check --reprobe runs these live again.
 REPROBE = [
     "skills_user_path",
     "skill_extra_frontmatter_loads",
@@ -28,7 +35,9 @@ REPROBE = [
     "exec_exit_codes_on_failure",
 ]
 
-CAP_BYTES = 32 * 1024
+LINE_BYTES = 100  # every AGENTS.md line in the cap probe is exactly this long
+KEEP_ENV = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TERM")
+MAX_OUT = 2000
 
 
 def _bin(ctx):
@@ -36,22 +45,22 @@ def _bin(ctx):
 
 
 def version():
-    path = os.environ.get("CCGM_PROBE_CODEX_BIN") or _which()
-    out = subprocess.run([path, "--version"], capture_output=True, text=True).stdout
+    try:
+        path = os.environ.get("CCGM_PROBE_CODEX_BIN") or shutil.which("codex") or "codex"
+        out = subprocess.run([os.path.abspath(path), "--version"], capture_output=True, text=True).stdout
+    except OSError:
+        return "unknown"
     m = re.search(r"\d+\.\d+\.\d+\S*", out)
     return m.group(0) if m else "unknown"
 
 
-def _which():
-    import shutil
-    path = shutil.which("codex")
-    if not path:
-        return "codex"
-    return os.path.abspath(path)
+def _error(message):
+    """probe.load_harness sets ProbeError on this module after loading it."""
+    return ProbeError(message)  # noqa: F821
 
 
 class _Scratch:
-    """A fresh HOME, CODEX_HOME and git work dir."""
+    """A fresh HOME, CODEX_HOME and git work dir, removed on exit."""
 
     def __init__(self):
         self._tmp = tempfile.TemporaryDirectory(prefix="ccgm-probe-codex-")
@@ -64,7 +73,8 @@ class _Scratch:
         subprocess.run(["git", "init", "-q", self.work], check=True)
 
     def env(self):
-        env = dict(os.environ)
+        """A small allowlist. Anything that could carry a credential is left out."""
+        env = {k: os.environ[k] for k in KEEP_ENV if k in os.environ}
         env.update(HOME=self.home, CODEX_HOME=self.codex_home)
         return env
 
@@ -97,82 +107,104 @@ def skills_user_path(ctx):
     with _Scratch() as s:
         s.write(os.path.join(s.home, ".agents", "skills", "probe-agents", "SKILL.md"), _skill("probe-agents"))
         s.write(os.path.join(s.codex_home, "skills", "probe-legacy", "SKILL.md"), _skill("probe-legacy"))
-        out = _prompt_input(ctx, s)
-    observed = {
-        "home_agents_skills_loaded": "probe-agents" in out,
-        "codex_home_skills_loaded": "probe-legacy" in out,
+        return _prompt_input(ctx, s)
+
+
+def derive_skills_user_path(evidence):
+    text = evidence.decode(errors="replace")
+    return {
+        "home_agents_skills_loaded": "probe-agents" in text,
+        "codex_home_skills_loaded": "probe-legacy" in text,
     }
-    return observed, out
+
+
+EXTRA_KEYS = ["when_to_use", "allowed-tools", "disable-model-invocation", "context", "argument-hint"]
 
 
 def skill_extra_frontmatter_loads(ctx):
     """Does a skill whose frontmatter has Claude-only keys still load?"""
-    extra = (
-        "when_to_use: probe\nallowed-tools: Bash\ndisable-model-invocation: true\n"
-        "context: fork\nargument-hint: x\n"
-    )
+    extra = "when_to_use: probe\nallowed-tools: Bash\ndisable-model-invocation: true\ncontext: fork\nargument-hint: x\n"
     with _Scratch() as s:
         s.write(os.path.join(s.codex_home, "skills", "probe-extra", "SKILL.md"), _skill("probe-extra", extra))
-        out = _prompt_input(ctx, s)
-    observed = {
-        "loads": "probe-extra" in out,
-        "extra_keys": ["when_to_use", "allowed-tools", "disable-model-invocation", "context", "argument-hint"],
-    }
-    return observed, out
+        return _prompt_input(ctx, s)
+
+
+def derive_skill_extra_frontmatter_loads(evidence):
+    return {"loads": "probe-extra" in evidence.decode(errors="replace"), "extra_keys": EXTRA_KEYS}
 
 
 def pretooluse_tool_names(ctx):
     """Tool names in PreToolUse hook input need a live model turn that calls a tool."""
-    reason = (
-        "unobservable: a PreToolUse payload exists only after an authenticated model turn; "
-        "the only credentials sit in the user's Codex home, and the user-level hooks there "
-        "run on every turn and cannot be switched off from the command line"
+    raise ctx.ProbeError(
+        "a PreToolUse payload exists only after a model turn that calls a tool; that needs an "
+        "authenticated provider or a local stub provider, and the probe has neither"
     )
-    raise ctx.ProbeError(reason.replace("unobservable: ", "", 1))
 
 
-def _agents_md_included(ctx, global_kib, project_kib):
-    with _Scratch() as s:
-        line = "x" * 99 + "\n"
-        s.write(os.path.join(s.codex_home, "AGENTS.md"),
-                "GLOBALSTART\n" + line * (global_kib * 10) + "GLOBALEND\n")
-        s.write("AGENTS.md", "PROJSTART\n" + line * (project_kib * 10) + "PROJEND\n")
-        out = _prompt_input(ctx, s)
-    return {m: m in out for m in ("GLOBALSTART", "GLOBALEND", "PROJSTART", "PROJEND")}, out
+def derive_pretooluse_tool_names(evidence):
+    raise _error("pretooluse_tool_names is always unobservable")
+
+
+def _numbered(tag, size_bytes):
+    """Lines of exactly LINE_BYTES bytes: tag, 5-digit number, space, filler, newline."""
+    count = size_bytes // LINE_BYTES
+    filler = "x" * (LINE_BYTES - len(tag) - 5 - 1 - 1)
+    return "".join(f"{tag}{i:05d} {filler}\n" for i in range(1, count + 1))
 
 
 def global_agents_md_counts_toward_cap(ctx):
-    """Is the 32 KiB cap shared by the global and project AGENTS.md files?"""
-    # Project file alone, 40 KiB: shows the cap exists and cuts the project file.
-    alone, ev1 = _agents_md_included(ctx, 1, 40)
-    # Global 25 KiB plus project 20 KiB: 45 KiB in all. Both whole means the cap is per file.
-    both, ev2 = _agents_md_included(ctx, 25, 20)
-    observed = {
-        "cap_bytes": CAP_BYTES,
-        "project_file_40kib_alone_truncated": alone["PROJSTART"] and not alone["PROJEND"],
-        "global_25kib_plus_project_20kib_both_whole": all(both.values()),
+    """Where is the project AGENTS.md cap, and does the global file count toward it?"""
+    with _Scratch() as s:
+        s.write("AGENTS.md", _numbered("P", 40000))
+        alone = _prompt_input(ctx, s)
+    with _Scratch() as s:
+        s.write(os.path.join(s.codex_home, "AGENTS.md"), _numbered("G", 25000))
+        s.write("AGENTS.md", _numbered("P", 20000))
+        both = _prompt_input(ctx, s)
+    return json.dumps({"alone": alone, "both": both, "line_bytes": LINE_BYTES}).encode()
+
+
+def _loaded_lines(text, tag):
+    """How many numbered lines of this tag appear, counted as the highest number seen."""
+    nums = [int(n) for n in re.findall(rf"{tag}(\d{{5}}) x", text)]
+    return max(nums) if nums else 0
+
+
+def derive_global_agents_md_counts_toward_cap(evidence):
+    ev = json.loads(evidence)
+    line = ev["line_bytes"]
+    alone_n = _loaded_lines(ev["alone"], "P")
+    if alone_n == 0:
+        raise _error("the project AGENTS.md did not load at all")
+    if alone_n >= 400:
+        raise _error("a 40000-byte project AGENTS.md loaded whole, so the cap was not reached")
+    if _loaded_lines(ev["both"], "G") < 250:
+        raise _error("the global AGENTS.md did not load whole, so its share of the cap is unknown")
+    both_n = _loaded_lines(ev["both"], "P")
+    return {
+        "project_cap_bytes_between": [alone_n * line, (alone_n + 1) * line],
+        "global_counts_toward_cap": both_n < 200,
+        "project_lines_loaded_with_25000_byte_global": both_n,
     }
-    observed["global_counts_toward_cap"] = (
-        not observed["global_25kib_plus_project_20kib_both_whole"]
-    )
-    return observed, ev1 + ev2
 
 
 def exec_exit_codes_on_failure(ctx):
     """Exit codes of `codex exec` for three failures, each in a read-only sandbox."""
     base = ["--sandbox", "read-only", "--ephemeral", "--skip-git-repo-check"]
-    codes = {}
-    evidence = ""
+    out = {}
     with _Scratch() as s:
+        def attempt(name, argv, timeout):
+            code, text = ctx.run([_bin(ctx), "exec", *base, *argv], s.work, env=s.env(), timeout=timeout)
+            out[name] = {"code": code, "out": text[:MAX_OUT]}
+
         # No credential in the empty CODEX_HOME: the request gets a 401.
-        code, out = ctx.run([_bin(ctx), "exec", *base, "say hi"], s.work, env=s.env(), timeout=240)
-        codes["no_credential"] = code
-        evidence += f"no_credential {code}\n{out}\n"
-        code, out = ctx.run([_bin(ctx), "exec", *base, "--no-such-flag", "x"], s.work, env=s.env(), timeout=60)
-        codes["unknown_flag"] = code
-        evidence += f"unknown_flag {code}\n{out}\n"
+        attempt("no_credential", ["say hi"], 240)
+        attempt("unknown_flag", ["--no-such-flag", "x"], 60)
         s.write(os.path.join(s.codex_home, "config.toml"), "totally_unknown_key = 1\n")
-        code, out = ctx.run([_bin(ctx), "exec", *base, "--strict-config", "say hi"], s.work, env=s.env(), timeout=240)
-        codes["strict_config_unknown_key"] = code
-        evidence += f"strict_config_unknown_key {code}\n{out}\n"
-    return codes, evidence
+        attempt("strict_config_unknown_key", ["--strict-config", "say hi"], 240)
+    return json.dumps(out, sort_keys=True).encode()
+
+
+def derive_exec_exit_codes_on_failure(evidence):
+    ev = json.loads(evidence)
+    return {k: v["code"] for k, v in sorted(ev.items())}

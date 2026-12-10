@@ -1,6 +1,7 @@
 """--check and --check --reprobe, against a fake harness. No real binary is called."""
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -22,10 +23,13 @@ FAKE = textwrap.dedent('''
         return "9.9.9"
 
     def alpha(ctx):
-        return os.environ.get("FAKE_ALPHA", "one"), b"evidence-alpha"
+        return ("value=" + os.environ.get("FAKE_ALPHA", "one")).encode()
+
+    def derive_alpha(evidence):
+        return evidence.decode().split("=", 1)[1]
 
     def beta(ctx):
-        return {"unobservable": "needs a credential"}, b"no credential"
+        raise ctx.ProbeError("needs a credential")
 ''')
 
 
@@ -39,7 +43,9 @@ def run(args, home, env_extra=None):
 
 class CheckModes(unittest.TestCase):
     def setUp(self):
-        self.tmp = tempfile.mkdtemp()
+        holder = tempfile.TemporaryDirectory()
+        self.addCleanup(holder.cleanup)
+        self.tmp = holder.name
         self.probes = os.path.join(self.tmp, "probes")
         self.facts = os.path.join(self.tmp, "facts")
         os.makedirs(self.probes)
@@ -49,6 +55,16 @@ class CheckModes(unittest.TestCase):
         self.base = ["--harness", "fake", "--probes-dir", self.probes,
                      "--facts-dir", self.facts]
         self.home = os.path.join(self.tmp, "ccgm")
+
+    @staticmethod
+    def load(path):
+        with open(path) as fh:
+            return json.load(fh)
+
+    @staticmethod
+    def save(path, doc):
+        with open(path, "w") as fh:
+            json.dump(doc, fh)
 
     def generate(self):
         r = run(self.base, self.home)
@@ -68,18 +84,18 @@ class CheckModes(unittest.TestCase):
     def test_deleted_fact_fails_check(self):
         self.generate()
         path = os.path.join(self.facts, "fake.json")
-        doc = json.load(open(path))
+        doc = self.load(path)
         doc["facts"].pop()
-        json.dump(doc, open(path, "w"))
+        self.save(path, doc)
         r = run(self.base + ["--check"], self.home)
         self.assertNotEqual(r.returncode, 0)
 
     def test_null_observed_fails_check(self):
         self.generate()
         path = os.path.join(self.facts, "fake.json")
-        doc = json.load(open(path))
+        doc = self.load(path)
         doc["facts"][0]["observed"] = None
-        json.dump(doc, open(path, "w"))
+        self.save(path, doc)
         self.assertNotEqual(run(self.base + ["--check"], self.home).returncode, 0)
 
     def test_reprobe_passes_when_unchanged(self):
@@ -90,13 +106,30 @@ class CheckModes(unittest.TestCase):
     def test_typed_in_value_fails_reprobe(self):
         self.generate()
         path = os.path.join(self.facts, "fake.json")
-        doc = json.load(open(path))
+        doc = self.load(path)
         for row in doc["facts"]:
             if row["fact"] == "alpha":
                 row["observed"] = "typed by hand"
-        json.dump(doc, open(path, "w"))
-        self.assertEqual(run(self.base + ["--check"], self.home).returncode, 0)
+        self.save(path, doc)
+        self.assertNotEqual(run(self.base + ["--check"], self.home).returncode, 0)
         r = run(self.base + ["--check", "--reprobe"], self.home)
+        self.assertNotEqual(r.returncode, 0)
+
+    def test_typed_in_value_fails_plain_check_on_unsampled_fact(self):
+        self.generate()
+        path = os.path.join(self.facts, "fake.json")
+        doc = self.load(path)
+        for row in doc["facts"]:
+            if row["fact"] == "beta":
+                row["observed"] = {"unobservable": "typed by hand"}
+        self.save(path, doc)
+        self.assertNotEqual(run(self.base + ["--check"], self.home).returncode, 0)
+
+    def test_missing_evidence_is_a_note_unless_required(self):
+        self.generate()
+        shutil.rmtree(os.path.join(self.home, "probes"))
+        self.assertEqual(run(self.base + ["--check"], self.home).returncode, 0)
+        r = run(self.base + ["--check", "--require-evidence"], self.home)
         self.assertNotEqual(r.returncode, 0)
 
     def test_changed_world_fails_reprobe(self):

@@ -15,10 +15,16 @@ ${CCGM_HOME:-$HOME/.ccgm}/probes/<harness>/. Only the evidence hash enters the r
                                            and fail when a stored value differs
 
 A harness is added by adding tools/harness-probes/<name>.py with NAME, FACTS,
-REPROBE, version() and one function per fact.
+REPROBE, version(), and for each fact two functions:
+  <fact>(ctx)            runs the probe and returns the raw evidence (bytes)
+  derive_<fact>(bytes)   turns that evidence into the observed value, with no I/O
+--check re-derives every stored value from its evidence file (matched by sha256),
+so a hand-edited value fails. Evidence lives on the probing machine only; where it is
+absent --check prints a note, and --require-evidence turns the note into a failure.
 """
 import argparse
 import datetime
+import getpass
 import hashlib
 import importlib.util
 import json
@@ -26,8 +32,10 @@ import os
 import pathlib
 import re
 import shutil
+import socket
 import subprocess
 import sys
+import types
 
 HERE = pathlib.Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -38,6 +46,7 @@ DEFAULT_BUDGET_USD = 5.0
 # A path under a home directory, a temp dir, or a tilde path never belongs in a facts file.
 PRIVATE_SHAPES = re.compile(r"(/Users/|/home/|/var/folders|/private/|/tmp/|~/)")
 MAX_OBSERVED_CHARS = 600
+UNOBSERVABLE_PREFIX = b"UNOBSERVABLE: "
 
 
 class ProbeError(Exception):
@@ -85,8 +94,32 @@ def validate(value, schema, where="row"):
     return errs
 
 
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            yield str(k)
+            yield from _strings(v)
+    elif isinstance(value, (list, tuple)):
+        for v in value:
+            yield from _strings(v)
+
+
+def _identity_words():
+    """The current user name and host name. Short names would match too much."""
+    names = set()
+    try:
+        names.add(getpass.getuser())
+    except Exception:
+        pass
+    host = socket.gethostname()
+    names.update({host, host.split(".")[0]})
+    return sorted(n for n in names if len(n) >= 3)
+
+
 def semantic_problems(row):
-    """Rules the schema cannot say: structured unobservable, no private paths, small size."""
+    """Rules the schema cannot say, applied to every string in the row."""
     problems = []
     observed = row.get("observed")
     if isinstance(observed, dict) and "unobservable" in observed:
@@ -94,10 +127,19 @@ def semantic_problems(row):
         if not isinstance(reason, str) or not reason.strip():
             problems.append("unobservable needs a non-empty reason string")
     dumped = json.dumps(observed, sort_keys=True)
-    if PRIVATE_SHAPES.search(dumped):
-        problems.append("observed holds a home, temp or tilde path")
     if len(dumped) > MAX_OBSERVED_CHARS:
         problems.append("observed is too long to be a fact; keep session text out")
+    words = _identity_words()
+    for s in _strings(row):
+        if PRIVATE_SHAPES.search(s):
+            problems.append("a field holds a home, temp or tilde path")
+            break
+    for s in _strings(row):
+        hit = next((w for w in words
+                    if re.search(rf"(?<![A-Za-z0-9]){re.escape(w)}(?![A-Za-z0-9])", s, re.I)), None)
+        if hit:
+            problems.append("a field holds the current user name or host name")
+            break
     return problems
 
 
@@ -186,30 +228,61 @@ def load_harness(name, probes_dir=None):
         raise SystemExit(f"no probe file for harness {name}: {path.name}")
     spec = importlib.util.spec_from_file_location(f"harness_{name}", path)
     mod = importlib.util.module_from_spec(spec)
+    mod.ProbeError = ProbeError  # harness derive functions raise it without importing probe.py
     spec.loader.exec_module(mod)
     return mod
 
 
 # ------------------------------------------------------------------ core ----
 
+def scrub(text):
+    return re.sub(PRIVATE_SHAPES.pattern + r"\S*", "<path>", text)
+
+
+def safe_version(mod):
+    try:
+        return mod.version() or "unknown"
+    except Exception:
+        return "unknown"
+
+
+def derive_fact(mod, fact, evidence):
+    """Evidence bytes to observed value. A ProbeError means the fact is unobservable."""
+    if evidence.startswith(UNOBSERVABLE_PREFIX):
+        return {"unobservable": scrub(evidence[len(UNOBSERVABLE_PREFIX):].decode(errors="replace"))}
+    try:
+        return getattr(mod, f"derive_{fact}")(evidence)
+    except ProbeError as exc:
+        return {"unobservable": scrub(str(exc))}
+
+
 def run_fact(mod, fact):
     """Run one probe. Returns (row, evidence_bytes)."""
     try:
-        observed, evidence = getattr(mod, fact)(sys.modules[__name__])
+        evidence = getattr(mod, fact)(types.SimpleNamespace(**globals()))
     except ProbeError as exc:
-        reason = PRIVATE_SHAPES.sub("<path>", str(exc))
-        observed, evidence = {"unobservable": reason}, str(exc).encode()
+        evidence = UNOBSERVABLE_PREFIX + scrub(str(exc)).encode()
     if isinstance(evidence, str):
         evidence = evidence.encode()
     row = {
         "fact": fact,
         "harness": mod.NAME,
-        "version": mod.version(),
-        "observed": observed,
+        "version": safe_version(mod),
+        "observed": derive_fact(mod, fact, evidence),
         "evidence_sha256": sha256(evidence),
         "probed_at": now(),
     }
     return row, evidence
+
+
+def find_evidence(harness, row):
+    """The evidence file on this machine whose sha256 matches the row, or None."""
+    folder = ccgm_home() / "probes" / harness
+    for path in sorted(folder.glob(f"{row['fact']}-*.txt")):
+        data = path.read_bytes()
+        if sha256(data) == row.get("evidence_sha256"):
+            return data
+    return None
 
 
 def facts_path(facts_dir, name):
@@ -246,7 +319,7 @@ def generate(mod, facts_dir, only=None):
     return 0
 
 
-def check(mod, facts_dir, reprobe):
+def check(mod, facts_dir, reprobe, require_evidence=False):
     schema = load_schema()
     problems = []
     doc = read_doc(facts_dir, mod.NAME)
@@ -266,9 +339,23 @@ def check(mod, facts_dir, reprobe):
         problems += [f"{label}: {e}" for e in semantic_problems(row)]
         if row.get("harness") != mod.NAME:
             problems.append(f"{label}: harness is not {mod.NAME}")
+    if not problems:
+        missing = []
+        for row in rows:
+            evidence = find_evidence(mod.NAME, row)
+            if evidence is None:
+                missing.append(row["fact"])
+            elif derive_fact(mod, row["fact"], evidence) != row["observed"]:
+                problems.append(f"{row['fact']}: stored value does not match its evidence file")
+        for fact in missing:
+            if require_evidence:
+                problems.append(f"{fact}: no evidence file with the stored hash on this machine")
+        if missing and not require_evidence:
+            print(f"note: no local evidence for {len(missing)} fact(s), values not re-derived: "
+                  + ", ".join(missing), file=sys.stderr)
     if reprobe and not problems:
         by_name = {r["fact"]: r for r in rows}
-        current = mod.version()
+        current = safe_version(mod)
         for fact in mod.REPROBE:
             fresh, _ = run_fact(mod, fact)
             stored = by_name[fact]
@@ -294,6 +381,8 @@ def main(argv=None):
     ap.add_argument("--fact", help="run one fact only")
     ap.add_argument("--check", action="store_true")
     ap.add_argument("--reprobe", action="store_true", help="with --check: run the REPROBE sample")
+    ap.add_argument("--require-evidence", action="store_true",
+                    help="with --check: fail when a row's evidence file is not on this machine")
     ap.add_argument("--probes-dir", help="folder holding <harness>.py (tests only)")
     ap.add_argument("--facts-dir", default=str(DEFAULT_FACTS_DIR))
     args = ap.parse_args(argv)
@@ -301,7 +390,7 @@ def main(argv=None):
         ap.error("--reprobe needs --check")
     mod = load_harness(args.harness, args.probes_dir)
     if args.check:
-        return check(mod, args.facts_dir, args.reprobe)
+        return check(mod, args.facts_dir, args.reprobe, args.require_evidence)
     return generate(mod, args.facts_dir, args.fact)
 
 

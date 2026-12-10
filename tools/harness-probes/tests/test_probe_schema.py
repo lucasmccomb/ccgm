@@ -48,6 +48,26 @@ class SchemaRules(unittest.TestCase):
         row = dict(GOOD, observed={"unobservable": ""})
         self.assertNotEqual(probe.semantic_problems(row), [])
 
+    def test_user_name_in_any_string_fails(self):
+        import getpass
+        name = getpass.getuser()
+        if len(name) < 3:
+            self.skipTest("user name too short to match safely")
+        row = dict(GOOD, observed={"note": f"ran as {name} today"})
+        self.assertNotEqual(probe.semantic_problems(row), [])
+
+    def test_host_name_in_any_string_fails(self):
+        import socket
+        host = socket.gethostname().split(".")[0]
+        if len(host) < 3:
+            self.skipTest("host name too short to match safely")
+        row = dict(GOOD, observed={"note": f"ran on {host}"})
+        self.assertNotEqual(probe.semantic_problems(row), [])
+
+    def test_home_path_in_version_fails(self):
+        row = dict(GOOD, version="/Users/someone/bin/claude 2.1")
+        self.assertNotEqual(probe.validate(row, SCHEMA) + probe.semantic_problems(row), [])
+
     def test_home_path_fails(self):
         row = dict(GOOD, observed={"path": "/Users/someone/x"})
         self.assertNotEqual(probe.semantic_problems(row), [])
