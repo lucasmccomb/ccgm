@@ -969,44 +969,85 @@ def npm_reachable(locked, roots):
     return seen
 
 
+# Commands a test runner is started by. A lockfile entry may never declare a
+# bin with one of these names, whether or not a runner is locked.
+RUNNER_BINS = frozenset({"mocha", "_mocha", "jest", "vitest", "ava", "karma", "pytest",
+                         "py.test", "tap", "uvu", "node", "npm", "npx"})
+
+
+def npm_bin_name(key):
+    """The command name npm links for a bin key: `\` becomes `/`, then the
+    basename; empty, `.` and `..` link nothing and give None."""
+    name = posixpath.basename(key.replace("\\", "/"))
+    return None if name in ("", ".", "..") else name
+
+
 def npm_bin_names(name, entry):
     b = entry.get("bin")
     if isinstance(b, str):
-        return {name.rsplit("/", 1)[-1]}
-    return set(b) if isinstance(b, dict) else set()
+        keys = [name.rsplit("/", 1)[-1]]
+    elif isinstance(b, dict):
+        keys = list(b)
+    else:
+        return set()
+    return {n for k in keys if (n := npm_bin_name(k))}
+
+
+def npm_requirers(locked):
+    """{path: entry} for everything node resolves names from: the project root,
+    workspace folders and every installed package."""
+    out = {k: json.loads(v) for k, v in locked.fixed.items() if "node_modules/" not in k}
+    out.update(locked.roots)
+    out.update({k: e for k, (_, e) in locked.entries.items()})
+    return out
+
+
+def npm_all_requires(entry):
+    return {n for t in NPM_DEP_TABLES for n in (entry.get(t) or {})}
 
 
 def npm_problem(old, new, roots, runner):
-    """npm rules on top of the whole-entry comparison: reachability, shadowing,
-    install scripts, runner ancestors and runner bin names."""
+    """npm rules on top of the whole-entry comparison: runner ancestors,
+    reachability, install scripts, bins and resolution changes."""
     old_keys, new_keys = set(old.entries), set(new.entries)
-    added, removed = new_keys - old_keys, old_keys - new_keys
-    for key in sorted(added | removed):
+    added = new_keys - old_keys
+    differs = {k for k in old_keys | new_keys
+               if k not in old_keys or k not in new_keys
+               or canonical(old.entries[k][1]) != canonical(new.entries[k][1])}
+    for key in sorted(differs):
         ancestors = key.split("node_modules/")[1:-1]
         if any(runner.match(a.rstrip("/")) for a in ancestors):
-            return f"adds or removes {key} under a runner package"
+            return f"adds, removes or changes {key} under a runner package"
     reachable = npm_reachable(new, roots)
     for key in sorted(added):
         if key not in reachable:
             return f"adds {key}, which no allowed dependency reaches"
-    runner_bins = set().union(*[npm_bin_names(n, e) for n, e in old.entries.values()
-                                if runner.match(n)] or [set()])
-    for key in sorted(new_keys):
+    runner_bins = set(RUNNER_BINS).union(*[npm_bin_names(n, e) for n, e in old.entries.values()
+                                           if runner.match(n)])
+    for key in sorted(differs & new_keys):
         name, entry = new.entries[key]
-        if key in old_keys and canonical(old.entries[key][1]) == canonical(entry):
-            continue
         if entry.get("hasInstallScript") and name not in roots:
             return f"{key} has an install script, and {name} is not an allowed dependency"
+        if isinstance(entry.get("bin"), dict):
+            bad = [k for k in entry["bin"] if "/" in k or "\\" in k]
+            if bad:
+                return f"{key} declares a bin with a path in its name: {bad[0]}"
         clash = npm_bin_names(name, entry) & runner_bins
         if clash:
             return f"{key} declares the runner bin {', '.join(sorted(clash))}"
-    # A new key may not change how an existing, non-allowed requirer resolves a name.
-    requirers = [(k, e) for k, (n, e) in old.entries.items() if n not in roots and k in new_keys]
-    for key, entry in requirers:
-        for dep in npm_requires(entry):
-            was, now = npm_resolve(key, dep, old_keys), npm_resolve(key, dep, new_keys)
-            if was and now != was and now in added:
-                return f"{now} shadows {was} for {key}"
+    # Where a requirer at base loads each name it requires must not move,
+    # unless the requirer is an allowed package (or the root, for allowed names).
+    old_req, new_req = npm_requirers(old), npm_requirers(new)
+    for path in sorted(set(old_req) & set(new_req)):
+        name = path.rsplit("node_modules/", 1)[1] if "node_modules/" in path else None
+        if name is not None and name in roots and not runner.match(name):
+            continue
+        for dep in sorted(npm_all_requires(old_req[path]) | npm_all_requires(new_req[path])):
+            if path == "" and dep in roots:
+                continue
+            was, now = npm_resolve(path, dep, old_keys), npm_resolve(path, dep, new_keys)
+            if was != now:
+                return f"{path or 'the project'} loads {dep} from {now} instead of {was}"
     return None
 
 

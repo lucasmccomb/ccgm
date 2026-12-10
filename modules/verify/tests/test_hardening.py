@@ -1183,6 +1183,91 @@ class LockfileResolutionTests(LockfileRawCase):
         self.assert_passes(self.npm_raw(own, base))
 
 
+class LockfileResolutionChangeTests(LockfileRawCase):
+    """Third review: every resolution change, normalized bin names, fixed runner commands,
+    and runner ancestors on changed keys."""
+
+    MOCHA, DEBUG = LockfileWholeEntryTests.MOCHA, LockfileWholeEntryTests.DEBUG
+    entry = LockfileResolutionTests.entry
+
+    def test_removal_that_changes_a_resolution_is_weakening(self):
+        # debug (not allowed) loads its nested ms 2.0.0; removing it makes debug load ms 2.1.3.
+        base = {"node_modules/debug": self.DEBUG, "node_modules/ms": self.entry("ms", "2.1.3"),
+                "node_modules/debug/node_modules/ms": self.entry("ms", "2.0.0")}
+
+        def drop(p):
+            del p["node_modules/debug/node_modules/ms"]
+        self.assert_lockfile_weakened(self.npm_raw(drop, base), "package-lock.json")
+
+    def test_root_dev_dependency_resolution_change_is_weakening(self):
+        # The project requires ms through devDependencies; a hoisted copy replaces the nested one.
+        base = {"node_modules/debug": self.DEBUG,
+                "node_modules/debug/node_modules/ms": self.entry("ms", "2.0.0")}
+
+        def hoist(p):
+            p[""]["devDependencies"] = {"ms": "^2.0.0"}
+            p["node_modules/left-pad"]["dependencies"] = {"ms": "^2.1.3"}
+            p["node_modules/ms"] = self.entry("ms", "2.1.3")
+
+        def base_root(lock):
+            lock[""]["devDependencies"] = {"ms": "^2.0.0"}
+        # Built directly so the base root already requires ms.
+        manifest = json.dumps({"name": "x", "devDependencies": {"ms": "^2.0.0"}}) + "\n"
+        before = json.loads(npm_lock(self.BASE_NPM))
+        before["packages"].update(base)
+        base_root(before["packages"])
+        after = json.loads(json.dumps(before))
+        after["packages"]["node_modules/left-pad"] = self.entry("left-pad", "1.3.0")
+        after["packages"][""]["dependencies"] = {"left-pad": "^1.3.0"}
+        hoist(after["packages"])
+        r = self.change({"package.json": manifest, "package-lock.json": json.dumps(before) + "\n"},
+                        {"package.json": manifest, "package-lock.json": json.dumps(after) + "\n"},
+                        allowed_dependencies={"package.json": ["left-pad"]},
+                        allowed_lockfiles=["package-lock.json"])
+        self.assert_lockfile_weakened(r, "package-lock.json")
+
+    def test_runner_requirer_resolution_change_is_weakening(self):
+        # mocha requires ms; removing the hoisted ms (not a runner) changes what mocha loads.
+        base = {"node_modules/mocha": {**self.MOCHA, "dependencies": {"ms": "^2.1.3"}},
+                "node_modules/ms": self.entry("ms", "2.1.3")}
+
+        def drop(p):
+            del p["node_modules/ms"]
+        self.assert_lockfile_weakened(self.npm_raw(drop, base), "package-lock.json")
+
+    def test_bin_keys_are_normalized_or_refused(self):
+        for key in ("./mocha", "bin/../mocha", "mocha\\", "a\\mocha", "x/y"):
+            with self.subTest(key):
+                def claim(p, key=key):
+                    p["node_modules/left-pad"]["bin"] = {key: "cli.js"}
+                self.assert_lockfile_weakened(self.npm_raw(claim), "package-lock.json")
+
+    def test_known_runner_commands_are_reserved_without_a_locked_runner(self):
+        for cmd in ("jest", "node", "npx", "pytest", "tap"):
+            with self.subTest(cmd):
+                def claim(p, cmd=cmd):
+                    p["node_modules/left-pad"]["bin"] = {cmd: "cli.js"}
+                self.assert_lockfile_weakened(self.npm_raw(claim), "package-lock.json")
+
+    def test_changed_key_under_a_runner_is_weakening(self):
+        # ms is allowed, but its copy under mocha is what mocha loads.
+        base = {"node_modules/mocha": self.MOCHA,
+                "node_modules/mocha/node_modules/ms": self.entry("ms", "2.0.0")}
+
+        def bump(p):
+            p["node_modules/mocha/node_modules/ms"] = self.entry("ms", "2.0.1")
+        manifest = lambda deps: json.dumps({"name": "x", "dependencies": deps}) + "\n"
+        before = json.loads(npm_lock(self.BASE_NPM))
+        before["packages"].update(base)
+        after = json.loads(json.dumps(before))
+        bump(after["packages"])
+        r = self.change({"package.json": manifest({}), "package-lock.json": json.dumps(before) + "\n"},
+                        {"package.json": manifest({}), "package-lock.json": json.dumps(after) + "\n"},
+                        allowed_dependencies={"package.json": ["ms"]},
+                        allowed_lockfiles=["package-lock.json"])
+        self.assert_lockfile_weakened(r, "package-lock.json")
+
+
 class LockfileGrammarTests(LockfileRawCase):
     """Second security review of #1261: npm name grammar and dependency records."""
 
