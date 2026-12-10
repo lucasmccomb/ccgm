@@ -27,7 +27,8 @@ ALLOWS:
 - ALLOW_MAIN_COMMIT=1 env var for emergencies
 - Not in a git repo → allow all
 
-Every rule runs on every segment of a chained command (lib/shell_segments.py):
+Every rule runs on every segment of a chained command (lib/shell_segments.py,
+the lexer's split plus a coarse split):
 `echo hi && git commit ...` is checked like `git commit ...`. An escape hatch
 counts only from the environment or as a leading assignment of the segment it
 governs (`ALLOW_GIT_STASH=1 git stash`), never from text elsewhere in the chain.
@@ -49,7 +50,7 @@ sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 # Fallback for a checkout run in place: the module's own lib directory.
 sys.path.append(str(Path(__file__).resolve().parent.parent / "lib"))
 import hook_utils  # noqa: E402
-from shell_segments import split_segments  # noqa: E402
+from shell_segments import policy_segments  # noqa: E402
 
 # ─── Protected branches ──────────────────────────────────────────────
 # Any branch matching one of these names (case-insensitive) is blocked
@@ -163,7 +164,9 @@ def extract_commit_message(command: str) -> str | None:
     for pattern in patterns:
         match = re.search(pattern, cmd)
         if match:
-            return match.group(1)
+            # A coarse-split fragment (`-m "#12: a` cut at an operator inside
+            # the quotes) leaves a stray quote on the unquoted capture.
+            return match.group(1).strip("'\"")
 
     return None
 
@@ -544,7 +547,7 @@ def check_destructive_git(command: str, cwd: str | None) -> None:
     """Hard-block destructive git commands that would lose unsaved work."""
     if os.environ.get(_DESTRUCTIVE_HATCH) == "1":
         return
-    for segment in split_segments(command):
+    for segment in policy_segments(command)[0]:
         parsed = _parse_git_segment(segment, cwd)
         if not parsed:
             continue
@@ -812,7 +815,7 @@ def _check_commit_segment(segment: str, cwd: str | None) -> None:
 
 def check_git_rules(command: str, cwd: str | None) -> None:
     """Hard-block stash creation, AI attribution and committed debug tags."""
-    for segment in split_segments(command):
+    for segment in policy_segments(command)[0]:
         try:
             if not _env_hatch(_STASH_HATCH):
                 _check_stash_segment(segment, cwd)
@@ -828,7 +831,7 @@ _MAIN_HATCH = "ALLOW_MAIN_COMMIT"
 
 def check_branch_rules(command: str, cwd: str | None) -> None:
     """Protected-branch and message rules for every commit and push segment."""
-    for segment in split_segments(command):
+    for segment in policy_segments(command)[0]:
         parsed = _parse_git_segment(segment, cwd, _MAIN_HATCH)
         if not parsed or parsed[0] not in ("commit", "push"):
             continue

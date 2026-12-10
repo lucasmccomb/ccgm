@@ -36,7 +36,7 @@ from contextlib import redirect_stderr
 
 sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 import hook_dispatcher as hd  # noqa: E402
-from shell_segments import split_segments  # noqa: E402
+from shell_segments import policy_segments, segment_command  # noqa: E402
 
 # Where the legacy hook scripts live. Defaults to the installed location but
 # is overridable (CCGM_HOOKS_DIR) so the test suite can point at the in-repo
@@ -69,14 +69,36 @@ def _command(data: dict) -> str:
 
 
 def bash_segments(data: dict) -> list:
-    """One envelope per segment of a Bash command (the manifest segmenter)."""
+    """One envelope per segment of a Bash command (the manifest segmenter).
+
+    The segments are the union of the lexer's split and a coarse split, so a
+    lexer mistake can only add segments to judge, never hide one.
+    """
     if data.get("tool_name", "") != "Bash":
         return [data]
     tool_input = data.get("tool_input") or {}
     return [
         {**data, "tool_input": {**tool_input, "command": segment}}
-        for segment in split_segments(_command(data))
+        for segment in policy_segments(_command(data))[0]
     ] or [data]
+
+
+def ambiguity_check(data: dict) -> "hd.Result":
+    """A command the lexer cannot read with certainty never auto-allows.
+
+    Unterminated quotes, substitutions or heredocs and stray `)` resolve to
+    at least ask. NOT bypass-safe, like the other prompts.
+    """
+    if data.get("tool_name", "") != "Bash":
+        return hd.Result()
+    if segment_command(_command(data))[1]:
+        return hd.Result(
+            hd.ASK,
+            "The command could not be split into segments with certainty "
+            "(unterminated quote, substitution or heredoc, or a stray `)`), "
+            "so it is not auto-approved.",
+        )
+    return hd.Result()
 
 
 # ─── enforce-git-workflow.py ─────────────────────────────────────────

@@ -2,7 +2,8 @@
 
 Every Bash policy check judges each segment of a command on its own, so a
 chain cannot hide one command behind another (issue #1217). This is the one
-splitter all of them share.
+splitter all of them share. It feeds security decisions, so doubt fails
+closed: over-splitting is safe, under-splitting is a bypass.
 
     split_segments(command) -> list[str]
 
@@ -10,15 +11,27 @@ Segments come back stripped, non-empty, in source order (by start offset).
 The split happens on unquoted `&&`, `||`, `;`, `|`, `|&`, `&` and newlines.
 Subshell `( ... )` and brace-group `{ ...; }` bodies are split in place.
 `$( ... )`, backtick and `<( ... )` / `>( ... )` bodies become segments of
-their own, and the command that holds them keeps its full text, so a commit
-message built from `$(cat <<'EOF' ... EOF)` still carries the message.
-Quoted text, backslash-escaped operators and heredoc bodies stay inside their
-segment. Leading shell keywords (`if`, `then`, `do`, `!`, ...) are dropped so
+their own, including those inside double quotes, inside `$(( ... ))` and
+inside unquoted heredoc bodies. The command that holds a substitution keeps
+its full text, so a commit message built from `$(cat <<'EOF' ... EOF)` still
+carries the message. Quoted text (`'...'`, `"..."`, `$'...'`), escaped
+operators and heredoc bodies stay inside their segment; a heredoc whose
+delimiter is quoted in any part stays literal. `#` comments are dropped.
+Leading shell keywords (`if`, `then`, `do`, `!`, ...) are dropped so
 `if git commit ...` is seen as `git commit ...`.
 
-It is a lexer, not a shell parser: `case` patterns, arithmetic and function
-definitions are treated as plain words. A misparse merges or splits segments;
-it never drops command text.
+    segment_command(command) -> (segments, ambiguous)
+
+`ambiguous` is True when the lexer met input it cannot read with certainty:
+an unterminated quote, substitution, group or heredoc, a heredoc with no
+delimiter word, or a stray `)` (as in `case` patterns). A caller must not
+auto-allow an ambiguous command.
+
+    policy_segments(command) -> (segments, ambiguous)
+
+The lexer's segments plus those of a coarse split that ignores quoting and
+cuts at every operator and bracket. Policy checks use this union so a lexer
+bug can only add segments to inspect, never hide one.
 
     leading_assignments(segment) -> dict[str, str]
 
@@ -31,19 +44,57 @@ from __future__ import annotations
 import re
 import shlex
 
-__all__ = ["split_segments", "leading_assignments"]
+__all__ = [
+    "split_segments",
+    "segment_command",
+    "policy_segments",
+    "coarse_segments",
+    "leading_assignments",
+]
 
-_HEREDOC_RE = re.compile(r"<<-?[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
 _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
 _KEYWORDS = frozenset({"if", "then", "else", "elif", "do", "while", "until", "!", "time"})
 _CLOSERS = frozenset({"fi", "done", "esac"})
+_WORD_BREAK = " \t\n;&|<>()"
+# Characters after which an unquoted `#` starts a comment.
+_COMMENT_AFTER = " \t\n;&|()"
+
+# Coarse split: every operator and bracket, quotes ignored. Comments (a `#`
+# at the start of the command or after a blank) are cut first.
+COARSE_SPLIT = re.compile(r"&&|\|\||\$\(|[<>]\(|[;|&\n(){}`]")
+_COARSE_COMMENT = re.compile(r"(?:^|(?<=[ \t]))#[^\n]*")
+
+
+def segment_command(command: str) -> tuple[list[str], bool]:
+    lexer = _Lexer(command or "")
+    lexer.run(0, None)
+    found = sorted(lexer.found, key=lambda item: item[0])
+    seen: set = set()
+    out: list[str] = []
+    for item in found:
+        if item not in seen:
+            seen.add(item)
+            out.append(item[1])
+    return out, lexer.ambiguous
 
 
 def split_segments(command: str) -> list[str]:
-    found: list[tuple[int, str]] = []
-    _Lexer(command or "", found).run(0, None)
-    found.sort(key=lambda item: item[0])
-    return [text for _, text in found]
+    return segment_command(command)[0]
+
+
+def coarse_segments(command: str) -> list[str]:
+    text = _COARSE_COMMENT.sub("", command or "")
+    return [p.strip() for p in COARSE_SPLIT.split(text) if p.strip()]
+
+
+def policy_segments(command: str) -> tuple[list[str], bool]:
+    segments, ambiguous = segment_command(command)
+    have = set(segments)
+    for seg in coarse_segments(command):
+        if seg not in have:
+            have.add(seg)
+            segments.append(seg)
+    return segments, ambiguous
 
 
 def leading_assignments(segment: str) -> dict[str, str]:
@@ -75,11 +126,177 @@ def _clean(text: str) -> str:
 
 
 class _Lexer:
-    def __init__(self, s: str, found: list):
+    def __init__(self, s: str):
         self.s = s
         self.n = len(s)
-        self.found = found
+        self.found: list[tuple[int, str]] = []
+        self.ambiguous = False
 
+    # ── quoted words ────────────────────────────────────────────────
+    def _single(self, i: int) -> int:
+        """Past the `'...'` starting at i."""
+        j = self.s.find("'", i + 1)
+        if j == -1:
+            self.ambiguous = True
+            return self.n
+        return j + 1
+
+    def _ansi_c(self, i: int) -> int:
+        """Past the `$'...'` starting at i (backslash escapes the quote)."""
+        j = i + 2
+        while j < self.n:
+            if self.s[j] == "\\":
+                j += 2
+            elif self.s[j] == "'":
+                return j + 1
+            else:
+                j += 1
+        self.ambiguous = True
+        return self.n
+
+    def _double(self, i: int) -> int:
+        """Past the `"..."` starting at i; lexes the substitutions inside."""
+        s, n = self.s, self.n
+        j = i + 1
+        while j < n and s[j] != '"':
+            if s[j] == "\\":
+                j += 2
+            else:
+                k = self._substitution(j)
+                j = k if k is not None else j + 1
+        if j >= n:
+            self.ambiguous = True
+            return n
+        return j + 1
+
+    def _substitution(self, j: int) -> int | None:
+        """If a substitution starts at j, lex it and return the index past it."""
+        s = self.s
+        if s.startswith("$((", j):
+            return self._arith(j)
+        if s.startswith(("$(", "<(", ">("), j):
+            return self.run(j + 2, ")")
+        if s[j] == "`":
+            return self.run(j + 1, "`")
+        return None
+
+    def _arith(self, i: int) -> int:
+        """Past the `$(( ... ))` at i, lexing substitutions inside it.
+
+        With no matching `))` the text is `$(` followed by a subshell, and it
+        is lexed that way.
+        """
+        s, n = self.s, self.n
+        mark = len(self.found)
+        ambiguous = self.ambiguous
+        depth = 0
+        j = i + 3
+        while j < n:
+            c = s[j]
+            if c == "\\":
+                j += 2
+                continue
+            if c == "'":
+                j = self._single(j)
+                continue
+            if c == '"':
+                j = self._double(j)
+                continue
+            k = self._substitution(j)
+            if k is not None:
+                j = k
+                continue
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                if depth:
+                    depth -= 1
+                elif s.startswith("))", j):
+                    return j + 2
+                else:
+                    break
+            j += 1
+        del self.found[mark:]
+        self.ambiguous = ambiguous
+        return self.run(i + 2, ")")
+
+    # ── heredocs ────────────────────────────────────────────────────
+    def _heredoc_word(self, i: int) -> tuple[int, str, bool] | None:
+        """Parse `<<WORD` / `<<-WORD` at i: (end, delimiter, quoted)."""
+        s, n = self.s, self.n
+        j = i + 2
+        if j < n and s[j] == "-":
+            j += 1
+        while j < n and s[j] in " \t":
+            j += 1
+        parts: list[str] = []
+        quoted = False
+        while j < n and s[j] not in _WORD_BREAK:
+            c = s[j]
+            if c == "\\" and j + 1 < n:
+                parts.append(s[j + 1])
+                quoted = True
+                j += 2
+            elif c == "'":
+                k = self._single(j)
+                parts.append(s[j + 1:k - 1])
+                quoted, j = True, k
+            elif c == '"':
+                k = s.find('"', j + 1)
+                if k == -1:
+                    self.ambiguous = True
+                    k = n - 1
+                parts.append(s[j + 1:k])
+                quoted, j = True, k + 1
+            elif s.startswith("$'", j):
+                k = self._ansi_c(j)
+                parts.append(s[j + 2:k - 1])
+                quoted, j = True, k
+            else:
+                parts.append(c)
+                j += 1
+        delim = "".join(parts)
+        if not delim:
+            self.ambiguous = True
+            return None
+        return j, delim, quoted
+
+    def _heredoc_bodies(self, i: int, heredocs: list, cur: list) -> int:
+        """Append each pending heredoc body (through its delimiter) to cur.
+
+        An unquoted delimiter's body is lexed for substitutions.
+        """
+        s, n = self.s, self.n
+        for delim, strip_tabs, quoted in heredocs:
+            body_start, closed = i, False
+            while i < n:
+                j = s.find("\n", i)
+                end = n if j == -1 else j
+                line = s[i:end]
+                nxt = n if j == -1 else j + 1
+                if (line.lstrip("\t") if strip_tabs else line) == delim:
+                    body_end, closed = i, True
+                    cur.append(s[body_start:nxt])
+                    i = nxt
+                    break
+                i = nxt
+            if not closed:
+                body_end = n
+                cur.append(s[body_start:n])
+                self.ambiguous = True
+            if not quoted:
+                self._scan_body(body_start, body_end)
+        return i
+
+    def _scan_body(self, i: int, end: int) -> None:
+        while i < end:
+            if self.s[i] == "\\":
+                i += 2
+                continue
+            k = self._substitution(i)
+            i = k if k is not None else i + 1
+
+    # ── main loop ───────────────────────────────────────────────────
     def run(self, i: int, closer: str | None) -> int:
         """Lex from i until `closer` (")", "}", "`") or the end.
 
@@ -89,7 +306,7 @@ class _Lexer:
         s, n = self.s, self.n
         cur: list[str] = []
         start = i
-        heredocs: list[tuple[str, bool]] = []
+        heredocs: list[tuple[str, bool, bool]] = []
         depth = 0  # plain-word parentheses, e.g. arr=(a b)
 
         def flush(at: int) -> None:
@@ -122,27 +339,27 @@ class _Lexer:
                 cur.append(s[i:i + 2])
                 i += 2
                 continue
+            if c == "#" and (i == 0 or s[i - 1] in _COMMENT_AFTER):
+                j = s.find("\n", i)
+                i = n if j == -1 else j
+                continue
+            if s.startswith("$'", i):
+                j = self._ansi_c(i)
+                cur.append(s[i:j])
+                i = j
+                continue
             if c == "'":
-                j = s.find("'", i + 1)
-                j = n if j == -1 else j + 1
+                j = self._single(i)
                 cur.append(s[i:j])
                 i = j
                 continue
             if c == '"':
-                i = self._double_quoted(i, cur)
-                continue
-            if s.startswith("$((", i):
-                j = self._match_parens(i + 1)
+                j = self._double(i)
                 cur.append(s[i:j])
                 i = j
                 continue
-            if s.startswith(("$(", "<(", ">("), i):
-                j = self.run(i + 2, ")")
-                cur.append(s[i:j])
-                i = j
-                continue
-            if c == "`":
-                j = self.run(i + 1, "`")
+            j = self._substitution(i)
+            if j is not None:
                 cur.append(s[i:j])
                 i = j
                 continue
@@ -156,8 +373,11 @@ class _Lexer:
                 cur.append(c)
                 i += 1
                 continue
-            if c == ")" and depth > 0:
-                depth -= 1
+            if c == ")":
+                if depth > 0:
+                    depth -= 1
+                else:
+                    self.ambiguous = True  # stray `)`, e.g. a case pattern
                 cur.append(c)
                 i += 1
                 continue
@@ -167,11 +387,12 @@ class _Lexer:
                 start = i
                 continue
             if s.startswith("<<", i) and not s.startswith("<<<", i):
-                m = _HEREDOC_RE.match(s, i)
-                if m:
-                    heredocs.append((m.group(2), m.group(0).startswith("<<-")))
-                    cur.append(m.group(0))
-                    i = m.end()
+                word = self._heredoc_word(i)
+                if word:
+                    end, delim, quoted = word
+                    heredocs.append((delim, s.startswith("<<-", i), quoted))
+                    cur.append(s[i:end])
+                    i = end
                     continue
             if c == "\n":
                 if heredocs:
@@ -197,50 +418,7 @@ class _Lexer:
                 continue
             cur.append(c)
             i += 1
+        if heredocs or closer is not None:
+            self.ambiguous = True  # heredoc never started, or unclosed group
         flush(n)
         return n
-
-    def _double_quoted(self, i: int, cur: list) -> int:
-        """Copy a double-quoted word; lex the substitutions inside it."""
-        s, n = self.s, self.n
-        j = i + 1
-        while j < n and s[j] != '"':
-            if s[j] == "\\" and j + 1 < n:
-                j += 2
-            elif s.startswith("$((", j):
-                j = self._match_parens(j + 1)
-            elif s.startswith("$(", j):
-                j = self.run(j + 2, ")")
-            elif s[j] == "`":
-                j = self.run(j + 1, "`")
-            else:
-                j += 1
-        j = min(j + 1, n)
-        cur.append(s[i:j])
-        return j
-
-    def _match_parens(self, i: int) -> int:
-        """Index past the parenthesis that closes the one at s[i]."""
-        depth = 0
-        for j in range(i, self.n):
-            if self.s[j] == "(":
-                depth += 1
-            elif self.s[j] == ")":
-                depth -= 1
-                if depth == 0:
-                    return j + 1
-        return self.n
-
-    def _heredoc_bodies(self, i: int, heredocs: list, cur: list) -> int:
-        """Append each pending heredoc body (through its delimiter) to cur."""
-        s, n = self.s, self.n
-        for delim, strip_tabs in heredocs:
-            while i < n:
-                j = s.find("\n", i)
-                end = n if j == -1 else j
-                line = s[i:end]
-                cur.append(line + ("\n" if j != -1 else ""))
-                i = n if j == -1 else j + 1
-                if (line.lstrip("\t") if strip_tabs else line) == delim:
-                    break
-        return i

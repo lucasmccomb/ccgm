@@ -37,7 +37,7 @@ sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 # Fallback for a checkout run in place: the module's own lib directory.
 sys.path.append(str(Path(__file__).resolve().parent.parent / "lib"))
 import hook_utils  # noqa: E402
-from shell_segments import leading_assignments, split_segments  # noqa: E402
+from shell_segments import leading_assignments, policy_segments, segment_command  # noqa: E402
 
 # Settings file locations in precedence order (highest first)
 SETTINGS_FILES = [
@@ -107,8 +107,9 @@ def pattern_matches_command(pattern: str, command: str) -> bool:
 
 
 def split_command_segments(command: str) -> list[str]:
-    """The segments of `command`; see lib/shell_segments.py."""
-    return split_segments(command)
+    """The segments policy checks judge: the lexer's split plus a coarse
+    split (lib/shell_segments.policy_segments)."""
+    return policy_segments(command)[0]
 
 
 # Curated set of destructive command shapes that must be hard-blocked even in
@@ -413,8 +414,10 @@ def main() -> None:
 
     # 3. Smart-rules run next, also OUTSIDE the bypass short-circuit so the
     #    destructive-reset hard-blocks even in bypass mode. A reset-to-remote
-    #    allow approves only its own segment.
+    #    allow approves only its own segment, and a command the lexer cannot
+    #    read with certainty is never allowed.
     segments = split_command_segments(command)
+    ambiguous = segment_command(command)[1]
     smart = [_smart_rule(seg) for seg in segments]
     for smart_decision, smart_reason in smart:
         if smart_decision == "hard_block":
@@ -427,7 +430,7 @@ def main() -> None:
         decision, reason = chain_decision(
             [(d, r) if d == "allow" else (None, None) for d, r in smart]
         )
-        if decision:
+        if decision and not ambiguous:
             hook_utils.emit_decision(decision, reason or "")
         sys.exit(0)
 
@@ -437,6 +440,8 @@ def main() -> None:
         (d, r) if d == "allow" else segment_decision(seg, allow_patterns, deny_patterns)
         for seg, (d, r) in zip(segments, smart)
     ])
+    if decision == "allow" and ambiguous:
+        decision = None
 
     if decision:
         hook_utils.emit_decision(decision, reason or "")

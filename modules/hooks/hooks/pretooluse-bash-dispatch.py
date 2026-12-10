@@ -15,8 +15,10 @@ standalone hook scripts remain installed and individually runnable, so a
 deployment can revert by restoring the six PreToolUse:Bash entries.
 
 DECLARATIVE MANIFEST (priority order mirrors the legacy registration order).
-The command is split into segments (checks.bash_segments) and each segment
-check runs once per segment. Within a segment DECISION_RANK applies:
+The command is split into segments (checks.bash_segments: the lexer's split
+plus a coarse split, so a lexer mistake only adds segments) and each segment
+check runs once per segment. A command the lexer cannot read with certainty
+never auto-allows (ambiguity_check). Within a segment DECISION_RANK applies:
 hard_block > deny > allow > ask. Across segments the strictest verdict wins
 (CHAIN_RANK: hard_block > deny > ask > pass > allow), so a chain is allowed
 only when every segment is. A short_circuit check settles its segment; only
@@ -33,6 +35,7 @@ its hard_block is emitted at once.
   60        migration_timestamp_check   hard_block           yes          no     command
   70        force_push_main_check       hard_block           yes          no     segment
   80        careful_check               ask                  no           no     segment
+  85        ambiguity_check             ask                  no           no     command
   90        pattern_check               deny / allow         no           no     segment
 
 bypass-safe=no means the dispatcher skips it in bypass mode, exactly as the
@@ -72,6 +75,8 @@ def build_manifest() -> "hd.Manifest":
                    runs_in_bypass=True, short_circuit=False))
     m.add(hd.Check(80, "careful", bash_only, checks.careful_check,
                    runs_in_bypass=False, short_circuit=False))
+    m.add(hd.Check(85, "ambiguity", bash_only, checks.ambiguity_check,
+                   runs_in_bypass=False, short_circuit=False, per_segment=False))
     m.add(hd.Check(90, "pattern", bash_only, checks.pattern_check,
                    runs_in_bypass=False, short_circuit=False))
     return m

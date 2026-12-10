@@ -14,10 +14,12 @@ hook_utils.hard_block(), inlined here so the hook works under both the symlink
 install and the plugin projection). A JSON `permissionDecision: deny` does not
 survive bypass mode (GitHub issue #39344); exit 2 does.
 
-Bash commands are split by the shared splitter (hooks module,
-lib/shell_segments.py). Where that lib is absent (a plugin install without the
-hooks module) a coarse fallback splits on every operator and bracket, which
-only over-splits, and the inline escape hatch is not honored.
+Bash commands are split twice: by the shared lexer (hooks module,
+lib/shell_segments.py) and by a coarse split on every operator and bracket.
+A mutating git segment in either split blocks, and the inline escape hatch
+counts only for a segment both splits agree on. Where the lib is absent (a
+plugin install without the hooks module) only the coarse split runs and the
+inline hatch is not honored.
 
 BLOCKS while HEAD == the repo's default branch (whatever origin/HEAD says,
 falling back to origin/main, origin/master, then local main/master):
@@ -69,15 +71,23 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Coarse split: every operator and bracket, quotes ignored; comments (a `#`
+# at the start or after a blank) cut first. Same as shell_segments.COARSE_SPLIT.
+_FALLBACK_SPLIT = re.compile(r"&&|\|\||\$\(|[<>]\(|[;|&\n(){}`]")
+_FALLBACK_COMMENT = re.compile(r"(?:^|(?<=[ \t]))#[^\n]*")
+
+
+def coarse_split(command: str) -> list[str]:
+    text = _FALLBACK_COMMENT.sub("", command)
+    return [p.strip() for p in _FALLBACK_SPLIT.split(text) if p.strip()]
+
+
 sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 sys.path.append(str(Path(__file__).resolve().parents[2] / "hooks" / "lib"))
 try:
     from shell_segments import leading_assignments, split_segments
 except ImportError:  # plugin install without the hooks module
-    _FALLBACK_SPLIT = re.compile(r"&&|\|\||\$\(|[<>]\(|[;|&\n(){}`]")
-
-    def split_segments(command: str) -> list[str]:
-        return [p.strip() for p in _FALLBACK_SPLIT.split(command) if p.strip()]
+    split_segments = coarse_split
 
     def leading_assignments(segment: str) -> dict[str, str]:
         return {}  # without the shared lexer, only the env hatch counts
@@ -327,12 +337,16 @@ def git_mutations(command: str) -> list[tuple[str, str | None]]:
     Returns [(subcommand, c_path_or_None), ...] — one entry per segment whose
     first program is `git` (after env-assignment/wrapper prefixes) invoking a
     mutating subcommand. `-C <path>` is captured so the check runs against the
-    repo git actually operates on. A segment that carries ALLOW_MAIN_COMMIT=1
-    as a leading assignment is skipped.
+    repo git actually operates on. Segments come from the lexer AND the coarse
+    split; a segment that carries ALLOW_MAIN_COMMIT=1 as a leading assignment
+    is skipped only when both splits produce that exact segment.
     """
+    lexed = split_segments(command)
+    coarse = coarse_split(command)
+    agreed = set(lexed) & set(coarse)
     found: list[tuple[str, str | None]] = []
-    for segment in split_segments(command):
-        if inline_bypass(segment):
+    for segment in dict.fromkeys(lexed + coarse):
+        if segment in agreed and inline_bypass(segment):
             continue
         tokens = segment.split()
         i = 0
