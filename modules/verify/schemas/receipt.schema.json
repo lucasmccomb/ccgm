@@ -60,12 +60,18 @@
       },
       "description": "Variables run set for every command after clearing."
     },
-    "removed_untracked": {
-      "type": "array",
-      "items": {
-        "type": "string"
+    "setup": {
+      "type": "object",
+      "required": ["cmd", "exit", "started", "stdout_sha256", "runner"],
+      "properties": {
+        "cmd": {"type": "string"},
+        "exit": {"type": ["integer", "null"], "description": "null when setup timed out."},
+        "started": {"type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}"},
+        "stdout_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "sha256 of logs/setup.log."},
+        "runner": {"type": "string", "minLength": 1},
+        "timed_out": {"type": "boolean"}
       },
-      "description": "Untracked bytecode and pytest-cache paths deleted before running."
+      "description": "Present when the spec has a setup command; runs before the criteria."
     },
     "commands": {
       "type": "array",

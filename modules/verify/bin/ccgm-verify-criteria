@@ -16,19 +16,22 @@ committed. It holds:
   spec.json     byte copy of the spec at launch; hashes to spec_sha256
   receipt.json  written only by `run`
   logs/<i>.log  one header line (criterion, command, exit, timeout, cleared
-                environment) then the command's combined stdout and stderr
+                environment) then the command's combined stdout and stderr;
+                logs/setup.log has the same shape for the setup command
 
-Trust: the protected paths and the commands come from the hashed spec copy,
-never from launch.json's other fields or the current spec file. The checker
-re-derives every criterion result from the log headers and recomputes the
-protected diff and test weakening from git. `ccgm-verify-receipt --base` and
-`--spec` pin the base and the spec path to values the orchestrator holds.
+Trust: `run` takes the commands and protected paths from the hashed spec
+copy, never from launch.json's other fields or the current spec file, and
+runs the optional setup and every criterion in a fresh worktree at HEAD.
+The checker takes them from the spec at `--spec` in the `--base` commit,
+values the orchestrator holds, re-derives every result from the log headers,
+and recomputes the protected diff and test weakening from git.
 
 Limit: this is tamper evidence, not a sandbox. The builder runs as the same
 user as the runner and can rewrite the whole run folder consistently; only
 the orchestrator's --base and --spec sit outside its reach.
 """
 import argparse
+import contextlib
 import datetime
 import hashlib
 import json
@@ -52,12 +55,15 @@ LOG_HEADER = "ccgm-verify-log "
 
 # Variables that let whoever starts `run` change what a test runner selects,
 # loads or skips. A spec that needs one sets it inside its own command.
+# PYTHONUSERBASE, PYTHONHOME and BASH_ENV can each load code that git never sees.
 CLEARED_ENV = {"NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONSTARTUP",
-               "PYTHONINSPECT", "PYTHONWARNINGS"}
+               "PYTHONINSPECT", "PYTHONWARNINGS", "PYTHONUSERBASE", "PYTHONHOME",
+               "PYTHONPYCACHEPREFIX", "PYTHONEXECUTABLE", "BASH_ENV", "ENV"}
 CLEARED_ENV_PREFIXES = ("PYTEST_", "UNITTEST_", "JEST_", "VITEST_", "MOCHA_")
-# Set after clearing: no bytecode or pytest cache, so no run leaves files a
-# later run would load.
-FORCED_ENV = {"PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": "-p no:cacheprovider"}
+# Set after clearing. PYTHONNOUSERSITE keeps a .pth file in the user's own site
+# directory from loading; the other two keep runs from writing caches.
+FORCED_ENV = {"PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": "-p no:cacheprovider",
+              "PYTHONNOUSERSITE": "1"}
 
 class Usage(Exception):
     """Setup or usage error: exit 2."""
@@ -84,11 +90,21 @@ def run_dir(unit):
 
 # core.quotePath=false keeps non-ASCII names raw; -z on every path list keeps
 # quotes, tabs and newlines raw. Both, so no listing hands back a C-quoted name.
-GIT = ["git", "-c", "core.quotePath=false"]
+# Replace refs and hooks are local state no commit records: replace refs change
+# what a checkout and a diff see, and a post-checkout hook runs inside the
+# fresh worktree. Both are off for every git call.
+GIT = ["git", "--no-replace-objects", "-c", "core.quotePath=false",
+       "-c", "core.hooksPath=/dev/null"]
+# Diffs ignore external diff programs and textconv drivers from local config.
+DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
+
+
+def git_env():
+    return {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
 
 
 def git(*args, cwd=None, check=True):
-    p = subprocess.run([*GIT, *args], cwd=cwd, capture_output=True, text=True)
+    p = subprocess.run([*GIT, *args], cwd=cwd, capture_output=True, text=True, env=git_env())
     if check and p.returncode != 0:
         raise Usage(f"git {' '.join(args)} failed: {p.stderr.strip()}")
     return p.stdout.strip() if p.returncode == 0 else None
@@ -100,7 +116,7 @@ def git_raw(*args, cwd=None):
     Every path-listing call uses -z: without it git C-quotes paths holding
     non-ASCII bytes, quotes or control characters, and a quoted name slips
     past the protected-path and test-file matching."""
-    p = subprocess.run([*GIT, *args], cwd=cwd, capture_output=True)
+    p = subprocess.run([*GIT, *args], cwd=cwd, capture_output=True, env=git_env())
     if p.returncode != 0:
         raise Usage(f"git {' '.join(args)} failed: {p.stderr.decode(errors='replace').strip()}")
     return p.stdout.decode("utf-8", errors="surrogateescape")
@@ -119,7 +135,7 @@ def head_sha(root):
 
 def is_ancestor(root, base, head):
     return subprocess.run([*GIT, "merge-base", "--is-ancestor", base, head],
-                          cwd=root, capture_output=True).returncode == 0
+                          cwd=root, capture_output=True, env=git_env()).returncode == 0
 
 
 def write_json_atomic(path, data):
@@ -225,6 +241,25 @@ def lint_errors(spec):
                 errors.append(f"protected_paths: {p!r} must be a non-empty string")
             elif p.startswith("/") or ".." in p.split("/"):
                 errors.append(f"protected_paths: {p!r} must be repo-relative without '..'")
+    if "setup" in spec:
+        setup = spec["setup"]
+        if not isinstance(setup, str) or not setup.strip():
+            errors.append("setup must be a non-empty command string")
+        else:
+            try:
+                command_paths({"setup": setup})
+            except ValueError as e:
+                errors.append(f"setup does not parse as a shell command ({e})")
+    if "allowed_config_changes" in spec:
+        allowed = spec["allowed_config_changes"]
+        if not isinstance(allowed, list):
+            errors.append("allowed_config_changes must be a list of repo-relative file paths")
+        else:
+            for a in allowed:
+                if not isinstance(a, str) or not a:
+                    errors.append(f"allowed_config_changes: {a!r} must be a non-empty string")
+                elif a.startswith("/") or ".." in a.split("/"):
+                    errors.append(f"allowed_config_changes: {a!r} must be repo-relative without '..'")
     return errors
 
 
@@ -237,13 +272,28 @@ def lint_warnings(spec):
 
 
 # Runner flags whose value names a config file, plugin or directory the run
-# depends on. A -c value is always protected as a path and also parsed as a
-# nested script (sh -c '...'). SCRIPT_CHARS only decides whether the path
-# must exist: a script never does, and an absent protected path that a
-# builder adds still shows in the protected diff.
+# depends on. How a value is read depends on the program the flag belongs to:
+#  - a shell (sh -c '...'): a -c value is protected as a path and also parsed
+#    as a nested script, since `sh script -c X` passes X to the script; the
+#    shell's other flags go to that script and read as a runner's do;
+#  - a known test runner: the value is a path that must exist (a -p module
+#    may be an installed plugin and need not);
+#  - any other program (grep -c, cut -c, head -c, python -c): the value is
+#    protected as a path in case the program is a runner wrapper, but it need
+#    not exist and is never parsed as a script.
+# SCRIPT_CHARS only decides whether a shell -c value must exist: a script
+# never does, and an absent protected path that a builder adds still shows
+# in the protected diff.
 VALUE_FLAGS = ("-c", "-p", "--config-file", "--rootdir", "--confcutdir")
 SCRIPT_CHARS = set(" \t\n;&|<>$`'\"()")
 GLOB_CHARS = re.compile(r"([*?\[\\])")
+SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
+RUNNERS = {"pytest", "py.test", "jest", "vitest", "mocha", "ava", "karma"}
+# Programs that run the next word as the real program.
+LAUNCHERS = {"env", "exec", "command", "nice", "time", "timeout", "npx", "pnpx", "bunx",
+             "pnpm", "yarn", "npm", "bun", "uv", "poetry", "pipenv", "hatch"}
+LAUNCHER_VERBS = {"exec", "run", "x", "dlx"}
+SEPARATORS = set("();<>|&")
 
 
 def split_cmd(cmd):
@@ -253,17 +303,42 @@ def split_cmd(cmd):
     return list(lex)
 
 
-def command_paths(spec):
-    """(path, must_exist) for each repo path that runner flags in verify commands name.
+def program_of(words):
+    """The program a simple command runs: 'shell', 'runner' or 'other'."""
+    i = 0
+    while i < len(words):
+        w = words[i]
+        name = w.rsplit("/", 1)[-1]
+        if "=" in w and not w.startswith("-") or w.startswith("-") or w.isdigit():
+            i += 1  # VAR=value, a launcher's option, or timeout's duration
+        elif name in LAUNCHERS or name in LAUNCHER_VERBS:
+            i += 1
+        elif re.match(r"^python[0-9.]*$", name):
+            if i + 2 < len(words) and words[i + 1] == "-m" and words[i + 2] in RUNNERS:
+                return "runner"
+            return "other"
+        elif name in SHELLS:
+            return "shell"
+        elif name in RUNNERS:
+            return "runner"
+        else:
+            return "other"
+    return "other"
 
-    Each path is protected whether or not the spec lists it. A -p module may
-    be an installed plugin, so its paths need not exist. Paths outside the
+
+def command_paths(spec):
+    """(path, must_exist) for each repo path that runner flags in the setup and verify commands name.
+
+    Each path is protected whether or not the spec lists it. Paths outside the
     repo and the repo root itself (".") are skipped; "." would protect every
     file. Raises ValueError when any command or nested script fails to parse."""
     found = []
 
-    def add(value, flag):
-        if flag == "-p":
+    def add(value, flag, kind):
+        # A shell's other flags go to the script it runs, often a runner wrapper.
+        if kind == "shell" and flag != "-c":
+            kind = "runner"
+        if flag == "-p" and kind == "runner":
             if value.startswith("no:"):
                 return
             if "/" not in value and not value.endswith(".py"):
@@ -271,8 +346,12 @@ def command_paths(spec):
                 values, must = [module + ".py", module], False
             else:
                 values, must = [value], False
-        else:
+        elif kind == "runner":
+            values, must = [value], True
+        elif kind == "shell":
             values, must = [value], not SCRIPT_CHARS.intersection(value)
+        else:
+            values, must = [value], False
         for v in values:
             v = os.path.normpath(v)
             if v not in (".", "") and not os.path.isabs(v) and not v.startswith(".."):
@@ -282,30 +361,41 @@ def command_paths(spec):
     queue = [c["verify"]["cmd"] for c in spec.get("criteria") or []
              if isinstance(c, dict) and isinstance(c.get("verify"), dict)
              and isinstance(c["verify"].get("cmd"), str)]
+    if isinstance(spec.get("setup"), str):
+        queue.append(spec["setup"])
     depth = 0
     while queue:
         if depth >= 4:
             raise ValueError("sh -c scripts nest more than 4 deep")
         nested = []
         for cmd in queue:
-            tokens = split_cmd(cmd)
-            for i, tok in enumerate(tokens):
-                value = flag = None
-                if tok in VALUE_FLAGS and i + 1 < len(tokens):
-                    flag, value = tok, tokens[i + 1]
-                elif tok.startswith("--") and "=" in tok and tok.split("=", 1)[0] in VALUE_FLAGS:
-                    flag, value = tok.split("=", 1)
-                elif tok[:2] in ("-c", "-p") and len(tok) > 2 and not tok.startswith("--"):
-                    flag, value = tok[:2], tok[2:]
-                if value is None:
-                    continue
-                # Every -c value is both a path and a nested script: no
-                # character test decides which, so neither reading is lost.
-                add(value, flag)
-                if flag == "-c":
-                    nested.append(value)
+            segment = []
+            for tok in split_cmd(cmd) + [";"]:
+                if tok and set(tok) <= SEPARATORS:
+                    scan_segment(segment, add, nested)
+                    segment = []
+                else:
+                    segment.append(tok)
         queue, depth = nested, depth + 1
     return found
+
+
+def scan_segment(words, add, nested):
+    """Feed the flag values of one simple command to add(); queue shell -c scripts."""
+    kind = program_of(words)
+    for i, tok in enumerate(words):
+        value = flag = None
+        if tok in VALUE_FLAGS and i + 1 < len(words):
+            flag, value = tok, words[i + 1]
+        elif tok.startswith("--") and "=" in tok and tok.split("=", 1)[0] in VALUE_FLAGS:
+            flag, value = tok.split("=", 1)
+        elif tok[:2] in ("-c", "-p") and len(tok) > 2 and not tok.startswith("--"):
+            flag, value = tok[:2], tok[2:]
+        if value is None:
+            continue
+        add(value, flag, kind)
+        if flag == "-c" and kind == "shell":
+            nested.append(value)
 
 
 def missing_named_paths(root, rev, spec):
@@ -375,7 +465,7 @@ def protected_diff(root, base, head, patterns):
     icase: on a case-insensitive filesystem Runner/A.yml and runner/a.yml are
     one file, so a protected pattern matches either spelling."""
     specs = [f":(icase,glob){p}" for p in patterns]
-    out = git_raw("diff", "--no-renames", "-z", "--name-only", base, head, "--", *specs, cwd=root)
+    out = git_raw(*DIFF, "-z", "--name-only", base, head, "--", *specs, cwd=root)
     return sorted(p for p in out.split("\0") if p)
 
 
@@ -415,17 +505,22 @@ def is_test_file(path):
     return bool(TEST_DIRS.intersection(dirs)) or bool(TEST_NAME.match(parts[-1]))
 
 
-def weakening(root, base, head, protected=()):
-    """Deleted test files, changed runner config, and added skip/only/xfail markers."""
+def weakening(root, base, head, protected=(), allowed=()):
+    """Deleted test files, changed runner config, and added skip/only/xfail markers.
+
+    allowed is the spec's allowed_config_changes, taken from the spec at the
+    launch base only: a listed runner-config file may change. Its added lines
+    are still scanned like any test file's."""
     found = []
     protected = set(protected)
+    allowed = {a.lower() for a in allowed}
     # -z output is "STATUS\0PATH\0" pairs (no renames, so one path each).
-    fields = git_raw("diff", "--no-renames", "-z", "--name-status", base, head, cwd=root).split("\0")
+    fields = git_raw(*DIFF, "-z", "--name-status", base, head, cwd=root).split("\0")
     for code, path in zip(fields[0::2], fields[1::2]):
         if not path:
             continue
         name = path.rsplit("/", 1)[-1]
-        if path not in protected and RUNNER_CONFIG.match(name):
+        if path not in protected and RUNNER_CONFIG.match(name) and path.lower() not in allowed:
             found.append(f"changed test-runner config: {path}")
             continue
         if not is_test_file(path):
@@ -435,7 +530,7 @@ def weakening(root, base, head, protected=()):
             continue
         # One diff per file, so the name comes from the -z list, never from a
         # possibly quoted patch header. ":(literal)" stops glob expansion.
-        diff = git_raw("diff", "--no-renames", "-U0", base, head, "--", f":(literal){path}", cwd=root)
+        diff = git_raw(*DIFF, "-U0", base, head, "--", f":(literal){path}", cwd=root)
         bats = name.endswith(".bats")
         in_hunk = False  # header lines ("+++ b/...") come before the first @@
         for line in diff.splitlines():
@@ -447,54 +542,54 @@ def weakening(root, base, head, protected=()):
     return found
 
 
-def is_cache_artifact(path):
-    parts = path.rstrip("/").split("/")
-    return "__pycache__" in parts or parts[-1].endswith(".pyc") or parts[0] == ".pytest_cache"
+def filter_drivers(root, rev):
+    """Where a filter driver could rewrite files on checkout, or [] when nowhere.
+
+    A smudge or process filter runs during `git worktree add`, so the fresh
+    tree would hold content no commit has. Local config is checked for driver
+    definitions; .git/info/attributes and every .gitattributes at rev for
+    filter assignments."""
+    found = []
+    defined = git("config", "--local", "--get-regexp", r"^filter\.", cwd=root, check=False)
+    if defined:
+        found += [f"local config {line.split()[0]}" for line in defined.splitlines()]
+    sources = []
+    info = git("rev-parse", "--git-path", "info/attributes", cwd=root)
+    info_path = Path(info) if os.path.isabs(info) else root / info
+    if info_path.is_file():
+        sources.append(("info/attributes", info_path.read_text(errors="replace")))
+    for name in git_raw("ls-tree", "-r", "-z", "--name-only", rev, cwd=root).split("\0"):
+        if name.rsplit("/", 1)[-1] == ".gitattributes":
+            sources.append((f"{name} at {rev[:12]}", git_raw("show", f"{rev}:{name}", cwd=root)))
+    for label, text in sources:
+        for line in text.splitlines():
+            if not line.lstrip().startswith("#") and FILTER_ATTR.search(line):
+                found.append(f"{label}: {line.strip()}")
+    return found
 
 
-def _remove(root, path):
-    full = root / path.rstrip("/")
-    if full.is_symlink() or full.is_file():
-        full.unlink()
-    elif full.is_dir():
-        shutil.rmtree(full)
-    parent = full.parent
-    while parent != root and parent.name == "__pycache__":
-        try:
-            parent.rmdir()
-        except OSError:
-            break
-        parent = parent.parent
+FILTER_ATTR = re.compile(r"(^|\s)filter=\S")
 
 
-def prepare_untracked(root):
-    """Delete untracked bytecode caches; return (removed, refused) paths.
+@contextlib.contextmanager
+def fresh_worktree(root, rev, label):
+    """A detached worktree at rev in a temp dir, removed on exit.
 
-    Untracked means ignored or not: .gitignore, .git/info/exclude and a global
-    excludes file hide nothing. Bytecode and the pytest cache are deleted,
-    since a planted .pyc can change what runs. Every other untracked path is
-    refused: build output and installed dependencies included, since any of
-    them can hold code a test loads and git records none of it."""
-    # --directory collapses a wholly untracked dir to one entry; a collapsed
-    # dir that is not a cache is expanded so each file inside is judged.
-    out = git_raw("ls-files", "-z", "--others", "--directory", "--no-empty-directory", cwd=root)
-    removed, refused = [], []
-    for path in filter(None, out.split("\0")):
-        if is_cache_artifact(path):
-            _remove(root, path)
-            removed.append(path)
-            continue
-        if not path.endswith("/"):
-            refused.append(path)
-            continue
-        inner = git_raw("ls-files", "-z", "--others", "--", f":(literal){path}", cwd=root)
-        for item in filter(None, inner.split("\0")):
-            if is_cache_artifact(item):
-                _remove(root, item)
-                removed.append(item)
-            else:
-                refused.append(item)
-    return removed, refused
+    Refuses (Usage) when a filter driver could rewrite the checkout. Hooks
+    and replace refs are off through GIT."""
+    drivers = filter_drivers(root, rev)
+    if drivers:
+        raise Usage("a git filter driver could rewrite the checkout, so the fresh tree would "
+                    "not match the commit; remove it: " + "; ".join(drivers[:10]))
+    tmp = Path(tempfile.mkdtemp(prefix=f"ccgm-verify-{label}-"))
+    tree = tmp / "tree"
+    try:
+        git("worktree", "add", "--detach", "--quiet", str(tree), rev, cwd=root)
+        yield tree
+    finally:
+        git("worktree", "remove", "--force", str(tree), cwd=root, check=False)
+        git("worktree", "prune", cwd=root, check=False)
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 def hidden_index_entries(root):
@@ -617,7 +712,8 @@ def cmd_launch(args):
         raise Usage("the spec must live inside the repo so it can be protected")
     if not is_regular_blob(root, "HEAD", rel):
         raise Usage(f"{rel} must be committed at HEAD as a regular file, not a symlink")
-    committed = subprocess.run([*GIT, "show", f"HEAD:{rel}"], cwd=root, capture_output=True)
+    committed = subprocess.run([*GIT, "show", f"HEAD:{rel}"], cwd=root, capture_output=True,
+                               env=git_env())
     if committed.returncode != 0 or committed.stdout != raw:
         raise Usage(f"{rel} must be committed unchanged at HEAD before launch")
     folder = run_dir(args.unit)
@@ -647,12 +743,15 @@ def cmd_red_proof(args):
     base = git("rev-parse", "--verify", "--quiet", f"{args.base}^{{commit}}", cwd=root, check=False)
     if not base:
         raise Usage(f"unknown base commit: {args.base}")
-    tmp = Path(tempfile.mkdtemp(prefix="ccgm-red-proof-"))
-    tree = tmp / "base"
     env, _ = child_env()
     results = []
-    try:
-        git("worktree", "add", "--detach", "--quiet", str(tree), base, cwd=root)
+    with fresh_worktree(root, base, "red-proof") as tree:
+        if spec.get("setup"):
+            code, out = run_command(spec["setup"], tree, args.timeout, env)
+            if code != 0:
+                tail = out.decode(errors="replace").strip().splitlines()[-5:]
+                raise Usage(f"setup `{spec['setup']}` exited {code} at base, so the criteria "
+                            "cannot run: " + " | ".join(tail))
         for c in spec["criteria"]:
             if "verify" not in c:
                 continue
@@ -664,10 +763,6 @@ def cmd_red_proof(args):
             else:
                 state = "red"
             results.append({"id": c["id"], "exit": code, "state": state})
-    finally:
-        git("worktree", "remove", "--force", str(tree), cwd=root, check=False)
-        git("worktree", "prune", cwd=root, check=False)
-        shutil.rmtree(tmp, ignore_errors=True)
     passing = [r["id"] for r in results if r["state"] == "green"]
     unrunnable = [r["id"] for r in results if r["state"] == "unrunnable"]
     ok = not passing
@@ -681,11 +776,36 @@ def cmd_red_proof(args):
     return 0 if ok else 1
 
 
-def run_criteria(spec, tree, timeout, env, cleared, logs, commands, results):
-    """Run each verify command in tree; append log entries and result rows.
+def run_logged(name, cid, cmd, tree, timeout, env, cleared, logs):
+    """Run cmd in tree and write logs/<name>.log with its header. Return (exit, entry)."""
+    started = now_utc()
+    code, data = run_command(cmd, tree, timeout, env)
+    header = {"id": cid, "cmd": cmd, "exit": code, "timed_out": code is None,
+              "env_cleared": cleared}
+    log = (LOG_HEADER + json.dumps(header, sort_keys=True) + "\n").encode() + data
+    (logs / f"{name}.log").write_bytes(log)
+    entry = {"cmd": cmd, "exit": code, "started": started,
+             "stdout_sha256": sha256_bytes(log), "runner": "local"}
+    if code is None:
+        entry["timed_out"] = True
+    return code, entry
 
-    The launched copy decides what runs. An edited spec file changes only the
-    recorded spec_sha256, which the checker then rejects."""
+
+def run_criteria(spec, tree, timeout, env, cleared, logs, commands, results):
+    """Run the setup command, then each verify command, in tree.
+
+    Appends log entries and result rows and returns the setup entry, or None
+    without a setup. The launched copy decides what runs. An edited spec file
+    changes only the recorded spec_sha256, which the checker then rejects."""
+    setup = None
+    if spec.get("setup"):
+        code, setup = run_logged("setup", "setup", spec["setup"], tree, timeout, env, cleared, logs)
+        if code != 0:
+            why = f"timed out after {timeout:g}s" if code is None else f"exit {code}"
+            for c in spec["criteria"]:
+                results.append({"id": c["id"], "result": "incomplete",
+                                "reason": f"setup failed ({why})"})
+            return setup
     for c in spec["criteria"]:
         verify = c.get("verify")
         if verify is None:
@@ -693,16 +813,7 @@ def run_criteria(spec, tree, timeout, env, cleared, logs, commands, results):
             results.append({"id": c["id"], "result": "incomplete", "reason": "no verify command"})
             continue
         i = len(commands)
-        started = now_utc()
-        code, data = run_command(verify["cmd"], tree, timeout, env)
-        header = {"id": c["id"], "cmd": verify["cmd"], "exit": code,
-                  "timed_out": code is None, "env_cleared": cleared}
-        log = (LOG_HEADER + json.dumps(header, sort_keys=True) + "\n").encode() + data
-        (logs / f"{i}.log").write_bytes(log)
-        entry = {"cmd": verify["cmd"], "exit": code, "started": started,
-                 "stdout_sha256": sha256_bytes(log), "runner": "local"}
-        if code is None:
-            entry["timed_out"] = True
+        code, entry = run_logged(i, c["id"], verify["cmd"], tree, timeout, env, cleared, logs)
         result, reason = outcome(code, verify["expect_exit"])
         if code is None:
             reason = f"timed out after {timeout:g}s"
@@ -711,6 +822,7 @@ def run_criteria(spec, tree, timeout, env, cleared, logs, commands, results):
         if reason:
             row["reason"] = reason
         results.append(row)
+    return setup
 
 
 def cmd_run(args):
@@ -721,20 +833,15 @@ def cmd_run(args):
     launch, spec, protected = load_launch(folder, unit)
     if args.timeout <= 0:
         raise Usage("--timeout must be positive")
-    if git("status", "--porcelain", "-z", cwd=root):
+    # Untracked and ignored files (node_modules, .venv) stay in the checkout;
+    # the fresh worktree below never sees them.
+    if git("status", "--porcelain", "-z", "--untracked-files=no", cwd=root):
         raise Usage("working tree has uncommitted changes; commit them so the receipt names what ran")
     hidden = hidden_index_entries(root)
     if hidden:
         raise Usage("skip-worktree or assume-unchanged entries hide local edits from git; clear "
                     "them with `git update-index --no-skip-worktree --no-assume-unchanged`: "
                     + ", ".join(hidden[:10]))
-    removed, stray = prepare_untracked(root)
-    for path in removed:
-        print(f"removed untracked cache: {path}")
-    if stray:
-        raise Usage("untracked files could change the result without a trace in git; `run` needs "
-                    "a tree with no untracked files, ignored ones and build output included: "
-                    + ", ".join(stray[:10]))
 
     base, head = launch["base_sha"], head_sha(root)
     env, cleared = child_env()
@@ -742,21 +849,13 @@ def cmd_run(args):
     shutil.rmtree(logs, ignore_errors=True)
     logs.mkdir(parents=True)
     commands, results = [], []
-    # Commands run in a fresh detached worktree at HEAD, so nothing outside
-    # the commit (index flags, ignored files, local edits) reaches them.
-    tmp = Path(tempfile.mkdtemp(prefix="ccgm-verify-run-"))
-    tree = tmp / "head"
-    try:
-        git("worktree", "add", "--detach", "--quiet", str(tree), head, cwd=root)
-        run_criteria(spec, tree, args.timeout, env, cleared, logs, commands, results)
-    finally:
-        git("worktree", "remove", "--force", str(tree), cwd=root, check=False)
-        git("worktree", "prune", cwd=root, check=False)
-        shutil.rmtree(tmp, ignore_errors=True)
+    # Commands run in a fresh detached worktree at HEAD, so untracked files,
+    # ignored files and local edits in the checkout never reach them.
+    with fresh_worktree(root, head, "run") as tree:
+        setup = run_criteria(spec, tree, args.timeout, env, cleared, logs, commands, results)
 
     changed = protected_diff(root, base, head, protected)
-    changed = protected_diff(root, base, head, protected)
-    weak = weakening(root, base, head, changed)
+    weak = weakening(root, base, head, changed, spec.get("allowed_config_changes") or [])
     if weak:
         for row in results:
             if row["result"] == "pass":
@@ -777,13 +876,14 @@ def cmd_run(args):
         "weakening": weak,
         "env_cleared": cleared,
         "env_set": FORCED_ENV,
-        "removed_untracked": removed,
         "commands": commands,
         "criteria": results,
         "judges": [],
         "rounds": rounds,
         "cost_usd": 0,
     }
+    if setup is not None:
+        receipt["setup"] = setup
     write_json_atomic(prior, receipt)
 
     for row in results:
@@ -805,6 +905,24 @@ def cmd_run(args):
 
 
 # --- receipt check (the ccgm-verify-receipt entry point) ------------------------
+def setup_problems(cmd, entry, folder):
+    """The setup step must be logged, hashed, and show the spec's command exiting 0."""
+    if not isinstance(entry, dict):
+        return ["setup: the receipt has no setup entry"]
+    log = folder / "logs" / "setup.log"
+    if not log.is_file() or sha256_bytes(log.read_bytes()) != entry.get("stdout_sha256"):
+        return ["setup log hash does not match the receipt"]
+    head = read_log_header(log)
+    if head is None:
+        return ["setup: log has no valid header"]
+    if head.get("cmd") != cmd:
+        return ["setup: logged command differs from the launched spec"]
+    if head.get("timed_out") or head.get("exit") != 0:
+        return [f"setup: log shows exit {head.get('exit')}"
+                + (" (timed out)" if head.get("timed_out") else "")]
+    return []
+
+
 def receipt_problems(unit, expected_base, expected_spec):
     """Problems with a unit's receipt, judged against the orchestrator's anchors.
 
@@ -830,7 +948,8 @@ def receipt_problems(unit, expected_base, expected_spec):
     rel = spec_rel(expected_spec, root)
     if rel is None:
         return [f"expected spec {expected_spec} is outside the repo"]
-    shown = subprocess.run([*GIT, "show", f"{base}:{rel}"], cwd=root, capture_output=True)
+    shown = subprocess.run([*GIT, "show", f"{base}:{rel}"], cwd=root, capture_output=True,
+                           env=git_env())
     if shown.returncode != 0:
         return [f"expected spec {rel} does not exist at the expected base {base}"]
     try:
@@ -866,7 +985,9 @@ def receipt_problems(unit, expected_base, expected_spec):
     changed = protected_diff(root, base, head, protected)
     for p in changed:
         problems.append(f"protected path changed since launch: {p}")
-    problems.extend(weakening(root, base, head, changed))
+    problems.extend(weakening(root, base, head, changed, spec.get("allowed_config_changes") or []))
+    if spec.get("setup"):
+        problems.extend(setup_problems(spec["setup"], receipt.get("setup"), folder))
 
     commands = receipt.get("commands")
     if not isinstance(commands, list):

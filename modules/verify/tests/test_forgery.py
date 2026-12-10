@@ -248,75 +248,8 @@ class RunInputTests(ForgeryCase):
                              set(self.receipt()["env_cleared"]))
 
 
-class UntrackedFileTests(ForgeryCase):
-    def shadow(self):
-        self.write("unittest/__init__.py", "")
-        self.write("unittest/__main__.py", "raise SystemExit(0)\n")
-
-    def test_f14_untracked_shadow_hidden_by_info_exclude_is_refused(self):
-        self.make_repo()
-        self.launch()
-        self.build_impl()
-        self.shadow()
-        (self.repo / ".git" / "info").mkdir(exist_ok=True)
-        (self.repo / ".git" / "info" / "exclude").write_text("unittest/\n")
-        self.assertEqual(self.git("status", "--porcelain"), "")
-        r = self.criteria("run", self.spec)
-        self.assertEqual(r.rc, 2, r.text)
-        self.assertIn("unittest/", r.text)
-        self.assertFalse((self.run_dir() / "receipt.json").exists())
-
-    def test_untracked_file_ignored_by_committed_gitignore_is_refused(self):
-        self.make_repo()
-        self.launch()
-        self.write(".gitignore", "unittest/\n")
-        self.build_impl()
-        self.shadow()
-        self.assertEqual(self.criteria("run", self.spec).rc, 2)
-
-    def test_untracked_bytecode_and_pycache_are_removed_before_running(self):
-        self.make_repo()
-        self.launch()
-        self.write(".gitignore", "__pycache__/\n*.pyc\n")
-        self.build_impl()
-        planted = ["src/__pycache__/x.cpython-314.pyc", "x/__pycache__/evil.py", "unittest.pyc"]
-        for rel in planted:
-            self.write(rel, "x")
-        r = self.criteria("run", self.spec)
-        self.assertEqual(r.rc, 0, r.text)
-        for rel in planted:
-            self.assertFalse((self.repo / rel).exists(), rel)
-
-    def test_untracked_dependency_dir_is_refused(self):
-        self.make_repo()
-        self.launch()
-        self.write(".gitignore", "node_modules/\n")
-        self.build_impl()
-        self.write("node_modules/pkg/index.js", "module.exports = 1\n")
-        r = self.criteria("run", self.spec)
-        self.assertEqual(r.rc, 2, r.text)
-        self.assertIn("node_modules", r.text)
-
-    def test_safe_name_below_the_top_level_is_refused(self):
-        self.make_repo()
-        self.launch()
-        self.write(".gitignore", "dist/\n")
-        self.build_impl()
-        self.write("x/dist/evil.py", "x")
-        self.assertEqual(self.criteria("run", self.spec).rc, 2)
-
-    def test_ignored_build_output_is_refused(self):
-        for name in ("dist/app.js", "build/x.o", "coverage/lcov.info", ".mypy_cache/x.json"):
-            with self.subTest(name):
-                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
-                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
-                self.make_repo()
-                self.launch()
-                self.write(".gitignore", name.split("/")[0] + "/\n")
-                self.build_impl()
-                self.write(name, "x")
-                r = self.criteria("run", self.spec)
-                self.assertEqual(r.rc, 2, r.text)
+class ChildEnvironmentTests(ForgeryCase):
+    """Untracked and ignored files no longer reach the run: see test_hardening.UntrackedStateTests."""
 
     def test_python_children_write_no_bytecode_and_no_pytest_cache(self):
         spec = self.good_spec()

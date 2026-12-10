@@ -21,10 +21,10 @@ The orchestrator keeps the test-author commit and the spec path it launched with
 
 | Command | What it does |
 |---------|--------------|
-| `ccgm-verify-criteria lint <spec> [--json]` | Fails when a criterion has neither `verify` nor `rubric`, when no criterion is `kind: negative`, when `protected_paths` is empty, or on duplicate ids. The spec file itself is always protected. So is every file a verify command names through `-c`, `-p`, `--config-file`, `--rootdir` or `--confcutdir`, including inside `sh -c '...'`; a `-p` module name protects its `.py` file and package directory. A file or directory that `-c`, `--config-file`, `--rootdir` or `--confcutdir` names must exist at HEAD, or lint and launch fail; a `-p` module may be an installed plugin and need not exist. Every `-c` value is protected as a path and also parsed as a nested script, and one with spaces or shell characters need not exist. `--json` lists the effective paths. A command or nested script that does not parse fails lint, and every later step treats it as a hard error, never as nothing to protect. It warns about each rubric-only criterion, because that criterion blocks the receipt until judge verdicts exist. |
+| `ccgm-verify-criteria lint <spec> [--json]` | Fails when a criterion has neither `verify` nor `rubric`, when no criterion is `kind: negative`, when `protected_paths` is empty, or on duplicate ids. The spec file itself is always protected. So is every file that the setup or a verify command names through `-c`, `-p`, `--config-file`, `--rootdir` or `--confcutdir`, including inside `sh -c '...'`. See "Flags that name files" below. Lint also checks `setup` and `allowed_config_changes` when present. `--json` lists the effective paths. A command or nested script that does not parse fails lint, and every later step treats it as a hard error, never as nothing to protect. It warns about each rubric-only criterion, because that criterion blocks the receipt until judge verdicts exist. |
 | `ccgm-verify-criteria launch <spec> --unit <id>` | Records `base_sha` (HEAD, the test-author commit), `spec_sha256`, `spec_path` and a byte copy of the spec. The spec must be committed unchanged at HEAD. Refuses to overwrite an earlier launch. |
-| `ccgm-verify-criteria red-proof <spec> --base <sha> [--json] [--timeout S]` | Runs each `verify` in a temporary worktree at the base commit and labels it `red`, `green` or `unrunnable` (exit 126 or 127, or a timeout). Fails only if one is `green`, that is, already passes. |
-| `ccgm-verify-criteria run <spec> [--timeout S]` | The only receipt writer. Runs the commands of the launched spec copy, never the current spec file; an edited spec only changes the recorded hash. Runs them in a fresh detached worktree at HEAD and removes it afterwards, so nothing outside the commit reaches them. Writes each command's output to a log whose first line records the criterion, command, exit, timeout flag and cleared environment. Records the protected-path diff and any weakened tests. |
+| `ccgm-verify-criteria red-proof <spec> --base <sha> [--json] [--timeout S]` | Runs the spec's `setup`, if any, then each `verify`, in a temporary worktree at the base commit. A failing setup exits 2. It labels each criterion `red`, `green` or `unrunnable` (exit 126 or 127, or a timeout). Fails only if one is `green`, that is, already passes. |
+| `ccgm-verify-criteria run <spec> [--timeout S]` | The only receipt writer. Runs the commands of the launched spec copy, never the current spec file; an edited spec only changes the recorded hash. Runs the spec's `setup`, if any, then the criteria, in a fresh detached worktree at HEAD, and removes it afterwards. Untracked files and installed dependencies in the checkout never reach them. If setup fails, every criterion is `incomplete`. Writes each command's output, the setup's in `logs/setup.log`, to a log whose first line records the criterion, command, exit, timeout flag and cleared environment. Records the protected-path diff and any weakened tests. |
 | `ccgm-verify-criteria baseline [--write-baseline] [--check NAME=CMD] [--json]` | The behaviour of `ccgm-verify-baseline`: record failing checks once, then gate on new failures only. |
 | `ccgm-verify-receipt --unit <id> --base <sha> --spec <path> [--json]` | Exit 0 only when every check in "What the checker trusts" holds. A missing or empty `--base` or `--spec` exits 2 with a one-line usage error. |
 
@@ -36,19 +36,32 @@ A missing command (exit 126 or 127) or a timed-out command yields `incomplete`, 
 
 A criterion passes when its command exits with `expect_exit`. A `kind: negative` criterion asserts that a forbidden thing is rejected: for example, a test that deleting another user's item fails with a specific non-zero exit. It runs like any other criterion, and it must be red on the base commit, because the guard it tests does not exist yet. A regression guard that already holds on base cannot be a criterion here, since `red-proof` would report it `green`.
 
+Two optional fields serve projects with installed dependencies:
+
+- `setup`: a command that `run` and `red-proof` run in the fresh worktree before the criteria, such as `npm ci` or `uv sync --frozen`. A committed lockfile keeps it reproducible. Its output goes in `logs/setup.log`, hashed in the receipt, and the checker requires its exit to be 0.
+- `allowed_config_changes`: repo-relative runner-config files the branch may change, such as `package.json` for a unit that adds a dependency. A listed file is not weakening, though added skip markers in it still are.
+
+Both come from the spec at the launch base only. A branch that adds them to its own spec only changes the protected spec file.
+
+### Flags that name files
+
+How lint reads a flag value depends on the program it belongs to:
+
+- **A test runner** (`pytest`, `python -m pytest`, `jest`, `vitest`, `mocha`, `ava`, `karma`, also behind `npx`, `pnpm`, `yarn`, `uv run` and the like): a `-c`, `--config-file`, `--rootdir` or `--confcutdir` path must exist at HEAD, or lint and launch fail. A `-p` module protects its `.py` file and package directory and may be an installed plugin.
+- **A shell** (`sh`, `bash`, `zsh`, `dash`, `ksh`): a `-c` value is protected as a path and parsed as a nested script; one with spaces or shell characters need not exist. Its other flags go to the script it runs and read as a runner's do.
+- **Any other program** (`grep -c`, `cut -c`, `head -c`, `python -c`): the value is protected as a path but need not exist and is never parsed as a script.
+
 ## What `run` refuses
 
 `run` exits 2 and writes no receipt in any of these cases:
 
-- **Uncommitted changes.** Anything `git status --porcelain` lists.
+- **Uncommitted changes to tracked files.** Anything `git status --porcelain --untracked-files=no` lists. Untracked and ignored files, such as `node_modules/` or `.venv/`, are fine: the fresh worktree never sees them.
 - **Hidden index entries.** A tracked file flagged skip-worktree or assume-unchanged, as `git ls-files -v` shows. Either flag hides a local edit from `git status`.
-- **Any untracked file, in any directory.** Ignored files count too, whether `.gitignore`, `.git/info/exclude` or a global excludes file hides them. Such a file, for example a root `unittest/__main__.py` that shadows the standard library, could change a result without a trace in git.
+- **A git filter driver.** A `filter.*` driver in the repo's local config, or a `filter=` assignment in `.git/info/attributes` or in any `.gitattributes` at HEAD. A smudge filter would rewrite the fresh worktree on checkout. `red-proof` refuses the same way at the base.
 
-So `run` needs a clean tree: build output and installed dependencies (`dist/`, `node_modules/`, `.venv/` and the like) removed, and never committed. A project whose tests need installed dependencies inside the repo cannot use `run` yet. That is a known limit.
+Every git call the kit makes, the worktree checkout included, runs with `--no-replace-objects`, `GIT_NO_REPLACE_OBJECTS=1` and `core.hooksPath=/dev/null`, and every diff with `--no-ext-diff` and `--no-textconv`. So replace refs, hooks, external diff programs and textconv drivers in local config cannot change what runs or what the weakening scan sees.
 
-Before that check, `run` deletes untracked bytecode: every `__pycache__` directory, every `.pyc` file and the root `.pytest_cache`. It lists what it deleted in `removed_untracked`.
-
-`run` also removes test-runner override variables from the commands' environment: `PYTEST_*`, `UNITTEST_*`, `JEST_*`, `VITEST_*`, `MOCHA_*`, `NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONINSPECT` and `PYTHONWARNINGS`. It records their names in `env_cleared`. It then sets `PYTHONDONTWRITEBYTECODE=1` and `PYTEST_ADDOPTS=-p no:cacheprovider`, recorded in `env_set`, so no run leaves bytecode or a pytest cache behind. A spec that needs one of the cleared variables sets it inside its own command, where the protected spec covers it.
+`run` also removes variables that change what a runner selects or loads from the environment of the setup and the criteria: `PYTEST_*` (`PYTEST_PLUGINS` included), `UNITTEST_*`, `JEST_*`, `VITEST_*`, `MOCHA_*`, `NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONINSPECT`, `PYTHONWARNINGS`, `PYTHONUSERBASE`, `PYTHONHOME`, `PYTHONPYCACHEPREFIX`, `PYTHONEXECUTABLE`, `BASH_ENV` and `ENV`. It records their names in `env_cleared`. It then sets `PYTHONNOUSERSITE=1`, so a `.pth` file in the user's own site directory does not load, plus `PYTHONDONTWRITEBYTECODE=1` and `PYTEST_ADDOPTS=-p no:cacheprovider`. These are recorded in `env_set`. A spec that needs one of the cleared variables sets it inside its own command, where the protected spec covers it.
 
 ## Test weakening
 
@@ -56,7 +69,7 @@ Before that check, `run` deletes untracked bytecode: every `__pycache__` directo
 
 - a deleted test file;
 - an added skip, only or xfail form in a test file: `@pytest.mark.skip`, `pytestmark = pytest.mark.skip`, `@unittest.skip*`, `raise SkipTest`, `pytest.importorskip`, `self.skipTest`, a `skip` imported and then used as a decorator, `it.only`, `describe.skip`, `xit`, `t.Skip`, `#[ignore]`, and bats `skip`;
-- any change, in any directory, to a file that can configure a test runner: `package.json`, `conftest.py`, every `.ini`, `.toml`, `.cfg` and `.conf` file, and any `*.config.*`, `.mocharc*`, `vitest.workspace*`, `karma.*` or `karma-*`, or `ava.*` file. The whole file counts, not one key or section, so an unrelated `package.json` or `.ini` edit is flagged too. List the file in `protected_paths` if the builder must not change it.
+- any change, in any directory, to a file that can configure a test runner: `package.json`, `conftest.py`, every `.ini`, `.toml`, `.cfg` and `.conf` file, and any `*.config.*`, `.mocharc*`, `vitest.workspace*`, `karma.*` or `karma-*`, or `ava.*` file. The whole file counts, not one key or section, so an unrelated `package.json` or `.ini` edit is flagged too. List the file in the spec's `allowed_config_changes` if the builder may change it, or in `protected_paths` if it must not.
 
 Test-file names, config names and protected paths match regardless of case, so `Conftest.py`, `PyTest.INI`, `Test_Foo.py` and a command's `-c Runner/A.yml` against a committed `runner/a.yml` all count on a case-insensitive filesystem.
 
@@ -66,7 +79,7 @@ A flagged change turns every `pass` into `fail`.
 
 ## What the checker trusts
 
-`ccgm-verify-receipt` takes the criteria and protected paths from the file at `--spec` in the `--base` commit, never from the run folder. From `launch.json` it reads only `base_sha`, `spec_sha256` and `spec_path`, and each must agree with the anchors. It fails unless all of the following hold:
+`ccgm-verify-receipt` takes the criteria, protected paths, `setup` and `allowed_config_changes` from the file at `--spec` in the `--base` commit, never from the run folder. From `launch.json` it reads only `base_sha`, `spec_sha256` and `spec_path`, and each must agree with the anchors. It fails unless all of the following hold:
 
 - The spec at `--spec` in `--base` exists, passes lint and names the unit being checked.
 - The launch base equals `--base`, and the launch `spec_path` equals `--spec`.
@@ -75,6 +88,7 @@ A flagged change turns every `pass` into `fail`.
 - The receipt's `unit`, `base_sha`, `head_sha` and `spec_sha256` match the anchors, the launch record and HEAD.
 - The protected diff and the weakening scan, recomputed from git, are empty.
 - Every log hashes to its recorded `stdout_sha256`.
+- With a `setup`, `logs/setup.log` hashes to the receipt's setup entry and its header shows the spec's setup command with exit 0.
 - For each criterion, the receipt says `pass` and the log header shows the launched command with an exit equal to `expect_exit`. The checker derives the result from the log and does not take the receipt's word for it.
 
 Known limits:
@@ -83,11 +97,12 @@ Known limits:
 - **The whole run folder can be forged.** Same-user code can write a log with a forged header and record its hash in the receipt. Hashing makes that deliberate rather than accidental. Only an out-of-band record, such as the orchestrator keeping the receipt's sha256, would close it.
 - **Code under test can patch the test framework,** for example a committed shadow of `unittest` or a monkeypatched assertion. Such changes show in the diff, and a reviewer has to catch them.
 - **The weakening scan reads lines of text.** It does not catch a loosened assertion or an early `return`.
-- **`red-proof` runs in a fresh worktree without installed dependencies.** A project whose tests need them reads `red` or `unrunnable` for the wrong reason.
+- **`PATH` is kept.** The verifier's own `PATH` picks the `python3` or `node` the commands run. It belongs to whoever starts `run`, not to the branch.
+- **A project without a `setup` gets no dependencies.** The fresh worktree holds only the commit, so `npm test` without `npm ci` first reads `unrunnable` or `fail`.
 
 ## Run folder
 
-`${CCGM_HOME:-~/.claude}/verify/runs/<unit>/` holds `launch.json`, `spec.json`, `receipt.json` and `logs/<index>.log`. Nothing in it is committed, so a receipt never has to name its own commit.
+`${CCGM_HOME:-~/.claude}/verify/runs/<unit>/` holds `launch.json`, `spec.json`, `receipt.json`, `logs/<index>.log` and, with a setup, `logs/setup.log`. Nothing in it is committed, so a receipt never has to name its own commit.
 
 ## Schemas
 
