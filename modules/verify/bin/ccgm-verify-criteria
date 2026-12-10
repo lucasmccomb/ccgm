@@ -61,9 +61,11 @@ CLEARED_ENV = {"NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONSTARTUP",
                "PYTHONPYCACHEPREFIX", "PYTHONEXECUTABLE", "BASH_ENV", "ENV"}
 CLEARED_ENV_PREFIXES = ("PYTEST_", "UNITTEST_", "JEST_", "VITEST_", "MOCHA_")
 # Set after clearing. PYTHONNOUSERSITE keeps a .pth file in the user's own site
-# directory from loading; the other two keep runs from writing caches.
+# directory from loading; PYTEST_DISABLE_PLUGIN_AUTOLOAD keeps an installed
+# plugin from loading unless a command names it with -p; the other two keep
+# runs from writing caches.
 FORCED_ENV = {"PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": "-p no:cacheprovider",
-              "PYTHONNOUSERSITE": "1"}
+              "PYTHONNOUSERSITE": "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
 
 class Usage(Exception):
     """Setup or usage error: exit 2."""
@@ -258,28 +260,29 @@ def lint_errors(spec):
                 command_paths({"setup": setup})
             except ValueError as e:
                 errors.append(f"setup does not parse as a shell command ({e})")
-    if "allowed_config_changes" in spec:
-        allowed = spec["allowed_config_changes"]
-        if not isinstance(allowed, list):
-            errors.append("allowed_config_changes must be a list of repo-relative file paths")
+    if "allowed_dependencies" in spec:
+        allowed = spec["allowed_dependencies"]
+        if not isinstance(allowed, dict):
+            errors.append("allowed_dependencies must map a package.json or pyproject.toml path "
+                          "to a list of dependency names")
         else:
-            for a in allowed:
-                if not isinstance(a, str) or not a:
-                    errors.append(f"allowed_config_changes: {a!r} must be a non-empty string")
-                elif a.startswith("/") or ".." in a.split("/"):
-                    errors.append(f"allowed_config_changes: {a!r} must be repo-relative without '..'")
+            for path, names in allowed.items():
+                if path.startswith("/") or ".." in path.split("/") or not path:
+                    errors.append(f"allowed_dependencies: {path!r} must be repo-relative without '..'")
+                elif path.rsplit("/", 1)[-1].lower() not in ("package.json", "pyproject.toml"):
+                    errors.append(f"allowed_dependencies: {path!r} must be a package.json or "
+                                  "pyproject.toml; no other format is parsed")
+                if (not isinstance(names, list) or not names
+                        or not all(isinstance(n, str) and n for n in names)):
+                    errors.append(f"allowed_dependencies: {path!r} must list at least one "
+                                  "dependency name")
     return errors
 
 
 def lint_warnings(spec):
     if not isinstance(spec, dict) or not isinstance(spec.get("criteria"), list):
         return []
-    allowed = spec.get("allowed_config_changes")
-    unparsed = [f"allowed_config_changes: {a} has no parsed comparison (only "
-                f"{' and '.join(ALLOWED_KEYS)}), so any change to it still counts as weakening"
-                for a in (allowed if isinstance(allowed, list) else [])
-                if isinstance(a, str) and a.rsplit("/", 1)[-1].lower() not in ALLOWED_KEYS]
-    return unparsed + [f"{c.get('id')}: rubric-only criterion stays incomplete, so the receipt cannot "
+    return [f"{c.get('id')}: rubric-only criterion stays incomplete, so the receipt cannot "
             "verify until judge verdicts are wired in"
             for c in spec["criteria"] if isinstance(c, dict) and "verify" not in c and "rubric" in c]
 
@@ -397,29 +400,35 @@ def command_paths(spec):
 def scan_shell_options(rest, add, nested):
     """Find the -c script in the words after a shell name.
 
-    -o, -O, +o and +O take an argument; other +options take none. When the
-    options cannot be read (a --long option, or a cluster joining c with o or
-    O), every later word is treated as both a possible script and a path."""
+    Options are clusters starting with - or +. A cluster holding o or O takes
+    the next word as its argument (-o posix, -xo posix, +o noglob); a lone -
+    or -- ends the options. A cluster holding c marks the next word that is
+    not an option as the script. When the count of arguments is unclear (a
+    --long option, or a cluster joining c with o or O, or two o's), every
+    later word is treated as both a possible script and a possible path."""
+
+    def conservative(words):
+        for word in words:
+            add(word, "-c", "other")
+            nested.append(word)
+
     j, has_c = 0, False
     while j < len(rest):
         t = rest[j]
-        if t in ("-o", "-O", "+o", "+O"):
-            j += 2
-        elif t.startswith("+"):
-            j += 1
-        elif t == "--":
+        if t in ("-", "--"):
             j += 1
             break
-        elif t.startswith("--") or (t.startswith("-") and "c" in t and set("oO") & set(t)):
-            for word in rest[j + 1:]:
-                add(word, "-c", "other")
-                nested.append(word)
-            return
-        elif t.startswith("-") and len(t) > 1:
-            has_c = has_c or "c" in t[1:]
-            j += 1
-        else:
-            break
+        if t.startswith("--"):
+            return conservative(rest[j + 1:])
+        if t[:1] in ("-", "+") and len(t) > 1:
+            letters = t[1:]
+            takes_arg = sum(letters.count(ch) for ch in "oO")
+            if takes_arg > 1 or (takes_arg and "c" in letters):
+                return conservative(rest[j + 1:])
+            has_c = has_c or "c" in letters
+            j += 1 + takes_arg
+            continue
+        break
     if has_c and j < len(rest):
         add(rest[j], "-c", "shell")
         nested.append(rest[j])
@@ -556,9 +565,8 @@ def is_test_file(path):
     return bool(TEST_DIRS.intersection(dirs)) or bool(TEST_NAME.match(parts[-1]))
 
 
-# Keys a dependency change may touch in an allowed config file. Formats with a
-# parser here: package.json (JSON) and pyproject.toml (TOML). Any other
-# allowed file must stay byte-identical, so listing it changes nothing.
+# Dependency tables per format. allowed_dependencies may name only these two
+# file types; lint rejects any other, so no file is allowed to change unparsed.
 ALLOWED_KEYS = {
     "package.json": [("dependencies",), ("devDependencies",), ("peerDependencies",),
                      ("optionalDependencies",)],
@@ -608,113 +616,132 @@ def without_keys(doc, key_paths):
     return doc
 
 
-# Test-runner packages and their plugins: any added, removed or changed entry
-# for one of these is weakening, whatever its version spec.
-RUNNER_PACKAGE = re.compile(
-    r"^(@(jest|vitest|ava|mocha|karma)/.*|@types/(jest|mocha)"
-    r"|(jest|vitest|mocha|ava|karma|pytest|nose2?|tox)([-_.].*)?"
-    r"|.*[-_](jest|vitest|mocha|ava|karma|pytest))$", re.IGNORECASE)
-# npm: a semver version, range or dist-tag. No ':' or '/', so file:, link:,
-# workspace:, git, github:, URLs, npm: aliases and user/repo are all out.
-NPM_SPEC = re.compile(r"^[0-9A-Za-z.\-+<>=~^*| ]+$")
-# PEP 508: a name, optional extras, optional version specifiers, optional
-# markers. A direct reference ("name @ url") has '@' and never matches.
+# npm: a semver range (node-semver grammar) or a dist-tag. Nothing else, so
+# file:, link:, workspace:, git, URLs, npm: aliases and paths never match.
+_XR = r"(?:[xX*]|0|[1-9]\d*)"
+_PARTIAL = (rf"v?{_XR}(?:\.{_XR}(?:\.{_XR}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+            r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)?)?")
+_SIMPLE = rf"(?:(?:<=|>=|<|>|=|~>?|\^)\s*)?{_PARTIAL}"
+_RANGE = rf"(?:{_PARTIAL}\s+-\s+{_PARTIAL}|{_SIMPLE}(?:\s+{_SIMPLE})*)"
+NPM_RANGE = re.compile(rf"^\s*{_RANGE}(?:\s*\|\|\s*{_RANGE})*\s*$")
+NPM_TAG = re.compile(r"^[A-Za-z][A-Za-z0-9._-]*$")
+# PEP 508 with a version: name, plain extras, one or more specifiers, plain
+# markers. No '@' (direct reference), no '/' or ':' anywhere.
+_SPEC = r"(?:===|~=|==|!=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+"
 PEP508 = re.compile(
-    r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(\[[A-Za-z0-9._,\s-]*\])?\s*"
-    r"(\(?\s*(===|[<>=!~]=?)\s*[A-Za-z0-9.*+!_-]+\s*"
-    r"(,\s*(===|[<>=!~]=?)\s*[A-Za-z0-9.*+!_-]+\s*)*\)?)?\s*(;[^@]*)?$")
-POETRY_KEYS = {"version", "optional", "extras", "python", "markers", "allow-prereleases",
-               "source", "platform"}
+    r"^\s*([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*"
+    r"(?:\[\s*[A-Za-z0-9][A-Za-z0-9_-]*(?:\s*,\s*[A-Za-z0-9][A-Za-z0-9_-]*)*\s*\])?\s*"
+    rf"\(?\s*{_SPEC}(?:\s*,\s*{_SPEC})*\s*\)?\s*(?:;[^@/:\\]*)?$")
+# Poetry: a version constraint string, or a table holding only these keys.
+POETRY_VERSION = re.compile(r"^[0-9A-Za-z.*^~<>=!,| +-]+$")
+POETRY_KEYS = {"version", "optional", "extras", "python", "markers", "allow-prereleases"}
 
 
-def py_name(entry):
-    m = PEP508.match(entry) if isinstance(entry, str) and "@" not in entry else None
-    return re.sub(r"[-_.]+", "-", m.group(1)).lower() if m else None
+def npm_spec_ok(value):
+    return isinstance(value, str) and bool(NPM_RANGE.match(value) or NPM_TAG.match(value))
 
 
-def npm_deps_ok(old, new):
-    for table in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
-        o, n = old.get(table) or {}, new.get(table) or {}
-        if not isinstance(o, dict) or not isinstance(n, dict):
-            return False
-        for pkg in set(o) | set(n):
-            if o.get(pkg) == n.get(pkg):
-                continue
-            if RUNNER_PACKAGE.match(pkg):
-                return False
-            if pkg in n and not (isinstance(n[pkg], str) and NPM_SPEC.match(n[pkg])):
-                return False
-    return True
+def py_name(name):
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def poetry_spec_ok(value):
     if isinstance(value, str):
-        return bool(NPM_SPEC.match(value))
+        return bool(POETRY_VERSION.match(value)) and not value.startswith((".", "/", "~/"))
     if isinstance(value, dict):
-        return set(value) <= POETRY_KEYS and poetry_spec_ok(value.get("version", "*"))
-    if isinstance(value, list):
-        return all(poetry_spec_ok(v) for v in value)
+        return (set(value) <= POETRY_KEYS and "version" in value
+                and poetry_spec_ok(value["version"]))
     return False
 
 
-def python_deps_ok(old, new):
-    def entries(doc):
-        project = doc.get("project") if isinstance(doc.get("project"), dict) else {}
-        lists = [project.get("dependencies") or []]
-        optional = project.get("optional-dependencies") or {}
-        if not isinstance(optional, dict):
-            return None
-        lists += list(optional.values())
-        if not all(isinstance(l, list) for l in lists):
-            return None
-        return {e for l in lists for e in l}
-
-    o, n = entries(old), entries(new)
-    if o is None or n is None:
-        return False
-    for entry in o ^ n:
-        name = py_name(entry)
-        if name is None or RUNNER_PACKAGE.match(name):
-            return False
-    po = ((old.get("tool") or {}).get("poetry") or {}).get("dependencies") or {}
-    pn = ((new.get("tool") or {}).get("poetry") or {}).get("dependencies") or {}
-    if not isinstance(po, dict) or not isinstance(pn, dict):
-        return False
-    for pkg in set(po) | set(pn):
-        if po.get(pkg) == pn.get(pkg):
+def changed_entries(old, new, valid):
+    """Names whose entry differs between two {name: value} tables, or None when
+    a removal or an invalid new value makes the change unacceptable."""
+    names = set()
+    for name in set(old) | set(new):
+        if old.get(name) == new.get(name):
             continue
-        if RUNNER_PACKAGE.match(pkg) or (pkg in pn and not poetry_spec_ok(pn[pkg])):
-            return False
-    return True
+        if name not in new or not valid(new[name]):
+            return None
+        names.add(name)
+    return names
 
 
-def allowed_change_only(root, base, head, path):
-    """True when path changed only where ALLOWED_KEYS lets a dependency change."""
+def npm_changes(doc):
+    tables = [doc.get(k[0]) or {} for k in ALLOWED_KEYS["package.json"]]
+    return tables if all(isinstance(t, dict) for t in tables) else None
+
+
+def python_tables(doc):
+    """{name: entry} per dependency container; None when a container is malformed."""
+    project = doc.get("project") or {}
+    poetry = ((doc.get("tool") or {}).get("poetry") or {}).get("dependencies") or {}
+    optional = project.get("optional-dependencies") or {} if isinstance(project, dict) else None
+    if not isinstance(project, dict) or not isinstance(optional, dict) or not isinstance(poetry, dict):
+        return None
+    tables = []
+    for entries in [project.get("dependencies") or [], *optional.values()]:
+        if not isinstance(entries, list):
+            return None
+        table = {}
+        for e in entries:
+            m = PEP508.match(e) if isinstance(e, str) else None
+            key = py_name(m.group(1)) if m else f"\0invalid:{e!r}"
+            if key in table:
+                return None  # a name listed twice cannot be compared entry by entry
+            table[key] = e
+        tables.append(("pep508", table))
+    tables.append(("poetry", {py_name(k): v for k, v in poetry.items()}))
+    return tables
+
+
+def dependency_change_ok(root, base, head, path, names):
+    """True when path changed only by adding or changing the listed dependency names.
+
+    The file is parsed at base and HEAD. Outside the dependency tables it must
+    be identical; inside them every differing entry must be a listed name with
+    a valid new value, and no entry may be removed."""
     name = path.rsplit("/", 1)[-1].lower()
-    before, after = show_blob(root, base, path), show_blob(root, head, path)
     if name not in ALLOWED_KEYS:
-        return before == after
-    old, new = parse_config(name, before), parse_config(name, after)
+        return False
+    old = parse_config(name, show_blob(root, base, path))
+    new = parse_config(name, show_blob(root, head, path))
     if old is None or new is None:
         return False
     if without_keys(old, ALLOWED_KEYS[name]) != without_keys(new, ALLOWED_KEYS[name]):
         return False
-    try:
-        return npm_deps_ok(old, new) if name == "package.json" else python_deps_ok(old, new)
-    except (AttributeError, TypeError):
-        return False  # a dependency table of an unexpected shape
+    if name == "package.json":
+        allowed = set(names)
+        ot, nt = npm_changes(old), npm_changes(new)
+        if ot is None or nt is None:
+            return False
+        pairs = [(o, n, npm_spec_ok) for o, n in zip(ot, nt)]
+    else:
+        allowed = {py_name(n) for n in names}
+        ot, nt = python_tables(old), python_tables(new)
+        if ot is None or nt is None:
+            return False
+        valid = {"pep508": lambda e: bool(PEP508.match(e)), "poetry": poetry_spec_ok}
+        pairs = [(o, n, valid[kind]) for (kind, o), (_, n) in zip(ot, nt)]
+        if len(ot) != len(nt):
+            return False  # optional-dependency groups added or removed
+    for o, n, valid in pairs:
+        changed = changed_entries(o, n, valid)
+        if changed is None or not changed <= allowed:
+            return False
+    return True
 
 
-def weakening(root, base, head, protected=(), allowed=()):
+def weakening(root, base, head, protected=(), allowed=None):
     """Deleted test files, changed runner config, and added skip/only/xfail markers.
 
-    allowed is the spec's allowed_config_changes, taken from the spec at the
-    launch base only: a listed runner-config file may change its dependency
-    tables (ALLOWED_KEYS) and nothing else. Its added lines are still scanned
-    like any test file's."""
+    allowed is the spec's allowed_dependencies, {path: [names]}, taken from
+    the spec at the launch base only: in a listed file, the listed names may
+    be added or changed in the dependency tables and nothing else may change.
+    Its added lines are still scanned like any test file's."""
     found = []
     protected = set(protected)
-    allowed = {a.lower() for a in allowed}
+    allowed = {k.lower(): v for k, v in (allowed or {}).items()}
     # -z output is "STATUS\0PATH\0" pairs (no renames, so one path each).
     fields = git_raw(*DIFF, "-z", "--name-status", base, head, cwd=root).split("\0")
     for code, path in zip(fields[0::2], fields[1::2]):
@@ -722,7 +749,8 @@ def weakening(root, base, head, protected=(), allowed=()):
             continue
         name = path.rsplit("/", 1)[-1]
         if (path not in protected and RUNNER_CONFIG.match(name)
-                and not (path.lower() in allowed and allowed_change_only(root, base, head, path))):
+                and not (path.lower() in allowed
+                         and dependency_change_ok(root, base, head, path, allowed[path.lower()]))):
             found.append(f"changed test-runner config: {path}")
             continue
         if not is_test_file(path):
@@ -1064,7 +1092,7 @@ def cmd_run(args):
         setup = run_criteria(spec, tree, args.timeout, env, cleared, logs, commands, results)
 
     changed = protected_diff(root, base, head, protected)
-    weak = weakening(root, base, head, changed, spec.get("allowed_config_changes") or [])
+    weak = weakening(root, base, head, changed, spec.get("allowed_dependencies"))
     if weak:
         for row in results:
             if row["result"] == "pass":
@@ -1194,7 +1222,7 @@ def receipt_problems(unit, expected_base, expected_spec):
     changed = protected_diff(root, base, head, protected)
     for p in changed:
         problems.append(f"protected path changed since launch: {p}")
-    problems.extend(weakening(root, base, head, changed, spec.get("allowed_config_changes") or []))
+    problems.extend(weakening(root, base, head, changed, spec.get("allowed_dependencies")))
     if spec.get("setup"):
         problems.extend(setup_problems(spec["setup"], receipt.get("setup"), folder))
 

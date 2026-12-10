@@ -21,7 +21,7 @@ Write the tests that will judge a builder's work. A separate builder implements 
 3. For each `kind: negative` criterion, write a test that passes only while the guard holds: assert the forbidden thing is rejected with a specific non-zero exit. The guard does not exist yet, so this test is red on the base like any other.
 4. Commit the tests on the unit branch. This commit is the base the launch records.
 5. Run `ccgm-verify-criteria red-proof <spec> --base <commit> --json`. Every `verify` must fail on the base. If `already_passing` is not empty, the test proves nothing: strengthen it, commit, and run red-proof again. Report each id in `unrunnable` (not found, not executable, or timed out) so the caller can tell a missing tool from a failed assertion.
-6. Do not change test-runner config (`package.json`, `conftest.py`, any `.ini`, `.toml`, `.cfg` or `.conf` file, `*.config.*`). Commit what the tests need before red-proof, so the change lands in the base. `run` treats a later change to such a file as test weakening unless the spec lists it in `allowed_config_changes`; that list, like `setup`, is the planner's, not yours.
+6. Do not change test-runner config (`package.json`, `conftest.py`, any `.ini`, `.toml`, `.cfg` or `.conf` file, `*.config.*`). Commit what the tests need before red-proof, so the change lands in the base. `run` treats a later change to such a file as test weakening. The one exception is a dependency the spec names in `allowed_dependencies`. That map, like `setup`, is the planner's, not yours.
 
 ## Limits
 

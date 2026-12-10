@@ -19,44 +19,13 @@ def spec_with(**fields):
     return spec
 
 
-class AllowedConfigChangeTests(ForgeryCase):
-    """A unit that adds a dependency edits package.json, which is runner config."""
+class AllowedDependencyTests(ForgeryCase):
+    """allowed_dependencies: {path: [names]} lets only the listed names be added or changed."""
 
-    def add_dependency(self, spec):
-        self.make_repo(spec)
-        self.write("package.json", json.dumps({"name": "x", "dependencies": {}}) + "\n")
-        self.base = self.commit("package.json at base")
-        self.launch()
-        self.write("package.json", json.dumps({"name": "x", "dependencies": {"left-pad": "1.3.0"}}) + "\n")
-        self.build_impl()
-        return self.criteria("run", self.spec)
-
-    def test_listed_config_file_may_change(self):
-        r = self.add_dependency(spec_with(allowed_config_changes=["package.json"]))
-        self.assertEqual(r.rc, 0, r.text)
-        self.assertEqual(self.receipt()["weakening"], [])
-        r, d = self.check()
-        self.assertEqual(r.rc, 0, r.text)
-
-    def test_unlisted_config_file_is_weakening(self):
-        r = self.add_dependency(spec_with(allowed_config_changes=["other/package.json"]))
-        self.assertEqual(r.rc, 1, r.text)
-        self.assert_rejected_for("changed test-runner config: package.json")
-
-    def test_branch_cannot_allow_its_own_config_change(self):
-        self.make_repo()
-        self.write("package.json", "{}\n")
-        self.base = self.commit("package.json at base")
-        self.launch()
-        self.write("package.json", '{"dependencies": {"x": "1"}}\n')
-        self.write(f"specs/{UNIT}.json",
-                   json.dumps(spec_with(allowed_config_changes=["package.json"]), indent=2) + "\n")
-        self.build_impl()
-        self.assertEqual(self.criteria("run", self.spec).rc, 1)
-        self.assert_rejected_for("changed test-runner config: package.json")
-
-    def change_allowed(self, name, before, after):
-        self.make_repo(spec_with(allowed_config_changes=[name]))
+    def change(self, allowed, name, before, after):
+        shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+        shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+        self.make_repo(spec_with(allowed_dependencies=allowed))
         self.write(name, before)
         self.base = self.commit(f"{name} at base")
         self.launch()
@@ -64,105 +33,108 @@ class AllowedConfigChangeTests(ForgeryCase):
         self.build_impl()
         return self.criteria("run", self.spec)
 
-    def test_allowed_package_json_may_not_change_scripts(self):
-        r = self.change_allowed(
-            "package.json",
-            json.dumps({"scripts": {"test": "jest"}, "dependencies": {}}) + "\n",
-            json.dumps({"scripts": {"test": "jest --passWithNoTests"},
-                        "dependencies": {"x": "1"}}) + "\n")
+    def npm(self, names, before, after, table="dependencies", extra=None):
+        doc = lambda deps: json.dumps({"name": "x", **(extra or {}), table: deps}) + "\n"
+        return self.change({"package.json": names}, "package.json", doc(before), doc(after))
+
+    def assert_passes(self, r):
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertEqual(self.receipt()["weakening"], [])
+        r, d = self.check()
+        self.assertEqual(r.rc, 0, r.text)
+
+    def assert_weakened(self, r, path="package.json"):
         self.assertEqual(r.rc, 1, r.text)
+        self.assert_rejected_for(f"changed test-runner config: {path}")
+
+    def test_listed_name_may_be_added_and_changed_in_every_table(self):
+        for table in ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies"):
+            with self.subTest(table):
+                self.assert_passes(self.npm(["a", "b"], {"a": "1.0.0"}, {"a": "^1.2.3", "b": "~2.1"},
+                                            table))
+
+    def test_unlisted_name_is_weakening(self):
+        self.assert_passes(self.npm(["left-pad"], {}, {"left-pad": "1.3.0"}))  # control
+        self.assert_weakened(self.npm(["left-pad"], {}, {"@scope/jest-plugin": "1.0.0"}))
+
+    def test_removing_a_listed_name_is_weakening(self):
+        self.assert_weakened(self.npm(["a"], {"a": "1.0.0"}, {}))
+
+    def test_npm_specs_must_be_semver_ranges_or_tags(self):
+        good = ["1.2.3", "^1.2.3", "~1.2", ">=1.0.0 <2.0.0", "1.x || 2.*", "1.2.3 - 2.3.4",
+                "*", "latest", "next", "v1.2.3", "1.2.3-beta.1"]
+        bad = [".foo", "~/x", "/abs", "./rel", "file:../x", "link:../x", "workspace:*",
+               "github:a/b", "git+https://x/y.git", "https://x/y.tgz", "npm:left-pad@1",
+               "a/b", "", "1.2.3; rm -rf /"]
+        for spec in good:
+            with self.subTest(good=spec):
+                self.assert_passes(self.npm(["a"], {}, {"a": spec}))
+        for spec in bad:
+            with self.subTest(bad=spec):
+                self.assert_weakened(self.npm(["a"], {}, {"a": spec}))
+
+    def test_change_outside_the_dependency_tables_is_weakening(self):
+        r = self.change({"package.json": ["a"]}, "package.json",
+                        json.dumps({"scripts": {"test": "jest"}}) + "\n",
+                        json.dumps({"scripts": {"test": "jest --passWithNoTests"},
+                                    "dependencies": {"a": "1.0.0"}}) + "\n")
+        self.assert_weakened(r)
+
+    def test_unlisted_file_is_weakening(self):
+        r = self.change({"web/package.json": ["a"]}, "package.json", "{}\n",
+                        json.dumps({"dependencies": {"a": "1.0.0"}}) + "\n")
+        self.assert_weakened(r)
+
+    def test_branch_cannot_allow_its_own_dependency(self):
+        self.make_repo()
+        self.write("package.json", "{}\n")
+        self.base = self.commit("package.json at base")
+        self.launch()
+        self.write("package.json", json.dumps({"dependencies": {"a": "1.0.0"}}) + "\n")
+        self.write(f"specs/{UNIT}.json", json.dumps(
+            spec_with(allowed_dependencies={"package.json": ["a"]}), indent=2) + "\n")
+        self.build_impl()
+        self.assertEqual(self.criteria("run", self.spec).rc, 1)
         self.assert_rejected_for("changed test-runner config: package.json")
 
-    def test_allowed_package_json_may_change_every_dependency_table(self):
-        base = {"name": "x", "scripts": {"test": "jest"}}
-        head = dict(base, dependencies={"a": "1"}, devDependencies={"b": "1"},
-                    peerDependencies={"c": "1"}, optionalDependencies={"d": "1"})
-        r = self.change_allowed("package.json", json.dumps(base, indent=2) + "\n",
-                                json.dumps(head) + "\n")
-        self.assertEqual(r.rc, 0, r.text)
+    def pyproject(self, names, before, after):
+        doc = lambda deps: '[project]\nname = "x"\ndependencies = ' + json.dumps(deps) + (
+            '\n\n[tool.pytest.ini_options]\naddopts = ""\n')
+        return self.change({"pyproject.toml": names}, "pyproject.toml", doc(before), doc(after))
 
-    def test_allowed_pyproject_may_change_only_dependencies(self):
+    def test_python_listed_name_with_a_version_passes(self):
+        self.assert_passes(self.pyproject(["requests", "black"], ["requests>=2"],
+                                          ["requests>=2.31,<3", "black[d]>=24"]))
+
+    def test_python_entries_must_be_name_plus_version(self):
+        for entry in ("pytest-xdist>=3", "evil @ https://x/evil.whl", "evil @ file:///tmp/e",
+                      "evil", "evil[../x]>=1", "evil>=1; os_name == '/'"):
+            with self.subTest(entry):
+                self.assert_weakened(self.pyproject(["evil"], [], [entry]), "pyproject.toml")
+
+    def test_pyproject_change_outside_dependencies_is_weakening(self):
         base = '[project]\nname = "x"\ndependencies = []\n\n[tool.pytest.ini_options]\naddopts = ""\n'
-        deps = base.replace("dependencies = []", 'dependencies = ["requests"]') + (
-            '\n[project.optional-dependencies]\ndev = ["black>=24"]\n'
-            '\n[tool.poetry.dependencies]\npython = "^3.11"\n')
-        r = self.change_allowed("pyproject.toml", base, deps)
-        self.assertEqual(r.rc, 0, r.text)
-        shutil.rmtree(self.tmp / "repo", ignore_errors=True)
-        shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
-        r = self.change_allowed("pyproject.toml", base, base.replace('addopts = ""', 'addopts = "-k nothing"'))
-        self.assertEqual(r.rc, 1, r.text)
-        self.assert_rejected_for("changed test-runner config: pyproject.toml")
+        r = self.change({"pyproject.toml": ["a"]}, "pyproject.toml", base,
+                        base.replace('addopts = ""', 'addopts = "-k nothing"'))
+        self.assert_weakened(r, "pyproject.toml")
 
-    def test_allowed_file_without_a_parser_must_stay_identical(self):
-        r = self.change_allowed("setup.cfg", "[metadata]\nname = x\n", "[metadata]\nname = y\n")
-        self.assertEqual(r.rc, 1, r.text)
-        self.assert_rejected_for("changed test-runner config: setup.cfg")
-
-    def package_change(self, before_deps, after_deps, table="dependencies"):
-        return self.change_allowed(
-            "package.json",
-            json.dumps({"name": "x", table: before_deps}) + "\n",
-            json.dumps({"name": "x", table: after_deps}) + "\n")
-
-    def test_allowed_dependency_must_be_a_registry_version(self):
-        for spec in ("file:../evil", "link:../evil", "workspace:*", "github:a/b",
-                     "git+https://x/y.git", "https://x/y.tgz", "npm:left-pad@1", "a/b"):
-            with self.subTest(spec):
-                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
-                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
-                r = self.package_change({}, {"left-pad": spec})
-                self.assertEqual(r.rc, 1, r.text)
-                self.assert_rejected_for("changed test-runner config: package.json")
-
-    def test_registry_versions_ranges_and_tags_are_allowed(self):
-        r = self.package_change({"a": "1.0.0"}, {"a": "^1.2.3", "b": ">=1 <2 || 3.x", "c": "latest"})
-        self.assertEqual(r.rc, 0, r.text)
-
-    def test_test_runner_package_change_is_weakening(self):
-        cases = [({"jest": "29.0.0"}, {"jest": "29.7.0"}, "devDependencies"),
-                 ({}, {"@vitest/coverage-v8": "1.0.0"}, "devDependencies"),
-                 ({}, {"ts-jest": "29.0.0"}, "devDependencies"),
-                 ({"mocha": "10.0.0"}, {}, "devDependencies")]
-        for before, after, table in cases:
-            with self.subTest(after or before):
-                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
-                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
-                r = self.package_change(before, after, table)
-                self.assertEqual(r.rc, 1, r.text)
-                self.assert_rejected_for("changed test-runner config: package.json")
-
-    def test_python_runner_and_direct_reference_dependencies_are_weakening(self):
-        base = '[project]\nname = "x"\ndependencies = ["requests>=2"]\n'
-        for added in ('"pytest-xdist>=3"', '"pytest==8.0"', '"evil @ https://x/evil.whl"',
-                      '"evil @ file:///tmp/evil"'):
-            with self.subTest(added):
-                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
-                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
-                head = base.replace('["requests>=2"]', f'["requests>=2", {added}]')
-                r = self.change_allowed("pyproject.toml", base, head)
-                self.assertEqual(r.rc, 1, r.text)
-                self.assert_rejected_for("changed test-runner config: pyproject.toml")
-
-    def test_poetry_path_and_git_dependencies_are_weakening(self):
+    def test_poetry_entries(self):
         base = '[tool.poetry.dependencies]\npython = "^3.11"\n'
-        for added in ('evil = {path = "../evil"}', 'evil = {git = "https://x/evil.git"}',
+        self.assert_passes(self.change({"pyproject.toml": ["requests"]}, "pyproject.toml", base,
+                                       base + 'requests = {version = "^2"}\n'))
+        for added in ('requests = {path = "../evil"}', 'requests = {git = "https://x/e.git"}',
                       'pytest-cov = "^4"'):
             with self.subTest(added):
-                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
-                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
-                r = self.change_allowed("pyproject.toml", base, base + added + "\n")
-                self.assertEqual(r.rc, 1, r.text)
-        shutil.rmtree(self.tmp / "repo", ignore_errors=True)
-        shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
-        r = self.change_allowed("pyproject.toml", base, base + 'requests = {version = "^2"}\n')
-        self.assertEqual(r.rc, 0, r.text)
+                self.assert_weakened(self.change({"pyproject.toml": ["requests"]}, "pyproject.toml",
+                                                 base, base + added + "\n"), "pyproject.toml")
 
-    def test_lint_rejects_a_bad_allowed_config_list(self):
-        for bad in ("package.json", ["/etc/x.ini"], ["../x.toml"], [""]):
+    def test_lint_rejects_a_bad_allowed_dependencies_map(self):
+        for bad in (["package.json"], {"setup.cfg": ["a"]}, {"/abs/package.json": ["a"]},
+                    {"../package.json": ["a"]}, {"package.json": []}, {"package.json": [""]},
+                    {"package.json": "a"}):
             with self.subTest(bad):
                 shutil.rmtree(self.tmp / "repo", ignore_errors=True)
-                self.make_repo(spec_with(allowed_config_changes=bad))
+                self.make_repo(spec_with(allowed_dependencies=bad))
                 self.assertEqual(self.criteria("lint", self.spec).rc, 1)
 
 
@@ -183,7 +155,7 @@ class SetupTests(ForgeryCase):
         r, d = self.check()
         self.assertEqual(r.rc, 0, r.text)
         validate(rc, load_schema("receipt.schema.json"))
-        validate(spec_with(setup="npm ci", allowed_config_changes=["package.json"]),
+        validate(spec_with(setup="npm ci", allowed_dependencies={"package.json": ["left-pad"]}),
                  load_schema("criteria.schema.json"))
 
     def test_failing_setup_leaves_every_criterion_incomplete(self):
@@ -470,6 +442,15 @@ class FlagScopeTests(ForgeryCase):
                     "bash -o posix -ec 'pytest -c runner/a.ini'",
                     "bash +x -ec 'pytest -c runner/a.ini'",
                     "bash -O extglob +o noglob -xc 'pytest -c runner/a.ini'"):
+            with self.subTest(cmd):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                self.assert_lint_names_missing_config(cmd)
+
+    def test_option_cluster_with_o_takes_an_argument(self):
+        for cmd in ("bash -xo posix -c 'pytest -c runner/a.ini'",
+                    "bash -xo posix -ec 'pytest -c runner/a.ini'",
+                    "bash +xo noglob -ec 'pytest -c runner/a.ini'",
+                    "bash -ec - 'pytest -c runner/a.ini'"):
             with self.subTest(cmd):
                 shutil.rmtree(self.tmp / "repo", ignore_errors=True)
                 self.assert_lint_names_missing_config(cmd)

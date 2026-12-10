@@ -21,7 +21,7 @@ The orchestrator keeps the test-author commit and the spec path it launched with
 
 | Command | What it does |
 |---------|--------------|
-| `ccgm-verify-criteria lint <spec> [--json]` | Fails when a criterion has neither `verify` nor `rubric`, when no criterion is `kind: negative`, when `protected_paths` is empty, or on duplicate ids. The spec file itself is always protected. So is every file that the setup or a verify command names through `-c`, `-p`, `--config-file`, `--rootdir` or `--confcutdir`, including inside `sh -c '...'`. See "Flags that name files" below. Lint also checks `setup` and `allowed_config_changes` when present. `--json` lists the effective paths. A command or nested script that does not parse fails lint, and every later step treats it as a hard error, never as nothing to protect. It warns about each rubric-only criterion, because that criterion blocks the receipt until judge verdicts exist. |
+| `ccgm-verify-criteria lint <spec> [--json]` | Fails when a criterion has neither `verify` nor `rubric`, when no criterion is `kind: negative`, when `protected_paths` is empty, or on duplicate ids. The spec file itself is always protected. So is every file that the setup or a verify command names through `-c`, `-p`, `--config-file`, `--rootdir` or `--confcutdir`, including inside `sh -c '...'`. See "Flags that name files" below. Lint also checks `setup` and `allowed_dependencies` when present. `--json` lists the effective paths. A command or nested script that does not parse fails lint, and every later step treats it as a hard error, never as nothing to protect. It warns about each rubric-only criterion, because that criterion blocks the receipt until judge verdicts exist. |
 | `ccgm-verify-criteria launch <spec> --unit <id>` | Records `base_sha` (HEAD, the test-author commit), `spec_sha256`, `spec_path` and a byte copy of the spec. The spec must be committed unchanged at HEAD. Refuses to overwrite an earlier launch. |
 | `ccgm-verify-criteria red-proof <spec> --base <sha> [--json] [--timeout S]` | Runs the spec's `setup`, if any, then each `verify`, in a temporary worktree at the base commit. A failing setup exits 2. It labels each criterion `red`, `green` or `unrunnable` (exit 126 or 127, or a timeout). Fails only if one is `green`, that is, already passes. |
 | `ccgm-verify-criteria run <spec> [--timeout S]` | The only receipt writer. Runs the commands of the launched spec copy, never the current spec file; an edited spec only changes the recorded hash. Runs the spec's `setup`, if any, then the criteria, in a fresh detached worktree at HEAD, and removes it afterwards. Untracked files and installed dependencies in the checkout never reach them. If setup fails, every criterion is `incomplete`. Writes each command's output, the setup's in `logs/setup.log`, to a log whose first line records the criterion, command, exit, timeout flag and cleared environment. Records the protected-path diff and any weakened tests. |
@@ -39,18 +39,19 @@ A criterion passes when its command exits with `expect_exit`. A `kind: negative`
 Two optional fields serve projects with installed dependencies:
 
 - `setup`: a command that `run` and `red-proof` run in the fresh worktree before the criteria, such as `npm ci` or `uv sync --frozen`. A committed lockfile keeps it reproducible. Its output goes in `logs/setup.log`, hashed in the receipt, and the checker requires its exit to be 0.
-- `allowed_config_changes`: repo-relative runner-config files whose dependency tables the branch may change. See "Allowed config changes" below.
+- `allowed_dependencies`: the dependency names the branch may add or change, per `package.json` or `pyproject.toml`. See "Allowed dependencies" below.
 
 Both come from the spec at the launch base only. A branch that adds them to its own spec only changes the protected spec file.
 
-### Allowed config changes
+### Allowed dependencies
 
-A listed `package.json` or `pyproject.toml` is parsed at base and HEAD and compared with its dependency tables removed. Any other listed file must stay byte-identical, and lint warns about it.
+`allowed_dependencies` maps a `package.json` or `pyproject.toml` path to the dependency names the branch may add or change there, for example `{"package.json": ["left-pad"]}`. Lint rejects any other file type, so no other config file can be allowed to change. The file is parsed at base and HEAD. Everything outside its dependency tables must be identical. Inside them, each added or changed entry must be a listed name with a valid value, and no entry may be removed.
 
 - **Dependency tables.** In `package.json` these are `dependencies`, `devDependencies`, `peerDependencies` and `optionalDependencies`. In `pyproject.toml` they are `[project].dependencies`, `[project.optional-dependencies]` and `[tool.poetry.dependencies]`.
-- **Everything else is weakening.** A change outside those tables, such as `scripts.test` or `[tool.pytest.ini_options]`, counts.
-- **Entries must come from a registry.** An added or changed npm entry must be a version, range or tag. `file:`, `link:`, `workspace:`, git, a URL, an `npm:` alias and `user/repo` all count as weakening. A Python entry must be a PEP 508 name and version, never a direct reference (`name @ url`). Poetry `path`, `git` and `url` tables are out too.
-- **Test runners are off limits.** Any added, removed or changed entry for jest, vitest, mocha, ava, karma, pytest, nose or tox counts as weakening. So does one for their plugins, such as `pytest-*`, `jest-*`, `@jest/*`, `@vitest/*` and `ts-jest`.
+- **npm values.** A semver range, built from versions with `x` or `*`, `^`, `~`, comparison operators, `||` and hyphen ranges. Or a dist-tag matching `^[A-Za-z][A-Za-z0-9._-]*$`. Paths, `file:`, `link:`, `workspace:`, git, URLs and `npm:` aliases never match.
+- **Python values.** A PEP 508 name with plain extras and at least one version specifier. A direct reference (`name @ url`) never matches. A Poetry entry is a version constraint or a table with `version` and plain keys only, never `path`, `git` or `url`.
+
+A name that is not listed is weakening, so a new test-runner plugin needs the planner to list it. `run` also sets `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, so an installed pytest plugin loads only when a command names it with `-p`.
 
 ### Flags that name files
 
@@ -59,7 +60,7 @@ How lint reads a flag value depends on the program it belongs to:
 - **A test runner** (`pytest`, `python -m pytest`, `jest`, `vitest`, `mocha`, `ava`, `karma`, also behind `npx`, `pnpm`, `yarn`, `uv run` and the like): a `-c`, `--config-file`, `--rootdir` or `--confcutdir` path must exist at HEAD, or lint and launch fail. A `-p` module protects its `.py` file and package directory and may be an installed plugin.
 - **A shell** (`sh`, `bash`, `zsh`, `dash`, `ksh`): a `-c` value is protected as a path and parsed as a nested script; one with spaces or shell characters need not exist. Its other flags go to the script it runs and read as a runner's do.
 - **Any other program** (`grep -c`, `cut -c`, `head -c`, `python -c`, `./wrap -c`): the value is protected as a path but need not exist. A `-c` value is also parsed as a nested script, since the program may hand it to a shell.
-- **A shell anywhere in the command**, as in `find . -exec bash -ec '...'` or `bash -o posix +x -c '...'`: lint reads the shell's options, skipping `-o`, `-O`, `+o` and `+O` with their arguments and every other `+` option. Any option cluster holding `c` marks the next word that is not an option as the script. When the options cannot be read, such as a `--long` option, every later word counts as both a possible script and a path.
+- **A shell anywhere in the command**, as in `find . -exec bash -ec '...'` or `bash -o posix +x -c '...'`: lint reads the shell's options. A `-` or `+` cluster holding `o` or `O` takes the next word as its argument, and a lone `-` or `--` ends the options. Any cluster holding `c` marks the next word that is not an option as the script. When the argument count is unclear, every later word counts as both a possible script and a path. That covers a `--long` option or a cluster joining `c` with `o`.
 
 ## What `run` refuses
 
@@ -71,7 +72,7 @@ How lint reads a flag value depends on the program it belongs to:
 
 Every git call the kit makes, the worktree checkout included, runs under a clean config environment. That means `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, no `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`, and `core.attributesFile=/dev/null`. It also uses `--no-replace-objects`, `GIT_NO_REPLACE_OBJECTS=1` and `core.hooksPath=/dev/null`. Every diff runs with `--no-ext-diff` and `--no-textconv`. So replace refs, hooks, external diff programs, textconv drivers and attribute files outside the repo cannot change what runs or what the weakening scan sees.
 
-`run` also removes variables that change what a runner selects or loads from the environment of the setup and the criteria: `PYTEST_*` (`PYTEST_PLUGINS` included), `UNITTEST_*`, `JEST_*`, `VITEST_*`, `MOCHA_*`, `NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONINSPECT`, `PYTHONWARNINGS`, `PYTHONUSERBASE`, `PYTHONHOME`, `PYTHONPYCACHEPREFIX`, `PYTHONEXECUTABLE`, `BASH_ENV` and `ENV`. It records their names in `env_cleared`. It then sets `PYTHONNOUSERSITE=1`, so a `.pth` file in the user's own site directory does not load, plus `PYTHONDONTWRITEBYTECODE=1` and `PYTEST_ADDOPTS=-p no:cacheprovider`. These are recorded in `env_set`. A spec that needs one of the cleared variables sets it inside its own command, where the protected spec covers it.
+`run` also removes variables that change what a runner selects or loads from the environment of the setup and the criteria: `PYTEST_*` (`PYTEST_PLUGINS` included), `UNITTEST_*`, `JEST_*`, `VITEST_*`, `MOCHA_*`, `NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONINSPECT`, `PYTHONWARNINGS`, `PYTHONUSERBASE`, `PYTHONHOME`, `PYTHONPYCACHEPREFIX`, `PYTHONEXECUTABLE`, `BASH_ENV` and `ENV`. It records their names in `env_cleared`. It then sets `PYTHONNOUSERSITE=1`, so a `.pth` file in the user's own site directory does not load. It also sets `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, `PYTHONDONTWRITEBYTECODE=1` and `PYTEST_ADDOPTS=-p no:cacheprovider`. These are recorded in `env_set`. A spec that needs one of the cleared variables sets it inside its own command, where the protected spec covers it.
 
 ## Test weakening
 
@@ -79,7 +80,7 @@ Every git call the kit makes, the worktree checkout included, runs under a clean
 
 - a deleted test file;
 - an added skip, only or xfail form in a test file: `@pytest.mark.skip`, `pytestmark = pytest.mark.skip`, `@unittest.skip*`, `raise SkipTest`, `pytest.importorskip`, `self.skipTest`, a `skip` imported and then used as a decorator, `it.only`, `describe.skip`, `xit`, `t.Skip`, `#[ignore]`, and bats `skip`;
-- any change, in any directory, to a file that can configure a test runner: `package.json`, `conftest.py`, every `.ini`, `.toml`, `.cfg` and `.conf` file, and any `*.config.*`, `.mocharc*`, `vitest.workspace*`, `karma.*` or `karma-*`, or `ava.*` file. The whole file counts, not one key or section, so an unrelated `package.json` or `.ini` edit is flagged too. List the file in the spec's `allowed_config_changes` if the builder may change it, or in `protected_paths` if it must not.
+- any change, in any directory, to a file that can configure a test runner: `package.json`, `conftest.py`, every `.ini`, `.toml`, `.cfg` and `.conf` file, and any `*.config.*`, `.mocharc*`, `vitest.workspace*`, `karma.*` or `karma-*`, or `ava.*` file. The whole file counts, not one key or section, so an unrelated `package.json` or `.ini` edit is flagged too. To let the builder add a dependency, name it in `allowed_dependencies`. To forbid any change, list the file in `protected_paths`.
 
 Test-file names, config names and protected paths match regardless of case, so `Conftest.py`, `PyTest.INI`, `Test_Foo.py` and a command's `-c Runner/A.yml` against a committed `runner/a.yml` all count on a case-insensitive filesystem.
 
@@ -89,7 +90,7 @@ A flagged change turns every `pass` into `fail`.
 
 ## What the checker trusts
 
-`ccgm-verify-receipt` takes the criteria, protected paths, `setup` and `allowed_config_changes` from the file at `--spec` in the `--base` commit, never from the run folder. From `launch.json` it reads only `base_sha`, `spec_sha256` and `spec_path`, and each must agree with the anchors. It fails unless all of the following hold:
+`ccgm-verify-receipt` takes the criteria, protected paths, `setup` and `allowed_dependencies` from the file at `--spec` in the `--base` commit, never from the run folder. From `launch.json` it reads only `base_sha`, `spec_sha256` and `spec_path`, and each must agree with the anchors. It fails unless all of the following hold:
 
 - The spec at `--spec` in `--base` exists, passes lint and names the unit being checked.
 - The launch base equals `--base`, and the launch `spec_path` equals `--spec`.
