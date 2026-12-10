@@ -1,0 +1,67 @@
+{
+  "facts": [
+    {
+      "evidence_sha256": "633ada7bd1a937edc4b18f82e76f8ac6661b1ce66cfb97a9f53488e37debf6f3",
+      "fact": "exec_exit_codes_on_failure",
+      "harness": "codex",
+      "observed": {
+        "no_credential": 1,
+        "strict_config_unknown_key": 1,
+        "unknown_flag": 2
+      },
+      "probed_at": "2026-12-10T18:55:43Z",
+      "version": "0.175.0"
+    },
+    {
+      "evidence_sha256": "2b08b6a9a9a1764f453f2b9c7b5f045d390668f6f3cacfaf291ac769e577e298",
+      "fact": "global_agents_md_counts_toward_cap",
+      "harness": "codex",
+      "observed": {
+        "global_counts_toward_cap": false,
+        "project_bytes_loaded_with_25000_byte_global": 20000,
+        "project_cap_bytes": 32768
+      },
+      "probed_at": "2026-12-10T18:55:28Z",
+      "version": "0.175.0"
+    },
+    {
+      "evidence_sha256": "e734fc6f73da469b6745f81ed0052a4adbd77a439fd47e5aaddbf9039665386d",
+      "fact": "pretooluse_tool_names",
+      "harness": "codex",
+      "observed": {
+        "unobservable": "a PreToolUse payload exists only after a model turn that calls a tool; that needs an authenticated provider or a local stub provider, and the probe has neither"
+      },
+      "probed_at": "2026-12-10T18:55:27Z",
+      "version": "0.175.0"
+    },
+    {
+      "evidence_sha256": "accf65a682b790eb025f316a64cf9117da4f8f5bd0c85128ce7a2e0515fc7256",
+      "fact": "skill_extra_frontmatter_loads",
+      "harness": "codex",
+      "observed": {
+        "extra_keys": [
+          "when_to_use",
+          "allowed-tools",
+          "disable-model-invocation",
+          "context",
+          "argument-hint"
+        ],
+        "loads": true
+      },
+      "probed_at": "2026-12-10T18:55:27Z",
+      "version": "0.175.0"
+    },
+    {
+      "evidence_sha256": "b2b7227e5aeaea2e4608a02b9c4806ca42081296d5832372c8e0744c2bb2c826",
+      "fact": "skills_user_path",
+      "harness": "codex",
+      "observed": {
+        "codex_home_skills_loaded": true,
+        "home_agents_skills_loaded": true
+      },
+      "probed_at": "2026-12-10T18:55:27Z",
+      "version": "0.175.0"
+    }
+  ],
+  "harness": "codex"
+}

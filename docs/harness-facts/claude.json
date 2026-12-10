@@ -1,0 +1,80 @@
+{
+  "facts": [
+    {
+      "evidence_sha256": "72056b6c6e2cf5e10ee73e2d70dff45655a307462a4645673d3177b647d83c85",
+      "fact": "background_followup_mcp_with_strict_flags",
+      "harness": "claude",
+      "observed": {
+        "first_turn_claude_ai_mcp_tools": 0,
+        "flags": "tools=Agent, setting-sources=project, strict empty MCP config, claude.ai connectors off",
+        "followup_turn_claude_ai_mcp_tools": 0,
+        "turns_observed": 2
+      },
+      "probed_at": "2026-12-10T18:55:27Z",
+      "version": "2.1.325"
+    },
+    {
+      "evidence_sha256": "0a447df5dbe39954788b83c2df091dfec9a994b7439b831b91fb4eefeea90174",
+      "fact": "hook_allow_overrides_deny_rule",
+      "harness": "claude",
+      "observed": {
+        "allow_overrides_deny": false,
+        "control_without_deny_created_marker": true
+      },
+      "probed_at": "2026-12-10T17:59:12Z",
+      "version": "2.1.325"
+    },
+    {
+      "evidence_sha256": "0a447df5dbe39954788b83c2df091dfec9a994b7439b831b91fb4eefeea90174",
+      "fact": "hook_run_order",
+      "harness": "claude",
+      "observed": {
+        "mode": "parallel"
+      },
+      "probed_at": "2026-12-10T17:59:12Z",
+      "version": "2.1.325"
+    },
+    {
+      "evidence_sha256": "bf9ed9f49070ec0ebe1a29782e2c9f034f6fbc61d69c20af9eca715b85cca219",
+      "fact": "plugin_eval_present",
+      "harness": "claude",
+      "observed": {
+        "present": true
+      },
+      "probed_at": "2026-12-10T17:59:13Z",
+      "version": "2.1.325"
+    },
+    {
+      "evidence_sha256": "deade2e5d8c284e005d1729b8ba17ca02a8a0b960ba3112e8743690547d77894",
+      "fact": "rule_loads_in_main_agent_only",
+      "harness": "claude",
+      "observed": {
+        "main_agent_loads_rule": true,
+        "subagent_loads_rule": true
+      },
+      "probed_at": "2026-12-10T18:00:07Z",
+      "version": "2.1.325"
+    },
+    {
+      "evidence_sha256": "0c5fc511f8a9ca58374c0b0f5f4789ac3ea8b882d35567b3080e8462b6864889",
+      "fact": "rule_paths_nonmatching_loads_in_main_agent",
+      "harness": "claude",
+      "observed": {
+        "nonmatching_paths_rule_loads": false
+      },
+      "probed_at": "2026-12-10T17:59:31Z",
+      "version": "2.1.325"
+    },
+    {
+      "evidence_sha256": "0309e4d56ad04b8f056efc376d14f32cc146add03d64bd51ea163c257b164b34",
+      "fact": "worktree_base_branch",
+      "harness": "claude",
+      "observed": {
+        "base": "origin_default"
+      },
+      "probed_at": "2026-12-10T17:59:18Z",
+      "version": "2.1.325"
+    }
+  ],
+  "harness": "claude"
+}
