@@ -957,6 +957,19 @@
       ]
     },
     {
+      "category": "commands",
+      "description": "Socratic tutoring when you ask to be taught, quizzed, or drilled on a topic: a diagnostic, a skill map with levels 0-5, one question at a time, strict level-raising, spaced review, and a final assessment. Course state is saved under ~/.claude/tutor/ so it resumes across sessions. Adapted from janestreet/agent_skills (MIT).",
+      "name": "socratic-tutor",
+      "source": "./socratic-tutor",
+      "tags": [
+        "learning",
+        "quiz",
+        "socratic",
+        "teaching",
+        "tutoring"
+      ]
+    },
+    {
       "category": "workflow",
       "description": "Plain-text /startup dashboard for Claude Code sessions. Surfaces git state, live sessions, tracking.csv claims, and recent activity (via session-history /recall). No agent-log writes; session transcripts are captured by Claude Code natively.",
       "name": "startup-dashboard",

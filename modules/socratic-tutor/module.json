@@ -1,0 +1,13 @@
+{
+  "name": "socratic-tutor",
+  "displayName": "Socratic Tutor",
+  "description": "Socratic tutoring when you ask to be taught, quizzed, or drilled on a topic: a diagnostic, a skill map with levels 0-5, one question at a time, strict level-raising, spaced review, and a final assessment. Course state is saved under ~/.claude/tutor/ so it resumes across sessions. Adapted from janestreet/agent_skills (MIT).",
+  "category": "commands",
+  "scope": ["global"],
+  "dependencies": [],
+  "files": {
+    "skills/socratic-tutor/SKILL.md": { "target": "skills/socratic-tutor/SKILL.md", "type": "skill", "template": false }
+  },
+  "tags": ["learning", "tutoring", "teaching", "quiz", "socratic"],
+  "configPrompts": []
+}

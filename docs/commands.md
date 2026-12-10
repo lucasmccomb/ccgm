@@ -1,6 +1,6 @@
 # Commands Reference
 
-CCGM installs slash commands as `.md` files in `~/.claude/commands/` and skills as `SKILL.md` files in `~/.claude/skills/`. Type `/name` in a Claude Code session to run one. The catalog lists <!-- ccgm:generated command-count -->104<!-- /ccgm:generated command-count --> commands and skills, grouped by the module that installs them.
+CCGM installs slash commands as `.md` files in `~/.claude/commands/` and skills as `SKILL.md` files in `~/.claude/skills/`. Type `/name` in a Claude Code session to run one. The catalog lists <!-- ccgm:generated command-count -->105<!-- /ccgm:generated command-count --> commands and skills, grouped by the module that installs them.
 
 Unlike commands, skills may carry supporting assets (sub-docs, scripts, reference material) next to the `SKILL.md` entry point. A few names ship as both a command and a skill; the catalog counts each name once per module.
 
@@ -339,6 +339,12 @@ The tables are generated from each file's frontmatter `description` (first sente
 | Name | Description |
 |------|-------------|
 | `/skillify` | Promote a Session Capability to a Durable Skill |
+
+### socratic-tutor
+
+| Name | Description |
+|------|-------------|
+| `/socratic-tutor` | Structured Socratic tutoring when the user explicitly asks to be taught, quizzed, or drilled to mastery on a topic: diagnostic placement, a skill map with levels 0-5, spaced review, and a final… |
 
 ### startup-dashboard
 

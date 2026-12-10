@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "author": {
+    "name": "CCGM"
+  },
+  "description": "Socratic tutoring when you ask to be taught, quizzed, or drilled on a topic: a diagnostic, a skill map with levels 0-5, one question at a time, strict level-raising, spaced review, and a final assessment. Course state is saved under ~/.claude/tutor/ so it resumes across sessions. Adapted from janestreet/agent_skills (MIT).",
+  "displayName": "Socratic Tutor",
+  "keywords": [
+    "learning",
+    "quiz",
+    "socratic",
+    "teaching",
+    "tutoring"
+  ],
+  "license": "MIT",
+  "name": "socratic-tutor"
+}
