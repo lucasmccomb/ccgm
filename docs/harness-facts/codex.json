@@ -1,0 +1,68 @@
+{
+  "facts": [
+    {
+      "evidence_sha256": "ac692436276871fadc4f2219b142c360d8f0c24f6346844fd76592c18f709410",
+      "fact": "exec_exit_codes_on_failure",
+      "harness": "codex",
+      "observed": {
+        "no_credential": 1,
+        "strict_config_unknown_key": 1,
+        "unknown_flag": 2
+      },
+      "probed_at": "2026-12-10T16:14:21Z",
+      "version": "0.162.1"
+    },
+    {
+      "evidence_sha256": "3faac4d1140b233cbdfd8ca912b8d75377e533e824659604671bd7d1b705fc38",
+      "fact": "global_agents_md_counts_toward_cap",
+      "harness": "codex",
+      "observed": {
+        "cap_bytes": 32768,
+        "global_25kib_plus_project_20kib_both_whole": true,
+        "global_counts_toward_cap": false,
+        "project_file_40kib_alone_truncated": true
+      },
+      "probed_at": "2026-12-10T16:14:07Z",
+      "version": "0.162.1"
+    },
+    {
+      "evidence_sha256": "3206b070a93d77d002d45e049912227a7bc07863eb684f0e1e28b2e23854518b",
+      "fact": "pretooluse_tool_names",
+      "harness": "codex",
+      "observed": {
+        "unobservable": "a PreToolUse payload exists only after an authenticated model turn; the only credentials sit in the user's Codex home, and the user-level hooks there run on every turn and cannot be switched off from the command line"
+      },
+      "probed_at": "2026-12-10T16:14:06Z",
+      "version": "0.162.1"
+    },
+    {
+      "evidence_sha256": "e42044cf354b0c45b357ad31a075136bf36f9d548a455e27e17a54098e9fabbb",
+      "fact": "skill_extra_frontmatter_loads",
+      "harness": "codex",
+      "observed": {
+        "extra_keys": [
+          "when_to_use",
+          "allowed-tools",
+          "disable-model-invocation",
+          "context",
+          "argument-hint"
+        ],
+        "loads": true
+      },
+      "probed_at": "2026-12-10T16:14:06Z",
+      "version": "0.162.1"
+    },
+    {
+      "evidence_sha256": "9eac48c4e27305caf72d521dcdf5ff0bd43c0eb00301f3388496931a1b78a1c7",
+      "fact": "skills_user_path",
+      "harness": "codex",
+      "observed": {
+        "codex_home_skills_loaded": true,
+        "home_agents_skills_loaded": true
+      },
+      "probed_at": "2026-12-10T16:14:06Z",
+      "version": "0.162.1"
+    }
+  ],
+  "harness": "codex"
+}

@@ -1,0 +1,56 @@
+{
+  "facts": [
+    {
+      "evidence_sha256": "2be0639c436cd6bb77cba20fa2be11f0fec7a8ca2ee7832912b7c4b49e54b37f",
+      "fact": "hook_allow_overrides_deny_rule",
+      "harness": "claude",
+      "observed": {
+        "allow_overrides_deny": false
+      },
+      "probed_at": "2026-12-10T16:14:29Z",
+      "version": "2.1.325"
+    },
+    {
+      "evidence_sha256": "5d09d527d249c380ad2dd9f8c53682b51196a9f3ef94f4de8a1f97b3c4ec396d",
+      "fact": "hook_run_order",
+      "harness": "claude",
+      "observed": {
+        "mode": "parallel"
+      },
+      "probed_at": "2026-12-10T16:14:29Z",
+      "version": "2.1.325"
+    },
+    {
+      "evidence_sha256": "33fb673b50d31e67b7c006cfd7d2a85084923dc2b13545c90aa87f1b7b1d0459",
+      "fact": "plugin_eval_present",
+      "harness": "claude",
+      "observed": {
+        "present": true
+      },
+      "probed_at": "2026-12-10T16:14:29Z",
+      "version": "2.1.325"
+    },
+    {
+      "evidence_sha256": "10f5012d2e7db859105886a4aae665f61485185906aecac67735698028031a7f",
+      "fact": "rule_loads_in_main_agent_only",
+      "harness": "claude",
+      "observed": {
+        "main_agent_loads_rule": true,
+        "subagent_loads_rule": true
+      },
+      "probed_at": "2026-12-10T16:14:49Z",
+      "version": "2.1.325"
+    },
+    {
+      "evidence_sha256": "d09b1085162e141f92d3b1f4cf95f013abf5a3db1338b48c9009f8e2daa6c89f",
+      "fact": "worktree_base_branch",
+      "harness": "claude",
+      "observed": {
+        "base": "origin_default"
+      },
+      "probed_at": "2026-12-10T16:14:38Z",
+      "version": "2.1.325"
+    }
+  ],
+  "harness": "claude"
+}
