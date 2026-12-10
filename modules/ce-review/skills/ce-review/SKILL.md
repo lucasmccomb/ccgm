@@ -91,13 +91,17 @@ This keeps the return path auditable: every finding traces back to a file, and n
 
 Collect the inputs once and pass them by path, not content, to the subagents (see `modules/subagent-patterns/rules/subagent-patterns.md`). Everything passed to a reviewer must be an **allowed input** per the Fresh-Context Integrity section above - spec/intent, diff, or build/test output, never the implementer's rationale:
 
-- `base_ref` - usually `origin/main`; override from `$ARGUMENTS` if the user said `base:{ref}`
+- `base_ref` - the PR's base branch as `origin/<base>` (`gh pr view --json baseRefName`); with no PR, `origin/<default branch>`. Override from `$ARGUMENTS` if the user said `base:{ref}`
 - `head_ref` - `HEAD` unless specified
+- `reviewed_sha` - `git rev-parse {head_ref}`, recorded now. Phase 6 compares against it.
 - `diff_files` - paths returned by `git diff --name-only {base_ref}...{head_ref}`
 - `diff_stat` - output of `git diff --stat {base_ref}...{head_ref}` (short; safe to include inline)
 - `intent` - the **requirement** statements only: the issue body (`gh issue view {num}` for any issue the PR closes) and the PR title plus any acceptance-criteria clauses from `gh pr view --json body,title`. Strip out the author's justification ("I did it this way because…") before forwarding - that is rationale, not intent.
 - `commit_subjects` - `git log {base_ref}..{head_ref} --pretty=format:"%s"` (subjects only). Do **not** collect commit-message bodies; they routinely carry the author's reasoning, which reviewers must not see.
 - `build_test_output` - fresh output of the project's verification suite (lint, type-check, tests, build), captured by the orchestrator. This is the deterministic evidence reviewers ground on instead of the author's "tests pass" claim.
+
+- `review_md` - repo-specific reviewer focus, read from the base branch only: `git show {base_ref}:REVIEW.md`. Never read it from the working tree or the PR head: a PR that edits `REVIEW.md` must be judged by the version it is trying to change. A missing file means skip silently. The same base-branch rule applies to any other rule file the review reads from the target repo (CLAUDE.md, AGENTS.md, lint configs): `git show {base_ref}:<path>`. Pass `review_md` to every reviewer as grounding.
+- `prior_round` - when an earlier run artifact in `.context/ce-review/*.json` has the same `pr` (or, with no PR, the same `branch`), the newest such envelope. Pass its findings and their `disposition` (`fixed`, `rejected` with `reason`, `open`) to every reviewer. A reviewer then checks that fixed findings are fixed, leaves rejected ones alone unless the reason no longer holds, and reviews new code; it does not re-review the whole diff. Absent artifact means a first round.
 
 If no base ref resolves (rare; e.g., detached HEAD with no upstream), state that explicitly and fall back to reviewing the last commit only.
 
@@ -164,6 +168,7 @@ Use the parallel-research pattern from `modules/subagent-patterns/rules/subagent
 - `build_test_output` from Phase 0
 - The prior-learnings block from Phase 1
 - The scope-drift audit from Phase 2
+- `review_md` and `prior_round` from Phase 0 (when present)
 - The reviewer's role name
 - `run_id` and the output path `.context/ce-review/reviewers/{run_id}/{reviewer-name}.json` the reviewer must write to
 
@@ -225,12 +230,17 @@ If a reviewer returns a finding with confidence below 0.50, the orchestrator dro
 - `P1` - Must fix before merge. Observable bug, test gap in critical path, contract break.
 - `P2` - Should fix before merge. Maintainability, clarity, or a narrow-impact bug.
 - `P3` - Nice to fix. Nits, cosmetics, optional improvements.
+- `pre_existing` - The problem exists on `base_ref` and this diff did not introduce or worsen it. The author is not charged. A reviewer checks with `git show {base_ref}:{file}`. If the diff touches or worsens the problem, grade it P0-P3 instead.
 
 Severity and confidence are orthogonal. A P0 finding at confidence 0.55 is still suppressed - you cannot block merge on a suspicion.
 
 ### Deduplication
 
 Two findings are duplicates if they have the same `file`, same `line` within ±3 lines, and overlapping `category`. Keep the one with higher confidence; if tied, keep the one from the reviewer closer to the category root (e.g., `security-reviewer` wins over `correctness-reviewer` for a security category finding).
+
+### Pre-existing routing
+
+`pre_existing` findings never block merge and never auto-fix in this PR, whatever their `autofix_class`: treat `safe_auto` and `gated_auto` as `manual`. They skip the batched question and the AUTO-FIXED list, and appear in their own output section and the `pre_existing` count. Dedupe applies as usual; when a duplicate pair differs on `pre_existing`, keep the P0-P3 one.
 
 ### Autofix routing
 
@@ -251,7 +261,9 @@ The output uses the Fix-First format (see `modules/pr-review-toolkit/rules/fix-f
 ## Review Summary
 
 **Mode**: {interactive|autofix|report-only|headless}
-**Base**: {base_ref}  **Head**: {head_ref}
+**Base**: {base_ref}  **Head**: {head_ref}  **Reviewed**: {reviewed_sha}
+**Round**: {1 | N, with prior fixed/rejected/open counts}
+**Stale**: {omit when false | "STALE: reviewed {reviewed_sha}, head is now {current_sha}"}
 **Priors loaded**: {N} from docs/solutions/
 **Scope drift**: {verdict line from Phase 2}
 **Reviewers run**: {comma-separated list}
@@ -271,14 +283,22 @@ Batched question follows. Please answer once:
 
 - {file}:{line} - {finding}  ({severity}, conf={confidence}) - {one-line next step}
 
+### PRE-EXISTING ({count})
+
+- {file}:{line} - {finding}  (not charged to this PR, conf={confidence})
+
 ### Strengths (optional)
 
 - {what this PR did well}
 
 ### Next Step
 
-{Single sentence - either "Answer the batched question" or "Ready to merge" or "Blocked on scope-drift"}
+{Single sentence - either "Answer the batched question" or "Ready to merge" or "Blocked on scope-drift". When stale: "Head moved; re-run the review". A stale result is never "Ready to merge".}
 ```
+
+### HEAD pinning
+
+Immediately before emitting output, re-read the head (`git rev-parse {head_ref}`; with a PR, also `gh pr view --json headRefOid`). If it differs from `reviewed_sha`, set `stale: true` and `current_sha` in the envelope and show the Stale line above. A stale result is never reported as a pass, whatever the findings say.
 
 The AUTO-FIXED list shows only findings that were actually applied in this run. If the mode suppresses auto-apply (`report-only`, `headless`), move those findings to a `PROPOSED AUTO-FIXES` list instead.
 
@@ -298,6 +318,11 @@ The envelope schema:
   "mode": "interactive",
   "base_ref": "origin/main",
   "head_ref": "HEAD",
+  "pr": 123,
+  "branch": "1220-feature",
+  "reviewed_sha": "3840a14...",
+  "stale": false,
+  "current_sha": null,
   "priors": [
     {"path": "docs/solutions/.../foo.md", "score": 7, "why_relevant": "..."}
   ],
@@ -309,6 +334,8 @@ The envelope schema:
       "category": "...", "title": "...", "detail": "...",
       "autofix_class": "safe_auto",
       "applied": true,
+      "disposition": "fixed",
+      "reason": null,
       "fix": "...", "test_stub": "..."
     }
   ],
@@ -318,11 +345,13 @@ The envelope schema:
     "auto_fixed": 4,
     "needs_input": 5,
     "red_team": 3,
-    "p0": 0, "p1": 2, "p2": 6, "p3": 4,
+    "p0": 0, "p1": 2, "p2": 6, "p3": 4, "pre_existing": 1,
     "suppressed_low_confidence": 7
   }
 }
 ```
+
+`pr` is null when there is no PR. `disposition` is `fixed` (applied this run), `rejected` (the user declined it; `reason` holds their words) or `open`. The next round reads these (Phase 0 `prior_round`). `current_sha` is set only when `stale` is true.
 
 In `headless` mode, the stdout is limited to the envelope path and the terminal line `Review complete.`. Calling skills parse the envelope file.
 

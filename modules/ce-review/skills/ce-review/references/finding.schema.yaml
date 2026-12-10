@@ -47,7 +47,7 @@ fields:
 
   severity:
     type: string
-    enum: [P0, P1, P2, P3]
+    enum: [P0, P1, P2, P3, pre_existing]
     description: >
       P0 - blocking; merge would break prod, leak data, or violate a hard
       requirement.
@@ -55,6 +55,8 @@ fields:
       path, contract break.
       P2 - should fix before merge; maintainability, narrow-impact bug.
       P3 - nice to fix; nits, cosmetics.
+      pre_existing - the problem exists on the base branch and this diff did
+      not introduce or worsen it. Never blocks, never auto-fixed in this PR.
 
   confidence:
     type: float
