@@ -124,5 +124,24 @@ absent "no health file shows nothing" "$(render "$(printf '{"model":{"display_na
 rm -rf "$DREAM_HOME"
 
 echo ""
+echo "=== statusline: ultracode ==="
+UC_HOME="$(mktemp -d)"; UC_CWD="$(mktemp -d)"
+uc_render() {  # $1 = stdin JSON, $2 = HOME
+  render "$1" "$2"
+}
+BASE="$(printf '{"model":{"display_name":"Opus 4.8"},"cwd":"%s","effort":{"level":"xhigh"}}' "$UC_CWD")"
+contains "no flag -> plain XH" "$(uc_render "$BASE" "$UC_HOME")" "O-4.8 XH"
+absent "no flag -> no sparkles" "$(uc_render "$BASE" "$UC_HOME")" "✨"
+OUT="$(uc_render "$(printf '{"model":{"display_name":"Opus 4.8"},"cwd":"%s","ultracode":true}' "$UC_CWD")" "$UC_HOME")"
+contains "stdin .ultracode -> sparkled XH" "$OUT" "✨XH✨"
+OUT="$(uc_render "$(printf '{"model":{"display_name":"Opus 4.8"},"cwd":"%s","effort":{"level":"ultracode"}}' "$UC_CWD")" "$UC_HOME")"
+contains "effort level ultracode -> sparkled XH" "$OUT" "✨XH✨"
+printf '{"ultracode":true}' > "$UC_HOME/.claude-settings-tmp"; mkdir -p "$UC_HOME/.claude"; mv "$UC_HOME/.claude-settings-tmp" "$UC_HOME/.claude/settings.json"
+contains "user settings ultracode -> sparkled XH" "$(uc_render "$BASE" "$UC_HOME")" "✨XH✨"
+rm -f "$UC_HOME/.claude/settings.json"; mkdir -p "$UC_CWD/.claude"; printf '{"ultracode":true}' > "$UC_CWD/.claude/settings.local.json"
+contains "project local settings ultracode -> sparkled XH" "$(uc_render "$BASE" "$UC_HOME")" "✨XH✨"
+rm -rf "$UC_HOME" "$UC_CWD"
+
+echo ""
 echo "  Results: $PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

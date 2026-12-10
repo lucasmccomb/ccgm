@@ -60,6 +60,21 @@ if [ -z "$effort_raw" ] && [ -n "$cwd" ]; then
 fi
 [ -z "$effort_raw" ] && effort_raw=$(read_effort_from "$HOME/.claude/settings.json")
 
+# Ultracode is a session mode (xhigh effort + standing workflow orchestration),
+# tracked apart from effort. Claude Code resolves .effort.level to "xhigh" when it
+# is on and may not put the flag in the payload, so check every channel that can
+# declare it: stdin, effort level, env, then the `ultracode` settings key.
+read_ultracode_from() {
+  [ -f "$1" ] && jq -e '.ultracode == true' "$1" >/dev/null 2>&1
+}
+ultracode=""
+if   [ "$(echo "$input" | jq -r '.ultracode // empty')" = "true" ]; then ultracode=1
+elif [ "$effort_raw" = "ultracode" ] || [ "${CLAUDE_CODE_EFFORT_LEVEL:-}" = "ultracode" ]; then ultracode=1
+elif [ -n "$cwd" ] && read_ultracode_from "$cwd/.claude/settings.local.json"; then ultracode=1
+elif [ -n "$cwd" ] && read_ultracode_from "$cwd/.claude/settings.json"; then ultracode=1
+elif read_ultracode_from "$HOME/.claude/settings.json"; then ultracode=1
+fi
+
 case "$effort_raw" in
   low)    effort_abbr="L" ;;
   medium) effort_abbr="M" ;;
@@ -68,6 +83,8 @@ case "$effort_raw" in
   max)    effort_abbr="Max" ;;
   *)      effort_abbr="" ;;
 esac
+# Ultracode runs at xhigh: show XH, bookended with sparkles at render time.
+[ -n "$ultracode" ] && effort_abbr="XH"
 
 # --- Multi-clone identity: read AGENT_ID from .env.clone if the cwd is a clone.
 clone_id=""
@@ -141,7 +158,11 @@ if [ -n "$model_abbr" ]; then
       M)   effort_color="$GREEN" ;;
       *)   effort_color="$DIM" ;;
     esac
-    effort_suffix="$(printf " ${effort_color}%s${RESET}" "$effort_abbr")"
+    if [ -n "$ultracode" ]; then
+      effort_suffix="$(printf " ✨${effort_color}%s${RESET}✨" "$effort_abbr")"
+    else
+      effort_suffix="$(printf " ${effort_color}%s${RESET}" "$effort_abbr")"
+    fi
   fi
   case "$model_tier" in
     flagship) sections+=("$(printf "${BLUE}🧠 %s${RESET}%s" "$model_abbr" "$effort_suffix")") ;;
