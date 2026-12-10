@@ -32,6 +32,7 @@ TRANSITIONS = {
 FIELDS = {
     "base_sha", "base_branch", "worktree", "git_dir", "git_file", "branch", "pgid",
     "landed_range", "pr_url", "issue_url", "error", "land_mode",
+    "land_reason", "undo_status", "undo_reason",
 }
 DEFAULT_HOURLY_LIMIT = 10
 
@@ -55,6 +56,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     pr_url TEXT,
     issue_url TEXT,
     error TEXT,
+    land_reason TEXT,
+    undo_status TEXT,
+    undo_reason TEXT,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     finished_at REAL
@@ -182,6 +186,15 @@ class JobStore:
         with self._lock:
             rows = self._db.execute(
                 f"SELECT * FROM jobs WHERE state NOT IN ({marks}) ORDER BY created_at", tuple(TERMINAL)
+            ).fetchall()
+        return [self._to_dict(r) for r in rows]
+
+    def landed_after(self, app_id, created_at):
+        """Landed jobs of `app_id` created after `created_at`, oldest first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM jobs WHERE app_id = ? AND state = 'landed' AND created_at > ?"
+                " ORDER BY created_at", (app_id, created_at),
             ).fetchall()
         return [self._to_dict(r) for r in rows]
 

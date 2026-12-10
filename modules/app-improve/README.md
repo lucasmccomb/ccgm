@@ -2,7 +2,7 @@
 
 An "Improve this app" box for apps you run in dev. You press a hotkey in the running app and type or say a change. An agent builds it in a git worktree and the app's checks run in a sandbox. The change lands as a draft PR or, if you opt in, as a fast-forward of your dev checkout. Every landed change can be undone.
 
-This release ships the core library only. The daemon, the dev-server widget and the `app-improve` CLI come in later releases.
+This release ships the core library and the daemon. The dev-server widget and the `app-improve` CLI come in later releases.
 
 ## Core library
 
@@ -24,6 +24,28 @@ Python 3 standard library only, under `lib/app_improve/`. Each file has one job:
 | `github.py` | Issue, draft PR, close PR, push and delete branch, through an injectable `gh` |
 | `undo.py` | Revert a dev-tree land in a scratch worktree, or close a pr-review PR |
 | `recovery.py` | On daemon start, mark unfinished jobs `interrupted`, kill their processes, remove their worktrees |
+| `pipeline.py` | Intake limits, the worker, one job from worktree to draft PR, undo, and each job's event stream |
+| `server.py` | The daemon: HTTP over a unix socket, and `serve()` for the CLI |
+
+## Daemon API
+
+The daemon listens on `<state dir>/daemon.sock`. The socket is mode 0600 in a 0700 folder. No browser can open a unix socket, so the dev-server plugin proxies `/__app-improve/*` to it. The daemon sends no CORS headers. Each POST needs `Content-Type: application/json` and a body of at most 8 MiB.
+
+| Request | Response |
+|---|---|
+| `POST /requests` `{appId, text, route?, selector?, domSubtree?, consoleErrors?, screenshotPngBase64?, buildSha?}` | 202 `{id}`; 400 bad field, 404 unknown app, 413 body too large, 415 not JSON, 429 hourly limit or daily cap |
+| `GET /requests/<id>` | The job: state, error, land mode and reason, issue and PR URLs, cost, undo status. No local paths |
+| `GET /requests/<id>/events` | `text/event-stream`. Past events first, then live ones, until the job ends. A `: heartbeat` comment every 15 s |
+| `POST /requests/<id>/undo` | 202, or 409 when the job is not landed or was already undone |
+| `GET /health` | `{ok, version}` |
+
+Field limits: `text` is required, up to 8 KiB. `route`, `selector` and `buildSha` take up to 1 KiB each, `domSubtree` 16 KiB and `consoleErrors` 4 KiB. The screenshot is a base64 PNG of at most 5 MiB. It is saved in the job's state folder, outside the worktree, and deleted when the job ends.
+
+Each event is JSON with `seq`, `type` (`state` or `undo`), `state` or `status`, `message` and `terminal`. A landed event also carries `prUrl`, `issueUrl`, `landMode` and `landReason`.
+
+Jobs move through `queued`, `setup`, `running`, `checking`, `landing`, then `landed`, `failed` or `interrupted`. Red checks get one more agent run, with the check output and the budget left. A failed job opens no issue. A landed job pushes its branch, then opens an issue holding only the title, route and build sha, then a draft PR that closes it. The worker runs at most `maxConcurrent` jobs (default 1), and only one job per app at a time.
+
+At start, `serve()` resolves `claude`, `gh` and `git` to absolute paths and refuses to start if one is missing. It also refuses when another daemon answers on the socket, and removes a stale socket. It claims the socket before recovery, so a second daemon cannot interrupt the first one's jobs. On SIGTERM it stops accepting requests and interrupts each job: it kills the job's process group and removes its worktree. A job that is already landing gets 30 seconds to finish. The daemon writes one line per request to `<state dir>/daemon.log`.
 
 ## `.app-improve.json`
 
