@@ -2,7 +2,74 @@
 
 An "Improve this app" box for apps you run in dev. You press a hotkey in the running app and type or say a change. An agent builds it in a git worktree and the app's checks run in a sandbox. The change lands as a draft PR or, if you opt in, as a fast-forward of your dev checkout. Every landed change can be undone.
 
-This release ships the core library and the daemon. The dev-server widget and the `app-improve` CLI come in later releases.
+The module ships a daemon, a Vite dev-server plugin with the widget, and the `app-improve` CLI. It installs the CLI to `~/.claude/bin/app-improve`, the library to `~/.claude/lib/app_improve/`, and the `app-improve-init` skill.
+
+## Setup
+
+1. **API key (human step).** In the Anthropic Console, make a workspace with a monthly spend limit and mint an API key in it. Store the key in the login keychain as item `app-improve-anthropic`, for example with `security add-generic-password -s app-improve-anthropic -a "$USER" -w`. The agent reads it through `apiKeyHelper`; it is never in the environment.
+2. **Add the box to an app.** In the app repo, run `~/.claude/bin/app-improve init --dry-run`, read the plan, then run `~/.claude/bin/app-improve init`. The `app-improve-init` skill does the same steps.
+3. **Commit** `.app-improve.json`, the `app-improve/` folder and the Vite config change on the base branch. The daemon reads the config only from the committed branch.
+4. **Start the daemon** with `~/.claude/bin/app-improve install-agent`.
+5. **Check** with `~/.claude/bin/app-improve doctor`.
+
+## CLI
+
+| Command | What it does |
+|---|---|
+| `init [--path DIR] [--app-dir DIR] [--id ID] [--dry-run]` | Detects the layout and package manager, writes `.app-improve.json` with `land: "pr-review"`, copies the plugin and widget into `<appDir>/app-improve/`, adds one import and `appImprove()` to the Vite config, and registers the app. Prints what changed. Commits and pushes nothing. `--dry-run` writes nothing. A second run reports `already initialized` |
+| `serve` | Runs the daemon in the foreground. The LaunchAgent runs this |
+| `install-agent` / `uninstall-agent` | Writes or removes `~/Library/LaunchAgents/com.ccgm.app-improve.plist` and loads or unloads it with `launchctl`. macOS only |
+| `status [--app ID] [--limit N]` | Recent jobs: id, app, state, age, cost, PR URL and reason |
+| `status --stats [--app ID]` | Per app: job count, landed out of finished, median and p90 duration |
+| `undo <job-id>` | Asks the daemon to undo a landed job |
+| `doctor` | One line per check, `ok`, `FAIL`, `warn` or `skip`. Exit 0 when nothing fails |
+| `enable-dev-tree <app-id>` | Refuses while `doctor` reports a `FAIL` or `skip`, then prints the one-line config change to commit |
+
+**What init supports.** A Vite app at the repo root, or an npm or pnpm workspace with exactly one Vite app (`vite.config.{ts,mts,js,mjs}`). `--app-dir` picks one when there are several. The package manager comes from the lockfile: `package-lock.json` (npm) or `pnpm-lock.yaml` (pnpm). Init refuses anything else, including no Vite app, Yarn, Yarn PnP, Bun, no lockfile and several lockfiles.
+
+**What init writes.** Checks come from the app's `lint`, `typecheck` or `type-check`, and `test` scripts. Worktree setup is `npm ci` or `pnpm install --frozen-lockfile`. The dev origin is `http://localhost:<server.port>`, or port 5173 when the config does not set a literal port.
+
+**The Vite config edit.** Init adds `import appImprove from './app-improve/app-improve.vite.js'` after the last import and `appImprove()` as the first element of the first `plugins: [` array. It changes nothing else. A config without a `plugins: [` array is refused, and init prints the two lines to add by hand.
+
+**The LaunchAgent.** The plist runs `python3 <cli> serve` with absolute paths, `RunAtLoad` and `KeepAlive`. Its `PATH` holds the folders of the resolved `claude`, `gh`, `git`, `node`, `npm` and `pnpm`, then the system folders, since launchd does not read your shell profile. Logs go to `launchd.out.log` and `launchd.err.log` in the state dir. Run `install-agent` again after you move one of those tools.
+
+**Doctor checks.** Each line below is one check.
+
+- Python is 3.10 or later.
+- `claude`, `gh` and `git` resolve to absolute paths under `env -i` with the LaunchAgent's `PATH`.
+- The keychain item exists. Doctor runs `security find-generic-password` without `-w`, so it never reads the key.
+- The sandbox runs a command and denies it a secret folder such as `~/.ssh`.
+- The state dir is 0700, the socket is 0600, and a running daemon answers `/health`.
+- Each registered app's path exists, its `.app-improve.json` is valid at `HEAD`, and its `origin` is on GitHub.
+- A second login account on the Mac gives a `warn`, which does not fail doctor.
+- The spike checks from U0 (#1237) report `skip` until they land.
+
+**dev-tree.** Every app starts on `pr-review`. `enable-dev-tree` refuses while `doctor` reports any `FAIL` or `skip`, so dev-tree stays locked until the U0 checks exist and pass; a `warn` does not block it. Once nothing fails or skips, it prints the change from `"land": "pr-review"` to `"land": "dev-tree"`. Commit it on the base branch yourself. The CLI never writes the config, because the daemon trusts only the committed file.
+
+## Widget
+
+Press Cmd+Shift+I on macOS, or Ctrl+Alt+I elsewhere, in the running dev app. Type or dictate the change. The widget shows the job's status, the PR link and an Undo button.
+
+- The plugin is `apply: 'serve'`. The widget is served outside Vite's module graph, so production builds never include it.
+- With no daemon running, the plugin injects nothing and its endpoints return 503. CI and other machines build unchanged.
+- PR and issue links render only for `https://github.com/<owner>/<repo>/(issues|pull)/<n>`.
+- `appImprove({ socketPath })` overrides the daemon socket path. The build sha comes from `VITE_BUILD_SHA` or a `<meta name="build-sha">` tag.
+
+## Security model
+
+The daemon socket is 0600 in a 0700 folder, so only your user can reach it. The dev-server middleware checks the loopback peer, `Host`, `Origin` and the JSON content type. That stops other websites and DNS rebinding. It does not stop:
+
+- scripts running inside your own dev page, such as dependencies and browser extensions;
+- other local user accounts on the same machine, which can reach your dev server on localhost.
+
+app-improve assumes a single-user machine, and `doctor` warns when it finds other login accounts. The agent runs sandboxed with no network and cannot push, merge or deploy. Risky paths always go to pr-review. Those limits bound what a forged request can do.
+
+## Limits
+
+- The agent has no network, so it cannot add a dependency.
+- macOS first: the LaunchAgent, the keychain key and `doctor`'s account check are macOS only. The daemon and checks also run on Linux with `bwrap`.
+- Vite only, with npm or pnpm.
+- The owner's own dev apps only. No deployed apps, other users or other machines.
 
 ## Core library
 
@@ -87,6 +154,11 @@ The agent's Edit deny rules match case exactly. The risk gate ignores case, so a
 | `APP_IMPROVE_CLAUDE_BIN` | Absolute path to `claude` (default: resolved from PATH) |
 | `APP_IMPROVE_GH_BIN` | Absolute path to `gh` (default: resolved from PATH) |
 | `APP_IMPROVE_GIT_BIN` | Path to `git` (default: `git` from PATH) |
+| `APP_IMPROVE_SOCKET` | Daemon socket path the Vite plugin connects to (default `<state dir>/daemon.sock`) |
+| `APP_IMPROVE_LAUNCHCTL_BIN` | `launchctl` used by `install-agent` and `uninstall-agent` (default `/bin/launchctl`) |
+| `APP_IMPROVE_SECURITY_BIN` | `security` used by `doctor`'s keychain check (default `/usr/bin/security`) |
+| `APP_IMPROVE_DSCL_BIN` | `dscl` used by `doctor`'s account check (default `/usr/bin/dscl`) |
+| `VITE_BUILD_SHA` | Build sha the widget attaches to a request |
 | `APP_IMPROVE_TEST_NO_SANDBOX` | **Test-only.** Runs setup and checks without a sandbox, and only when `APP_IMPROVE_TESTING=1` is also set. Never set it outside the test suite |
 
 ## Tests
@@ -95,4 +167,4 @@ The agent's Edit deny rules match case exactly. The risk gate ignores case, so a
 python3 -m pytest modules/app-improve/tests -q
 ```
 
-Land and undo tests use real git in temp repos. Runner tests use a fake `claude` script. The `sandbox-exec` tests run on macOS only.
+Land and undo tests use real git in temp repos. Runner tests use a fake `claude` script. The `sandbox-exec` tests run on macOS only. CLI tests (`test_cli.py`) run the CLI from a temp copy of the module, with fake `launchctl`, `security` and `dscl` binaries, so they never touch launchd or the keychain.

@@ -181,7 +181,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **advisor-mode** | workflow | `/advisor` | Session posture for expensive orchestrator models (Fable/Opus): /advisor puts the main agent into a delegation-only mode - it writes specs, dispatches cheaper implementer agents, personally reviews… | settings, subagent-patterns |
 | **agent-manager** [DEPRECATED] | workflow | `/agents` | [DEPRECATED] Go-based terminal UI for managing Claude Code agent processes via tmux panes. | multi-agent |
 | **agent-native** | patterns | `/agent-native-audit` | Principles and audit skill for building applications where an agent is a first-class user. | subagent-patterns |
-| **app-improve** [BETA] | workflow | - | An 'Improve this app' box for the owner's own dev apps: a request becomes a sandboxed Claude Code job in a git worktree, the app's checks run in a sandbox, and the change lands as a draft PR or… | - |
+| **app-improve** [BETA] | workflow | `/app-improve-init` | An 'Improve this app' box for the owner's own Vite dev apps: press a hotkey, describe a change, and a sandboxed Claude Code job builds it in a git worktree, runs the app's checks in a sandbox, and… | - |
 | **argus** | workflow | `/argus` | /argus - a closed-loop visual-ATDD harness where the agent develops UI against a per-feature design spec and signs off on its own work (functional AND visual) by grounding every judgment in… | subagent-patterns |
 | **ask-context** | core | - | Hard PreToolUse gate on AskUserQuestion that blocks questions whose decision context is invisible to the user. | settings |
 | **atdd** | workflow | `/atdd` | Spec-driven development where E2E vision specs define target behavior. | - |
@@ -372,7 +372,7 @@ The `docs/` directory contains comprehensive documentation:
 | [Getting Started](docs/getting-started.md) | Installation walkthrough, first session, prerequisites |
 | [Install via Agent](docs/install-via-agent.md) | Per-preset paste-blocks and how to dry-run them safely |
 | [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->85<!-- /ccgm:generated module-count --> modules |
-| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->105<!-- /ccgm:generated command-count --> slash commands and skills |
+| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->106<!-- /ccgm:generated command-count --> slash commands and skills |
 | [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->40<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
 | [Presets](docs/presets.md) | Preset breakdowns and recommendations |
 | [Installer](docs/installer.md) | How the installer works, updating, uninstalling |
