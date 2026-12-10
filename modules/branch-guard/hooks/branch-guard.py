@@ -71,6 +71,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -83,18 +84,29 @@ _FALLBACK_SPLIT = re.compile(r"&&|\|\||\$\(|[<>]\(|(?<![<>])&(?!>)|(?<!>)\||[;\n
 sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 sys.path.append(str(Path(__file__).resolve().parents[2] / "hooks" / "lib"))
 try:
-    from shell_segments import advisory_decision, command_words, leading_assignments, policy_segments
+    from shell_segments import (
+        advisory_decision,
+        git_command,
+        leading_assignments,
+        policy_segments,
+        segment_command,
+        segment_words,
+    )
 except ImportError:  # plugin install without the hooks module
 
-    def command_words(tokens: list[str]) -> tuple[list[str], list[str]] | None:
-        i = 0
-        while i < len(tokens) and (
-            tokens[i] in _COMMAND_WRAPPERS
-            or ("=" in tokens[i] and not tokens[i].startswith("-"))
-            or re.match(r"\d*[<>]", tokens[i])
-        ):
-            i += 2 if re.fullmatch(r"\d*(>>?|<)", tokens[i]) else 1
-        return [], tokens[i:]
+    def segment_command(command: str) -> tuple[list[str], bool]:
+        return [command], True
+
+    def segment_words(segment: str) -> tuple:
+        return ()  # no lexer: quoted payloads are not read
+
+    def git_command(segment: str) -> tuple[list[str], list[str]] | None:
+        try:
+            tokens = shlex.split(segment)
+        except ValueError:
+            tokens = re.findall(r"\S+", segment)
+        at = next((k for k, t in enumerate(tokens) if t.rsplit("/", 1)[-1] == "git"), None)
+        return None if at is None else ([], tokens[at:])
 
     def advisory_decision(bypass: bool) -> str | None:
         return None if bypass else "ask"
@@ -360,27 +372,38 @@ def git_mutations(command: str) -> tuple[list, list]:
     blocking = [
         hit for seg in lexed
         if ambiguous or not inline_bypass(seg)
-        for hit in _mutation(seg)
+        for part in [seg, *_payloads(seg)]
+        for hit in _mutation(part)
     ]
     advisory = [hit for seg in coarse_only for hit in _mutation(seg)]
     return blocking, advisory
 
 
+def _payloads(segment: str) -> list[str]:
+    """Commands inside the quoted words of a segment the lexer reads as
+    ambiguous (`bash -c '...'`, `eval '...'`, a `-c alias.x='!...'`): each
+    fixed quoted value, and the part after its first `=` with a leading `!`
+    dropped, is split into segments. One level deep."""
+    if not segment_command(segment)[1]:
+        return []
+    out: list[str] = []
+    for word in segment_words(segment):
+        if not (word.quoted and word.value):
+            continue
+        for text in dict.fromkeys((word.value, word.value.split("=", 1)[-1].lstrip("!"))):
+            out.extend(policy_segments(text)[0])
+    return out
+
+
 def _mutation(segment: str) -> list[tuple[str, str | None]]:
     """[(subcommand, c_path)] if this segment runs a mutating git command."""
     found: list[tuple[str, str | None]] = []
-    # Redirections, assignments and wrappers in front of git are skipped the
-    # way the shared lexer skips them (shell_segments.command_words). When
-    # they cannot be read, the scan starts at the first word naming git.
-    tokens = segment.split()
-    normal = command_words(tokens)
-    if normal is None:
-        at = next((k for k, t in enumerate(tokens) if t.rsplit("/", 1)[-1] == "git"), len(tokens))
-        tokens = tokens[at:]
-    else:
-        tokens = normal[1]
-    if not tokens or tokens[0].rsplit("/", 1)[-1] != "git":
+    # git's argv from the lexer's words (shell_segments.git_command): quoting,
+    # redirections, assignments and wrappers never hide it.
+    command = git_command(segment)
+    if command is None:
         return found
+    tokens = command[1]
     i = 1
     c_path: str | None = None
     while i < len(tokens):
@@ -457,9 +480,6 @@ def main() -> None:
 
     if tool_name == "Bash":
         command = tool_input.get("command", "") or ""
-        # Line continuations removed, so `gi\<newline>t` still counts.
-        if "git" not in command.replace("\\\n", ""):
-            sys.exit(0)
         blocking, advisory = git_mutations(command)
         for subcommand, c_path in blocking:
             violation = default_branch_violation(_check_dir(c_path, cwd))

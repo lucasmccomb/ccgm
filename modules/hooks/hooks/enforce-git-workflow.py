@@ -53,7 +53,7 @@ sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 # Fallback for a checkout run in place: the module's own lib directory.
 sys.path.append(str(Path(__file__).resolve().parent.parent / "lib"))
 import hook_utils  # noqa: E402
-from shell_segments import advisory_decision, command_words, git_subcommand, policy_segments  # noqa: E402
+from shell_segments import advisory_decision, git_command, git_subcommand, policy_segments  # noqa: E402
 
 # ─── Protected branches ──────────────────────────────────────────────
 # Any branch matching one of these names (case-insensitive) is blocked
@@ -391,9 +391,9 @@ def _parse_git_segment(
 
     `hatch` is True when the segment carries an inline `<hatch_var>=1` prefix.
     """
-    # Wrappers (env, sudo, nohup, ...), assignments, any path to git and its
-    # global options are read as shell_segments.command_words does.
-    normal = command_words(_tokens(segment))
+    # The lexer's words: quoting, redirections, wrappers, assignments, any
+    # path to git and its global options are read as shell_segments does.
+    normal = git_command(segment)
     if normal is None:
         return None
     assignments, argv = normal

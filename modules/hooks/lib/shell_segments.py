@@ -95,6 +95,8 @@ __all__ = [
     "command_words",
     "git_subcommand",
     "hard_reset_mention",
+    "segment_words",
+    "git_command",
 ]
 
 _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
@@ -586,6 +588,52 @@ def hard_reset_mention(text: str) -> bool:
     return any("--hard" in m.group("rest") for m in _HARD_RESET_TEXT.finditer(text))
 
 
+# Commands that print, read or look up their arguments and never run them;
+# a `git` among their arguments is text (git_command).
+_MENTIONERS = frozenset(_READER_FLAGS) | frozenset({
+    "echo", "printf", "true", "false", ":", "test", "[", "man", "which",
+    "type", "whatis", "apropos", "help",
+})
+
+
+@functools.lru_cache(maxsize=512)
+def segment_words(segment: str) -> tuple:
+    """The lexer's words for one segment: each has `.value` (quotes removed;
+    None when it expands at run time), `.quoted` and `.text`. Empty when the
+    segment cannot be lexed (past a cap)."""
+    text = _join_continuations(segment or "")[0]
+    if len(text) > MAX_LENGTH:
+        return ()
+    lexer = _Lexer(text)
+    try:
+        lexer.run(0, None)
+    except _Capped:
+        return ()
+    return tuple(lexer.words[min(lexer.words)]) if lexer.words else ()
+
+
+def git_command(segment: str) -> tuple[list[str], list[str]] | None:
+    """(assignments, argv) of the git command a segment runs, argv[0] naming
+    git, from the lexer's words: quoting (`'git'`, `"g"it`) and redirections
+    never hide it. When command_words cannot read the front of the segment,
+    or finds a command other than git while a later word names git, argv
+    starts at the first word naming git, unless that command only prints or
+    reads its arguments (`echo git stash` names git, it does not run it).
+    None if no word names git."""
+    values = ["$" if w.value is None else w.value for w in segment_words(segment)]
+    normal = command_words(values)
+    if normal and normal[1]:
+        name = normal[1][0].rsplit("/", 1)[-1]
+        if name == "git":
+            return normal
+        if name in _MENTIONERS:
+            return None
+    for k, value in enumerate(values):
+        if value.rsplit("/", 1)[-1] == "git":
+            return (normal[0] if normal else []), values[k:]
+    return None
+
+
 def _runs_payload(words: list) -> bool:
     """True if the command runs one of its arguments as shell code, or its
     wrapper options cannot be read: eval, trap, watch, xargs, parallel, ssh,
@@ -874,6 +922,7 @@ class _Lexer:
         self.opaque: list[tuple[int, int]] = []
         self.ambiguous = False
         self.depth = 0
+        self.words: dict[int, list] = {}  # segment start -> its words
 
     def _enter(self) -> None:
         self.depth += 1
@@ -1116,6 +1165,7 @@ class _Lexer:
                 if text.split(None, 1)[0] == "case":
                     self.ambiguous = True  # case bodies are not segmented
                 words = _words(cur)
+                self.words.setdefault(start, words)
                 if _runs_payload(words) or not _quoted_ok(words):
                     self.ambiguous = True  # an argument may run as shell code
                 if fed:

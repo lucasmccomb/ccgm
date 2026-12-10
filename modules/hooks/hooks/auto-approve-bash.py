@@ -39,12 +39,13 @@ sys.path.append(str(Path(__file__).resolve().parent.parent / "lib"))
 import hook_utils  # noqa: E402
 from shell_segments import (  # noqa: E402
     advisory_decision,
-    command_words,
+    git_command,
     git_subcommand,
     hard_reset_mention,
     leading_assignments,
     policy_segments,
     segment_command,
+    segment_words,
 )
 
 # Settings file locations in precedence order (highest first)
@@ -171,24 +172,14 @@ def _git_branch_args(segment: str) -> list[str] | None:
     segment that merely mentions the string in a grep pattern or an echo —
     returns None.
     """
-    tokens = segment.split()
-    while tokens and "=" in tokens[0] and not tokens[0].startswith("-"):
-        tokens.pop(0)  # leading NAME=value assignments
-    if not tokens or tokens[0] != "git":
+    found = git_command(segment)  # the lexer's words, as every git check reads
+    if found is None:
         return None
-    i = 1
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok in ("-C", "-c"):
-            i += 2  # consumes its value
-            continue
-        if tok.startswith("--") or tok.startswith("-"):
-            i += 1
-            continue
-        break
-    if i >= len(tokens) or tokens[i] != "branch":
+    argv = found[1]
+    sub = git_subcommand(argv)
+    if sub is None or argv[sub[0]] != "branch":
         return None
-    return tokens[i + 1:]
+    return argv[sub[0] + 1:]
 
 
 def is_force_branch_delete(segment: str) -> bool:
@@ -259,15 +250,15 @@ def force_delete_segment(segment: str) -> tuple[str | None, str | None]:
 def _reset_hard_target(segment: str) -> str | None:
     """For a `git reset --hard` segment, its target ("" when bare), else None.
 
-    Reads the segment the way the lexer does (shell_segments.command_words):
+    Reads git's argv from the lexer's words (shell_segments.git_command):
     leading assignments and wrappers with their options are skipped, git may
     be any path, and git's global options are skipped, so `env X=1 git`,
     `sudo git`, `/usr/bin/git` and `git -C <path>` are all recognized.
     """
-    normal = command_words(segment.split())
-    if normal is None:
+    command = git_command(segment)
+    if command is None:
         return None
-    argv = normal[1]
+    argv = command[1]
     found = git_subcommand(argv)
     if found is None or argv[found[0]] != "reset":
         return None
@@ -301,7 +292,9 @@ def _smart_rule(segment: str) -> tuple[str | None, str | None]:
     if target is None:
         return (None, None)
     if target.startswith("origin/"):
-        if segment.split()[:2] == ["git", "reset"] and _REMOTE_REF.fullmatch(target):
+        words = segment_words(segment)
+        bare = [(w.text, w.quoted) for w in words[:2]] == [("git", False), ("reset", False)]
+        if bare and _REMOTE_REF.fullmatch(target):
             return ("allow", "git reset --hard to remote ref (safe)")
         return (None, None)
     return ("hard_block", _RESET_BLOCK_REASON)

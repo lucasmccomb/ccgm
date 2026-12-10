@@ -368,8 +368,8 @@ ONE_QUOTE = [
     *both_modes("gitcfg-config-env", "git --config-env=core.pager=P log", "feat", AT_LEAST_ASK, NOT_BLOCKED),
     *both_modes("gitcfg-exec-path", "git --exec-path=/tmp/x status", "feat", AT_LEAST_ASK, NOT_BLOCKED),
     *both_modes("quoted-lua-payload", "lua5.4 'os.execute(1)'", "feat", AT_LEAST_ASK, NOT_BLOCKED),
-    *both_modes("quoted-vim-payload", "vim -c '!git commit -m y'", "main", AT_LEAST_ASK, NOT_BLOCKED),
-    *both_modes("quoted-gdb-payload", "gdb -ex 'shell git commit -m y'", "main", AT_LEAST_ASK, NOT_BLOCKED),
+    *both_modes("quoted-vim-payload", "vim -c '!git commit -m y'", "main", "deny", "deny"),
+    *both_modes("quoted-gdb-payload", "gdb -ex 'shell git commit -m y'", "main", "deny", "deny"),
     row("onequote-commit-message-ok", "git commit -m '#1217: a; b'", "feat", ("allow", "ask", "pass")),
     row("onequote-echo-ok", "echo 'hello world'", "feat", "allow"),
     row("onequote-echo-redirect-fd", "echo 'x' >&3", "feat", AT_LEAST_ASK),
@@ -479,6 +479,27 @@ ROUND21 = [
     *both_modes("redir-wrapper-add-guard", ">x env git add .", "main", "deny", "deny", via="guard"),
     *both_modes("redir-first-origin-no-allow", '>x git reset --hard origin/main', "feat", ("allow", "ask", "deny"), ("allow", "ask", "deny")),
 ]
+# 22. Every hook reads git's argv from the lexer's words: quoting or a
+#     redirection never hides `git` or its subcommand.
+ROUND22 = [
+    *both_modes("quoted-git-commit-main", "'git' commit -m x", "main", "deny", "deny"),
+    *both_modes("split-quoted-git-commit-main", '"g"it commit -m x', "main", "deny", "deny"),
+    *both_modes("redir-git-commit-main", ">x git commit -m x", "main", "deny", "deny"),
+    *both_modes("alias-payload-commit-guard", "git -c alias.x='!git commit -m y' x", "main", "deny", "deny", via="guard"),
+    *both_modes("bash-c-add-guard", "bash -c 'git add .'", "main", "deny", "deny", via="guard"),
+    *both_modes("eval-add-guard", "eval 'git add .'", "main", "deny", "deny", via="guard"),
+    *both_modes("quoted-git-force-delete", "'git' branch -D feat-x", "feat", "deny", "deny", via="dispatch"),
+    *both_modes("quoted-branch-force-delete", "git 'branch' -D feat-x", "feat", "deny", "deny", via="dispatch"),
+    *both_modes("redir-force-delete", ">x git branch -D feat-x", "feat", "deny", "deny", via="dispatch"),
+    *both_modes("quoted-git-reset", "'git' reset --hard HEAD~1", "feat", "deny", "deny"),
+    *both_modes("quoted-git-commit-main-guard", "'git' commit -m x", "main", "deny", "deny", via="guard"),
+    *both_modes("split-quoted-git-commit-main-guard", '"g"it commit -m x', "main", "deny", "deny", via="guard"),
+    *both_modes("redir-git-commit-main-guard", ">x git commit -m x", "main", "deny", "deny", via="guard"),
+    *both_modes("quoted-git-commit-main-dispatch", "'git' commit -m x", "main", "deny", "deny", via="dispatch"),
+    *both_modes("quoted-git-add-main", "'git' add .", "main", "deny", "deny", via="guard"),
+    *both_modes("quoted-subcommand-add-main", "git 'add' .", "main", "deny", "deny", via="guard"),
+    *both_modes("redir-quoted-target-add-main", '> "x y" git add .', "main", "deny", "deny", via="guard"),
+]
 # Each hook call in a CAPS row must finish inside this bound (seconds).
 HOOK_BOUND = 1.0
 # Lexer-level shapes; each must return within the wall-clock bound.
@@ -575,6 +596,9 @@ class Test01AdversarialRows(tc.TableCase):
                 with self.subTest(cmd=cmd, mode=mode, hook=script.name):
                     self.assertNotEqual(emitted(script, cmd, mode), "allow")
 
+    def test_round22_rows(self):
+        self.check_rows(ROUND22)
+
     def test_one_quote_parser_and_git_config(self):
         self.check_rows(ONE_QUOTE)
 
@@ -621,6 +645,17 @@ class Test02Lexer(unittest.TestCase):
         self.assertEqual(self.mod.split_segments('echo x # n \\\ngit status'), ['echo x', 'git status'])
         self.assertFalse(self.mod.segment_command('git status \\\n--short')[1])
         self.assertTrue(self.mod.segment_command("echo 'a\\\nb'")[1])
+
+    def test_git_command_reads_lexer_words(self):
+        gc = self.mod.git_command
+        self.assertEqual(gc("'git' commit -m x"), ([], ["git", "commit", "-m", "x"]))
+        self.assertEqual(gc('"g"it add .'), ([], ["git", "add", "."]))
+        self.assertEqual(gc('> "x y" git add .'), ([], ["git", "add", "."]))
+        self.assertEqual(gc("A=1 sudo git push"), (["A=1"], ["git", "push"]))
+        self.assertEqual(gc("caffeinate git push --force"), ([], ["git", "push", "--force"]))
+        self.assertIsNone(gc("echo git stash"))
+        self.assertIsNone(gc("grep -n git notes.txt"))
+        self.assertIsNone(gc("ls -la"))
 
     def test_shell_heredoc_and_leading_redirections(self):
         for cmd in ('bash <<<ls', 'bash <<< ls', 'sh <<EOF\nls\nEOF', 'source <<<x', '. <<<x',
