@@ -283,13 +283,29 @@ def lint_errors(spec):
                         or not all(isinstance(n, str) and n for n in names)):
                     errors.append(f"allowed_dependencies: {path!r} must list at least one "
                                   "dependency name")
+    if "allowed_lockfiles" in spec:
+        locks = spec["allowed_lockfiles"]
+        if not isinstance(locks, list) or not locks:
+            errors.append("allowed_lockfiles must be a non-empty list of repo-relative lockfile paths")
+        else:
+            for path in locks:
+                if not isinstance(path, str) or not path:
+                    errors.append(f"allowed_lockfiles: {path!r} must be a non-empty string")
+                elif path.startswith("/") or ".." in path.split("/"):
+                    errors.append(f"allowed_lockfiles: {path!r} must be repo-relative without '..'")
+                elif not LOCKFILE.match(path.rsplit("/", 1)[-1]):
+                    errors.append(f"allowed_lockfiles: {path!r} is not a lockfile")
     return errors
 
 
 def lint_warnings(spec):
     if not isinstance(spec, dict) or not isinstance(spec.get("criteria"), list):
         return []
-    return [f"{c.get('id')}: rubric-only criterion stays incomplete, so the receipt cannot "
+    locks = spec.get("allowed_lockfiles")
+    unread = [f"allowed_lockfiles: {p} has no parser here, so any change to it is still "
+              "weakening" for p in (locks if isinstance(locks, list) else [])
+              if isinstance(p, str) and p.rsplit("/", 1)[-1].lower() not in PARSED_LOCKFILES]
+    return unread + [f"{c.get('id')}: rubric-only criterion stays incomplete, so the receipt cannot "
             "verify until judge verdicts are wired in"
             for c in spec["criteria"] if isinstance(c, dict) and "verify" not in c and "rubric" in c]
 
@@ -752,6 +768,232 @@ def dependency_change_ok(root, base, head, path, names):
     return True
 
 
+# --- lockfiles -------------------------------------------------------------------
+# A setup command (npm ci, uv sync) installs what a lockfile pins, so a lockfile
+# change can swap the runner. Every lockfile change is weakening unless the
+# spec at the launch base lists the file in allowed_lockfiles and the change
+# passes lockfile_change_problem().
+LOCKFILE = re.compile(
+    r"^(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb|bun\.lock"
+    r"|poetry\.lock|uv\.lock|pipfile\.lock|requirements.*\.txt|constraints.*\.txt)$", re.IGNORECASE)
+# Formats read here, by stdlib parsers and the yarn v1 reader below. Every other
+# lockfile (bun, pnpm, Pipfile.lock, requirements and constraints files) is
+# weakening on any change, listed or not.
+PARSED_LOCKFILES = {"package-lock.json": "npm", "npm-shrinkwrap.json": "npm", "yarn.lock": "yarn",
+                    "uv.lock": "uv", "poetry.lock": "poetry"}
+# Test-runner packages and their plugins. No lockfile change may touch one.
+RUNNER_NPM = re.compile(
+    r"^(@jest/.*|@vitest/.*|@mochajs/.*|@ava/.*|@types/(jest|mocha)"
+    r"|(jest|vitest|mocha|ava|karma|jasmine)(-.*)?|.*-jest|.*-vitest)$")
+RUNNER_PY = re.compile(r"^(pytest|pytest-.*|pluggy|nose|nose2|iniconfig)$")
+NPM_REGISTRIES = ("https://registry.npmjs.org/", "https://registry.yarnpkg.com/")
+PYPI_INDEX = "https://pypi.org/simple"
+PYPI_FILES = "https://files.pythonhosted.org/"
+
+
+class LockfileError(ValueError):
+    """The lockfile cannot be read, or pins something the rules never allow."""
+
+
+def npm_packages(data):
+    """{name: {identity}} and {name: {dependency names}} from a lockfileVersion 2 or 3 file."""
+    doc = json.loads(data)
+    if not isinstance(doc, dict) or doc.get("lockfileVersion") not in (2, 3):
+        raise LockfileError("only lockfileVersion 2 and 3 are read")
+    packages = doc.get("packages")
+    if not isinstance(packages, dict):
+        raise LockfileError("no packages table")
+    ids, graph = {}, {}
+    for key, entry in packages.items():
+        if "node_modules/" not in key:
+            continue  # the root project and workspace folders; their manifests are checked
+        if not isinstance(entry, dict):
+            raise LockfileError(f"{key} is not a table")
+        name = entry.get("name") or key.rsplit("node_modules/", 1)[1]
+        resolved = entry.get("resolved")
+        if entry.get("link"):
+            ident = ("link", resolved)
+        else:
+            if not (isinstance(resolved, str) and resolved.startswith(NPM_REGISTRIES)):
+                raise LockfileError(f"{name} resolves outside the default registry: {resolved}")
+            ident = (entry.get("version"), resolved, entry.get("integrity"))
+        ids.setdefault(name, set()).add(json.dumps(ident))
+        deps = graph.setdefault(name, set())
+        for table in ("dependencies", "optionalDependencies", "peerDependencies"):
+            deps.update((entry.get(table) or {}).keys())
+    return ids, graph
+
+
+def _yarn_unquote(text):
+    text = text.strip()
+    return text[1:-1] if len(text) >= 2 and text[0] == text[-1] == '"' else text
+
+
+def yarn_packages(data):
+    """The same maps from a yarn v1 lockfile.
+
+    The reader knows only the v1 shape: an entry header at column 0
+    (`"name@range", "name@range2":`), fields at two spaces, and dependency
+    blocks at four. Any other line makes the file unreadable, which also
+    refuses a yarn 2+ (YAML) lockfile."""
+    lines = data.decode("utf-8").splitlines()
+    if not any(l.strip() == "# yarn lockfile v1" for l in lines[:3]):
+        raise LockfileError("not a yarn v1 lockfile")
+    ids, graph = {}, {}
+    name, fields, block = None, None, None
+
+    def close():
+        if name is None:
+            return
+        resolved = fields.get("resolved")
+        if not (resolved and resolved.startswith(NPM_REGISTRIES)):
+            raise LockfileError(f"{name} resolves outside the default registry: {resolved}")
+        ids.setdefault(name, set()).add(json.dumps(
+            (fields.get("version"), resolved, fields.get("integrity"))))
+
+    for line in lines:
+        if not line.strip() or line.startswith("#"):
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        body = line.strip()
+        if indent == 0:
+            close()
+            if not body.endswith(":"):
+                raise LockfileError(f"unexpected line: {body}")
+            names = set()
+            for spec in body[:-1].split(","):
+                spec = _yarn_unquote(spec)
+                at = spec.rfind("@")
+                if at <= 0:
+                    raise LockfileError(f"unexpected entry: {spec}")
+                names.add(spec[:at])
+            if len(names) != 1:
+                raise LockfileError(f"one entry names two packages: {body}")
+            name, fields, block = names.pop(), {}, None
+            graph.setdefault(name, set())
+        elif name is None:
+            raise LockfileError(f"field outside an entry: {body}")
+        elif indent == 2 and body.endswith(":"):
+            block = body[:-1]
+            if block not in ("dependencies", "optionalDependencies"):
+                raise LockfileError(f"unexpected block: {block}")
+        elif indent == 2:
+            block = None
+            key, _, value = body.partition(" ")
+            fields[key] = _yarn_unquote(value)
+        elif indent == 4 and block:
+            graph[name].add(_yarn_unquote(body.partition(" ")[0]))
+        else:
+            raise LockfileError(f"unexpected line: {body}")
+    close()
+    return ids, graph
+
+
+def uv_packages(data):
+    import tomllib
+    doc = tomllib.loads(data.decode("utf-8"))
+    entries = doc.get("package")
+    if not isinstance(entries, list):
+        raise LockfileError("no [[package]] entries")
+    ids, graph = {}, {}
+    for e in entries:
+        if not isinstance(e, dict) or not isinstance(e.get("name"), str):
+            raise LockfileError("malformed [[package]] entry")
+        name, source = py_name(e["name"]), e.get("source") or {}
+        deps = graph.setdefault(name, set())
+        lists = [e.get("dependencies") or []]
+        for table in ("optional-dependencies", "dev-dependencies"):
+            lists += list((e.get(table) or {}).values())
+        for lst in lists:
+            deps.update(py_name(d["name"]) for d in lst if isinstance(d, dict) and "name" in d)
+        if set(source) & {"editable", "virtual"}:
+            continue  # the project or a workspace member; its manifest is checked
+        if source != {"registry": PYPI_INDEX}:
+            raise LockfileError(f"{name} comes from outside the default index: {source}")
+        files = [e.get("sdist") or {}] + list(e.get("wheels") or [])
+        for f in files:
+            url = f.get("url") if isinstance(f, dict) else None
+            if url is not None and not url.startswith(PYPI_FILES):
+                raise LockfileError(f"{name} downloads from outside the default index: {url}")
+        ids.setdefault(name, set()).add(json.dumps(
+            [e.get("version"), e.get("sdist"), e.get("wheels")], sort_keys=True))
+    return ids, graph
+
+
+def poetry_packages(data):
+    import tomllib
+    doc = tomllib.loads(data.decode("utf-8"))
+    entries = doc.get("package")
+    if not isinstance(entries, list):
+        raise LockfileError("no [[package]] entries")
+    ids, graph = {}, {}
+    for e in entries:
+        if not isinstance(e, dict) or not isinstance(e.get("name"), str):
+            raise LockfileError("malformed [[package]] entry")
+        name = py_name(e["name"])
+        if "source" in e:
+            raise LockfileError(f"{name} comes from outside the default index: {e['source']}")
+        graph.setdefault(name, set()).update(py_name(d) for d in (e.get("dependencies") or {}))
+        ids.setdefault(name, set()).add(json.dumps(
+            [e.get("version"), e.get("files")], sort_keys=True))
+    return ids, graph
+
+
+LOCK_READERS = {"npm": npm_packages, "yarn": yarn_packages, "uv": uv_packages,
+                "poetry": poetry_packages}
+
+
+def allowed_names(allowed, kind):
+    """Names in allowed_dependencies for the lockfile's ecosystem."""
+    manifest = "package.json" if kind in ("npm", "yarn") else "pyproject.toml"
+    names = set()
+    for path, listed in (allowed or {}).items():
+        if path.rsplit("/", 1)[-1].lower() == manifest and isinstance(listed, list):
+            names.update(n if manifest == "package.json" else py_name(n)
+                         for n in listed if isinstance(n, str))
+    return names
+
+
+def lockfile_change_problem(root, base, head, path, allowed):
+    """Why a listed lockfile's change is weakening, or None when it is allowed.
+
+    Only names in allowed_dependencies and new packages reachable from them
+    may change; no runner package may change; every package must come from
+    the default registry."""
+    kind = PARSED_LOCKFILES.get(path.rsplit("/", 1)[-1].lower())
+    if kind is None:
+        return "no parser for this format"
+    reader = LOCK_READERS[kind]
+    old_data, new_data = show_blob(root, base, path), show_blob(root, head, path)
+    if new_data is None:
+        return "deleted"
+    try:
+        old_ids, _ = reader(old_data) if old_data is not None else ({}, {})
+        new_ids, graph = reader(new_data)
+    except (LockfileError, ValueError, UnicodeDecodeError, KeyError, TypeError,
+            AttributeError) as e:
+        return f"cannot be read ({e})"
+    runner = RUNNER_NPM if kind in ("npm", "yarn") else RUNNER_PY
+    roots = allowed_names(allowed, kind)
+    reachable, todo = set(), [n for n in roots if n in graph]
+    while todo:
+        n = todo.pop()
+        if n not in reachable:
+            reachable.add(n)
+            todo.extend(graph.get(n, ()))
+    for name in sorted(set(old_ids) | set(new_ids)):
+        if old_ids.get(name) == new_ids.get(name):
+            continue
+        if runner.match(name):
+            return f"changes runner package {name}"
+        if name in roots and name in new_ids:
+            continue
+        if name not in old_ids and name in reachable:
+            continue  # a new transitive package of an allowed dependency
+        return f"changes {name}, which is neither allowed nor new under an allowed dependency"
+    return None
+
+
 # Top-level module or package names a test runner imports by name. A file or
 # directory with one of these names at the repo root can stand in for the runner.
 RUNNER_MODULES = {"pytest", "_pytest", "pluggy", "unittest", "nose", "nose2", "jest", "mocha",
@@ -775,15 +1017,19 @@ def shadows_runner(path):
     return parts[0].split(".", 1)[0] in RUNNER_MODULES
 
 
-def weakening(root, base, head, protected=(), allowed=None):
+def weakening(root, base, head, protected=(), allowed=None, lockfiles=None):
     """Deleted test files, changed runner config, and added skip/only/xfail markers.
 
     allowed is the spec's allowed_dependencies, {path: [names]}, taken from
     the spec at the launch base only: in a listed file, the listed names may
     be added or changed in the dependency tables and nothing else may change.
-    Its added lines are still scanned like any test file's."""
+    Its added lines are still scanned like any test file's.
+
+    lockfiles is the spec's allowed_lockfiles, also from the launch base: a
+    lockfile not listed there may not change at all."""
     found = []
     protected = set(protected)
+    listed_locks = {p.lower() for p in (lockfiles or []) if isinstance(p, str)}
     allowed = {k.lower(): v for k, v in (allowed or {}).items()}
     # -z output is "STATUS\0PATH\0" pairs (no renames, so one path each).
     fields = git_raw(*DIFF, "-z", "--name-status", base, head, cwd=root).split("\0")
@@ -793,6 +1039,14 @@ def weakening(root, base, head, protected=(), allowed=None):
         name = path.rsplit("/", 1)[-1]
         if path not in protected and name.lower() == ".gitattributes":
             found.append(f"changed git attributes: {path}")
+            continue
+        if path not in protected and LOCKFILE.match(name):
+            if path.lower() not in listed_locks:
+                found.append(f"changed lockfile: {path} (not in allowed_lockfiles)")
+            else:
+                why = lockfile_change_problem(root, base, head, path, allowed)
+                if why:
+                    found.append(f"changed lockfile: {path} ({why})")
             continue
         if (path not in protected and RUNNER_CONFIG.match(name)
                 and not (path.lower() in allowed
@@ -1162,7 +1416,8 @@ def cmd_run(args):
         setup = run_criteria(spec, tree, args.timeout, env, cleared, logs, commands, results)
 
     changed = protected_diff(root, base, head, protected)
-    weak = weakening(root, base, head, changed, spec.get("allowed_dependencies"))
+    weak = weakening(root, base, head, changed, spec.get("allowed_dependencies"),
+                     spec.get("allowed_lockfiles"))
     if weak:
         for row in results:
             if row["result"] == "pass":
@@ -1292,7 +1547,8 @@ def receipt_problems(unit, expected_base, expected_spec):
     changed = protected_diff(root, base, head, protected)
     for p in changed:
         problems.append(f"protected path changed since launch: {p}")
-    problems.extend(weakening(root, base, head, changed, spec.get("allowed_dependencies")))
+    problems.extend(weakening(root, base, head, changed, spec.get("allowed_dependencies"),
+                              spec.get("allowed_lockfiles")))
     if spec.get("setup"):
         problems.extend(setup_problems(spec["setup"], receipt.get("setup"), folder))
 

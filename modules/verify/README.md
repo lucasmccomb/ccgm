@@ -40,6 +40,7 @@ Two optional fields serve projects with installed dependencies:
 
 - `setup`: a command that `run` and `red-proof` run in the fresh worktree before the criteria, such as `npm ci` or `uv sync --frozen`. A committed lockfile keeps it reproducible. Its output goes in `logs/setup.log`, hashed in the receipt, and the checker requires its exit to be 0.
 - `allowed_dependencies`: the dependency names the branch may add or change, per `package.json` or `pyproject.toml`. See "Allowed dependencies" below.
+- `allowed_lockfiles`: the lockfiles the branch may change to match those dependencies. See "Allowed lockfiles" below.
 
 Both come from the spec at the launch base only. A branch that adds them to its own spec only changes the protected spec file.
 
@@ -52,6 +53,18 @@ Both come from the spec at the launch base only. A branch that adds them to its 
 - **Python values.** A PEP 508 name with plain extras and at least one version specifier. A direct reference (`name @ url`) never matches. A Poetry entry is a version constraint or a table with `version` and plain keys only, never `path`, `git` or `url`. Optional groups are matched by name, and the set of group names must not change. Two names that normalize alike in one table, at base or HEAD, make the change weakening.
 
 A name that is not listed is weakening, so a new test-runner plugin needs the planner to list it. `run` also sets `PYTEST_DISABLE_PLUGIN_AUTOLOAD=1`, so an installed pytest plugin loads only when a command names it with `-p`.
+
+### Allowed lockfiles
+
+A setup command such as `npm ci` or `uv sync` installs what a lockfile pins, so a lockfile change can swap the runner. Lockfiles are `package-lock.json`, `npm-shrinkwrap.json`, `yarn.lock`, `pnpm-lock.yaml`, `bun.lockb`, `bun.lock`, `poetry.lock`, `uv.lock`, `Pipfile.lock`, `requirements*.txt` and `constraints*.txt`, in any directory. A change to one is weakening unless the spec at the launch base lists its path in `allowed_lockfiles`.
+
+A listed lockfile is parsed at base and HEAD, and its change must pass three rules:
+
+- **Names.** Only a name in `allowed_dependencies` may change. A package may also be added when it is absent at base and reachable from an allowed name in the new lockfile. Any other added, changed or removed package is weakening.
+- **Runners.** No test-runner package may change, even an allowed or new one. That covers `jest`, `vitest`, `mocha`, `ava`, `karma`, `jasmine` and their `-*` plugins, `@jest/*`, `@vitest/*`, `*-jest`, `pytest`, `pytest-*`, `pluggy`, `nose` and `iniconfig`.
+- **Registry.** Every package must come from the default registry. For npm and yarn, `resolved` must start with `https://registry.npmjs.org/` or `https://registry.yarnpkg.com/`. For uv, `source` must be `https://pypi.org/simple` and file URLs must start with `https://files.pythonhosted.org/`. A `poetry.lock` entry may not have a `source` table.
+
+The parsed formats are npm lockfile versions 2 and 3, yarn v1, `uv.lock` and `poetry.lock`. They use the standard library and a small yarn v1 reader. Any other lockfile, `pnpm-lock.yaml` included, has no parser here, so a change to it is weakening even when listed. So is a listed file that fails to parse. Lint warns when `allowed_lockfiles` lists one of those.
 
 ### Flags that name files
 
@@ -86,6 +99,7 @@ It then sets `PYTHONNOUSERSITE=1`, so a `.pth` file in the user's own site direc
 - an added skip, only or xfail form in a test file: `@pytest.mark.skip`, `pytestmark = pytest.mark.skip`, `@unittest.skip*`, `raise SkipTest`, `pytest.importorskip`, `self.skipTest`, a `skip` imported and then used as a decorator, `it.only`, `describe.skip`, `xit`, `t.Skip`, `#[ignore]`, and bats `skip`;
 - any change, in any directory, to a file that can configure a test runner: `package.json`, `conftest.py`, every `.ini`, `.toml`, `.cfg` and `.conf` file, and any `*.config.*`, `.mocharc*`, `vitest.workspace*`, `karma.*` or `karma-*`, or `ava.*` file. The whole file counts, not one key or section, so an unrelated `package.json` or `.ini` edit is flagged too. To let the builder add a dependency, name it in `allowed_dependencies`. To forbid any change, list the file in `protected_paths`.
 - any change to a `.gitattributes` file, at any depth;
+- any change to a lockfile, unless "Allowed lockfiles" above allows it;
 - an added or changed file that can shadow a runner or run at its startup. A root entry matches when the part of its name before the first dot names a runner, whatever the extension: `pytest.py`, `pytest.cpython-312-darwin.so`, `pytest.pyd`, `pytest/`, `_pytest/`, `jest.js`, `mocha/`. In any directory, so do `sitecustomize.py`, `usercustomize.py`, `*.pth`, `.npmrc`, `.yarnrc*`, `.pnpmfile.cjs`, `.pnp.cjs`, `.pnp.js`, `.pnp.loader.mjs`, `.pnp.data.json`, `bunfig.toml` and `.bunfig.toml`. So does anything under `node_modules/` or `.yarn/`.
 
 Test-file names, config names and protected paths match regardless of case, so `Conftest.py`, `PyTest.INI`, `Test_Foo.py` and a command's `-c Runner/A.yml` against a committed `runner/a.yml` all count on a case-insensitive filesystem.
