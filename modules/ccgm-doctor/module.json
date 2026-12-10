@@ -8,6 +8,7 @@
   "files": {
     "bin/ccgm-doctor": { "target": "bin/ccgm-doctor", "type": "script", "template": false },
     "lib/doctor.py": { "target": "lib/doctor.py", "type": "lib", "template": false },
+    "checks/settings_drift.py": { "target": "checks/settings_drift.py", "type": "lib", "template": false },
     "evals/routing.json": { "target": "evals/routing.json", "type": "doc", "template": false }
   },
   "tags": ["audit", "health-check", "resolver", "reachability", "evals"],

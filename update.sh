@@ -297,24 +297,42 @@ _migrate_legacy_mcp_json() {
 }
 
 # ============================================================
-# --prune is accepted and does nothing until Epic 2 (module pruning) lands.
-# tools/run/wave-gate.sh already passes it; say so instead of ignoring it.
+# --prune: re-run the installer with the recorded preset, scope and link mode,
+# without prompting. Re-running the installer prunes hook registrations CCGM
+# owns that no installed module declares and collapses duplicates (see
+# prune_settings_hooks in lib/merge.sh). tools/run/wave-gate.sh passes it.
 # ============================================================
-_note_prune_flag() {
-  local arg
-  for arg in "$@"; do
-    if [ "$arg" = "--prune" ]; then
-      ui_info "Note: --prune does nothing yet; module pruning is not built."
-      return 0
+PRUNE=false
+
+_prune_reinstall() {
+  local manifest="${HOME}/.claude/.ccgm-manifest.json"
+  if [ ! -f "$manifest" ] || ! command -v jq &>/dev/null; then
+    ui_warn "--prune needs jq and an install manifest ($manifest); nothing pruned."
+    return 0
+  fi
+
+  ui_header "Prune"
+  local args=("--preset" "$(jq -r '.preset // "custom"' "$manifest")" "--scope" "$(jq -r '.scope // "global"' "$manifest")")
+  [ "$(jq -r '.linkMode // false' "$manifest")" = "true" ] && args+=("--link")
+  ui_info "Re-running the installer: ${args[*]}"
+  # Carry the answers the last install recorded, so no prompt is needed.
+  local env_file="${HOME}/.claude/.ccgm.env" key
+  for key in CCGM_USERNAME CCGM_CODE_DIR CCGM_TIMEZONE; do
+    if [ -f "$env_file" ] && [ -z "${!key:-}" ]; then
+      export "$key=$(sed -n "s/^${key}=//p" "$env_file" | head -1)"
     fi
   done
+  CCGM_NON_INTERACTIVE=1 bash "${CCGM_ROOT}/start.sh" "${args[@]}" < /dev/null
 }
 
 # ============================================================
 # Main
 # ============================================================
 main() {
-  _note_prune_flag "$@"
+  local arg
+  for arg in "$@"; do
+    [ "$arg" = "--prune" ] && PRUNE=true
+  done
 
   # Step 0: Migrate legacy MCP config if present (idempotent; skips on empty)
   _migrate_legacy_mcp_json
@@ -350,6 +368,7 @@ main() {
     ui_success "CCGM is up to date!"
     echo ""
     _check_installed_drift
+    [ "$PRUNE" = true ] && _prune_reinstall
     exit 0
   fi
 
@@ -427,7 +446,11 @@ main() {
   fi
 
   # Step 4: Re-run installer
-  _offer_reinstall
+  if [ "$PRUNE" = true ]; then
+    _prune_reinstall
+  else
+    _offer_reinstall
+  fi
 }
 
 # Only run main when executed directly (./update.sh, bash update.sh) - not

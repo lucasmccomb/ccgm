@@ -56,8 +56,14 @@ merge_settings() {
 
     # Identity of one hook entry within its event: matcher + command (or the
     # whole entry when it has no command, e.g. prompt hooks or bare strings).
+    # A script under .claude/hooks counts once however the command spells it
+    # ("python3 $HOME/.claude/hooks/x.py" and "$HOME/.claude/hooks/x.py").
     def hook_key($m):
-      (if type == "object" then (.command // tojson) else tostring end)
+      (if type == "object" then
+         ((.command // null) as $c
+          | (try ($c | capture("/\\.claude/hooks/(?<r>[A-Za-z0-9_.@+-]+(/[A-Za-z0-9_.@+-]+)*)") | .r) catch null)
+          // $c // tojson)
+       else tostring end)
       | $m + "\u0001" + .;
 
     # Drop any hook entry whose (matcher, command) already appeared in an
@@ -130,6 +136,100 @@ merge_settings() {
   fi
 
   echo "$merged" | jq '.' > "$target"
+}
+
+# --- Prune CCGM-owned hook registrations no installed module declares ---
+# Usage: prune_settings_hooks "/settings.json" "$claude_dir" "$ccgm_root" "$manifest" module...
+# Run after the install plan has merged every module. $manifest is the install
+# manifest from BEFORE this run (it lists the files the last install wrote).
+#
+# A live hook is CCGM's when its script sits under <claude_dir>/hooks and
+# either is a symlink into $ccgm_root (live or dangling: a link that once
+# resolved there counts) or is named in the manifest files[]. Everything else
+# is foreign and is never removed.
+# A CCGM hook is stale when no listed module's settings partial declares the
+# same (event, matcher, script). Duplicate (event, matcher, script)
+# registrations collapse to the first. Deny entries that match no real
+# command (SQL keywords) are dropped.
+prune_settings_hooks() {
+  local target="$1" claude_dir="$2" ccgm_root="$3" manifest="$4"
+  shift 4
+
+  _require_jq || return 1
+  [ -f "$target" ] || return 0
+  jq empty "$target" 2>/dev/null || return 0
+
+  # Declared hooks: every settings merge source of every installed module.
+  local partials=() mod mjson src
+  for mod in "$@"; do
+    mjson="$ccgm_root/modules/$mod/module.json"
+    [ -f "$mjson" ] || continue
+    while IFS= read -r src; do
+      [ -f "$ccgm_root/modules/$mod/$src" ] && partials+=("$ccgm_root/modules/$mod/$src")
+    done < <(jq -r '.files // {} | to_entries[] | select(.value.merge == true and .value.target == "settings.json") | .key' "$mjson" 2>/dev/null)
+  done
+  local declared='[]'
+  if [ ${#partials[@]} -gt 0 ]; then
+    declared=$(jq -s -c '[.[] | .hooks // {} | to_entries[] | .key as $e | .value[]? | (.matcher // "") as $m
+      | .hooks[]? | select(type == "object")
+      | (try ((.command // "") | capture("/\\.claude/hooks/(?<r>[A-Za-z0-9_.@+-]+(/[A-Za-z0-9_.@+-]+)*)") | .r) catch null) as $r
+      | select($r != null) | [$e, $m, $r]]' "${partials[@]}" 2>/dev/null) || declared='[]'
+  fi
+
+  # Live scripts under the hooks dir, then the subset CCGM owns.
+  local root_phys
+  root_phys=$(cd -P "$ccgm_root" 2>/dev/null && pwd -P) || root_phys="$ccgm_root"
+  local owned='[]' rel f link dir
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    f="$claude_dir/hooks/$rel"
+    if [ -L "$f" ]; then
+      link=$(readlink "$f")
+      case "$link" in /*) ;; *) link="$(dirname "$f")/$link" ;; esac
+      dir=$(cd -P "$(dirname "$link")" 2>/dev/null && pwd -P) || dir=""
+      case "$link" in "$ccgm_root"/*|"$root_phys"/*) owned=$(jq -c --arg r "$rel" '. + [$r]' <<<"$owned"); continue ;; esac
+      case "$dir/" in "$ccgm_root"/*|"$root_phys"/*) owned=$(jq -c --arg r "$rel" '. + [$r]' <<<"$owned"); continue ;; esac
+    fi
+    if [ -f "$manifest" ] && jq -e --arg f "$f" '(.files // []) | index($f) != null' "$manifest" >/dev/null 2>&1; then
+      owned=$(jq -c --arg r "$rel" '. + [$r]' <<<"$owned")
+    fi
+  done < <(jq -r '[.hooks // {} | .[]? | .[]? | .hooks[]? | select(type == "object")
+      | (try ((.command // "") | capture("/\\.claude/hooks/(?<r>[A-Za-z0-9_.@+-]+(/[A-Za-z0-9_.@+-]+)*)") | .r) catch null) | select(. != null)] | unique[]' "$target" 2>/dev/null)
+
+  local result
+  result=$(jq --argjson declared "$declared" --argjson owned "$owned" '
+    def rel: ((try ((.command // "") | capture("/\\.claude/hooks/(?<r>[A-Za-z0-9_.@+-]+(/[A-Za-z0-9_.@+-]+)*)") | .r) catch null) // null);
+    def hook_id: if type == "object" then (rel // .command // tojson) else tostring end;
+    if (.hooks | type) == "object" then
+      .hooks |= with_entries(
+        .key as $e
+        | .value |= (
+            reduce .[] as $g ({seen: {}, out: []};
+              . as $st
+              | ($g.matcher // "") as $m
+              | (($g.hooks // []) | reduce .[] as $h ({s: $st.seen, l: []};
+                  ($h | if type == "object" then rel else null end) as $r
+                  | ([$e, $m, ($h | hook_id)] | tojson) as $k
+                  | if ($r != null and ($owned | any(. == $r)) and (($declared | any(. == [$e, $m, $r])) | not)) then .
+                    elif .s[$k] then .
+                    else {s: (.s + {($k): true}), l: (.l + [$h])} end)) as $r2
+              | {seen: $r2.s,
+                 out: (if ($r2.l | length) > 0 then $st.out + [($g | .hooks = $r2.l)] else $st.out end)})
+            | .out))
+      | .hooks |= with_entries(select((.value | length) > 0))
+    else . end
+    | if (.permissions.deny | type) == "array"
+      then .permissions.deny -= ["Bash(DROP:*)", "Bash(TRUNCATE:*)", "Bash(DELETE FROM:*)"]
+      else . end
+  ' "$target" 2>/dev/null)
+
+  if [ -z "$result" ]; then
+    echo "ERROR: Prune failed for $target" >&2
+    return 1
+  fi
+  if [ "$(jq -c . "$target")" != "$(jq -c . <<<"$result")" ]; then
+    echo "$result" | jq '.' > "$target"
+  fi
 }
 
 # --- Record a CCGM-contributed merge partial as a sidecar ---

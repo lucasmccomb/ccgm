@@ -1232,6 +1232,15 @@ main() {
     INSTALLED_FILES+=("$target")
   done
 
+  # Re-running the installer is the update step: drop hook registrations CCGM
+  # wrote that no installed module declares, and collapse duplicates. The
+  # manifest on disk still lists the previous install's files; Step 12 rewrites it.
+  if [ "$install_global" = true ] && [ "$has_jq" = true ] && [ -f "${global_dir}/settings.json" ]; then
+    prune_settings_hooks "${global_dir}/settings.json" "$global_dir" "$CCGM_ROOT" \
+      "${global_dir}/.ccgm-manifest.json" "${RESOLVED_MODULES[@]}" \
+      && ui_success "Pruned stale hook registrations: ${global_dir}/settings.json"
+  fi
+
   # --- Identity module: generate personalized files or print reminder ---
   local _identity_installed=false
   for mod in "${RESOLVED_MODULES[@]}"; do

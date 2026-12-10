@@ -1,4 +1,7 @@
 {
+  "env": {
+    "PATH": "__HOME__/.claude/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+  },
   "attribution": {
     "commit": "",
     "pr": "",
@@ -896,10 +899,7 @@
       "Bash(docker rm:*)",
       "Bash(docker rmi:*)",
       "Bash(docker system prune:*)",
-      "Bash(kubectl delete:*)",
-      "Bash(DROP:*)",
-      "Bash(TRUNCATE:*)",
-      "Bash(DELETE FROM:*)"
+      "Bash(kubectl delete:*)"
     ],
     "defaultMode": "__DEFAULT_MODE__"
   },
