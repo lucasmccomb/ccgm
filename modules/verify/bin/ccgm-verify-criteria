@@ -400,6 +400,14 @@ def command_paths(spec):
                 if v not in [f for f, _ in found]:
                     found.append((v, must))
 
+    walk_segments(spec, lambda words, nested: scan_segment(words, add, nested))
+    return found
+
+
+def walk_segments(spec, on_segment):
+    """Call on_segment(words, nested) for each simple command in the setup and
+    verify commands, then for the shell scripts it queues on nested, up to
+    4 levels deep. Raises ValueError when a command does not parse."""
     queue = [c["verify"]["cmd"] for c in spec.get("criteria") or []
              if isinstance(c, dict) and isinstance(c.get("verify"), dict)
              and isinstance(c["verify"].get("cmd"), str)]
@@ -414,12 +422,42 @@ def command_paths(spec):
             segment = []
             for tok in split_cmd(cmd) + [";"]:
                 if tok and set(tok) <= SEPARATORS:
-                    scan_segment(segment, add, nested)
+                    on_segment(segment, nested)
                     segment = []
                 else:
                     segment.append(tok)
         queue, depth = nested, depth + 1
-    return found
+
+
+def segment_programs(words):
+    """Every program name one simple command runs by name: the launchers that
+    wrap it, the program after them, and a python -m module."""
+    names, i = set(), 0
+    while i < len(words):
+        w = words[i]
+        name = w.rsplit("/", 1)[-1]
+        if "=" in w and not w.startswith("-") or w.startswith("-") or w.isdigit():
+            i += 1
+        elif name in LAUNCHERS or name in LAUNCHER_VERBS:
+            names.add(name)
+            i += 1
+        else:
+            names.add(name)
+            if re.match(r"^python[0-9.]*$", name) and i + 2 < len(words) and words[i + 1] == "-m":
+                names.add(words[i + 2])
+            break
+    return names
+
+
+def command_programs(spec):
+    """Program names the setup and verify commands run, nested shell scripts included."""
+    names = set()
+
+    def on_segment(words, nested):
+        names.update(segment_programs(words))
+        scan_segment(words, lambda *a: None, nested)
+    walk_segments(spec, on_segment)
+    return names
 
 
 def scan_shell_options(rest, add, nested):
@@ -509,6 +547,14 @@ def effective_protected(spec, rel):
         if p not in paths:
             paths.append(p)
     return paths
+
+
+def spec_programs(spec):
+    """command_programs(), failing closed: a command that does not parse raises Usage."""
+    try:
+        return command_programs(spec)
+    except ValueError as e:
+        raise Usage(f"a verify command does not parse, so the programs it runs are unknown: {e}")
 
 
 # --- launch record --------------------------------------------------------------
@@ -969,28 +1015,21 @@ def npm_reachable(locked, roots):
     return seen
 
 
-# Commands a test runner is started by. A lockfile entry may never declare a
-# bin with one of these names, whether or not a runner is locked.
-RUNNER_BINS = frozenset({"mocha", "_mocha", "jest", "vitest", "ava", "karma", "pytest",
-                         "py.test", "tap", "uvu", "node", "npm", "npx"})
-
-
-def npm_bin_name(key):
-    """The command name npm links for a bin key: `\` becomes `/`, then the
-    basename; empty, `.` and `..` link nothing and give None."""
-    name = posixpath.basename(key.replace("\\", "/"))
-    return None if name in ("", ".", "..") else name
+# Commands a test runner or its wrappers are started by. A lockfile entry may
+# never declare a bin with one of these names, nor one the spec's own setup or
+# verify commands run, whether or not a runner is locked.
+RUNNER_BINS = frozenset({"mocha", "_mocha", "jest", "vitest", "ava", "karma", "jasmine", "pytest",
+                         "py.test", "tap", "uvu", "node", "npm", "npx", "c8", "nyc", "ts-node",
+                         "tsx", "cross-env"})
+BIN_NAME = re.compile(r"[A-Za-z0-9._-]+")
 
 
 def npm_bin_names(name, entry):
+    """The bin keys an entry declares; a string bin is named after the package."""
     b = entry.get("bin")
     if isinstance(b, str):
-        keys = [name.rsplit("/", 1)[-1]]
-    elif isinstance(b, dict):
-        keys = list(b)
-    else:
-        return set()
-    return {n for k in keys if (n := npm_bin_name(k))}
+        return {name.rsplit("/", 1)[-1]}
+    return set(b) if isinstance(b, dict) else set()
 
 
 def npm_requirers(locked):
@@ -1006,7 +1045,7 @@ def npm_all_requires(entry):
     return {n for t in NPM_DEP_TABLES for n in (entry.get(t) or {})}
 
 
-def npm_problem(old, new, roots, runner):
+def npm_problem(old, new, roots, runner, reserved):
     """npm rules on top of the whole-entry comparison: runner ancestors,
     reachability, install scripts, bins and resolution changes."""
     old_keys, new_keys = set(old.entries), set(new.entries)
@@ -1022,16 +1061,16 @@ def npm_problem(old, new, roots, runner):
     for key in sorted(added):
         if key not in reachable:
             return f"adds {key}, which no allowed dependency reaches"
-    runner_bins = set(RUNNER_BINS).union(*[npm_bin_names(n, e) for n, e in old.entries.values()
-                                           if runner.match(n)])
+    runner_bins = set(RUNNER_BINS) | set(reserved)
+    runner_bins.update(*[npm_bin_names(n, e) for n, e in old.entries.values() if runner.match(n)])
     for key in sorted(differs & new_keys):
         name, entry = new.entries[key]
         if entry.get("hasInstallScript") and name not in roots:
             return f"{key} has an install script, and {name} is not an allowed dependency"
-        if isinstance(entry.get("bin"), dict):
-            bad = [k for k in entry["bin"] if "/" in k or "\\" in k]
-            if bad:
-                return f"{key} declares a bin with a path in its name: {bad[0]}"
+        bad = [k for k in npm_bin_names(name, entry)
+               if not BIN_NAME.fullmatch(k) or k in (".", "..")]
+        if bad:
+            return f"{key} declares a bin named {bad[0]!r}, outside [A-Za-z0-9._-]"
         clash = npm_bin_names(name, entry) & runner_bins
         if clash:
             return f"{key} declares the runner bin {', '.join(sorted(clash))}"
@@ -1150,7 +1189,7 @@ def root_change_problem(old, new, kind, roots):
     return None
 
 
-def lockfile_change_problem(root, base, head, path, allowed):
+def lockfile_change_problem(root, base, head, path, allowed, reserved=frozenset()):
     """Why a listed lockfile's change is weakening, or None when it is allowed.
 
     Whole entries are compared: npm by install path, uv and poetry by name.
@@ -1203,7 +1242,7 @@ def lockfile_change_problem(root, base, head, path, allowed):
                 return f"{key} has no integrity hash"
             if "bin" in entry and name not in roots:
                 return f"adds {key} with a bin, and {name} is not an allowed dependency"
-    return npm_problem(old, new, roots, runner) if kind == "npm" else None
+    return npm_problem(old, new, roots, runner, reserved) if kind == "npm" else None
 
 
 # Top-level module or package names a test runner imports by name. A file or
@@ -1229,7 +1268,7 @@ def shadows_runner(path):
     return parts[0].split(".", 1)[0] in RUNNER_MODULES
 
 
-def weakening(root, base, head, protected=(), allowed=None, lockfiles=None):
+def weakening(root, base, head, protected=(), allowed=None, lockfiles=None, reserved=frozenset()):
     """Deleted test files, changed runner config, and added skip/only/xfail markers.
 
     allowed is the spec's allowed_dependencies, {path: [names]}, taken from
@@ -1238,7 +1277,9 @@ def weakening(root, base, head, protected=(), allowed=None, lockfiles=None):
     Its added lines are still scanned like any test file's.
 
     lockfiles is the spec's allowed_lockfiles, also from the launch base: a
-    lockfile not listed there may not change at all."""
+    lockfile not listed there may not change at all. reserved holds the
+    program names the spec's commands run; no lockfile entry may claim one as
+    a bin."""
     found = []
     protected = set(protected)
     listed_locks = {p.lower() for p in (lockfiles or []) if isinstance(p, str)}
@@ -1256,7 +1297,7 @@ def weakening(root, base, head, protected=(), allowed=None, lockfiles=None):
             if path.lower() not in listed_locks:
                 found.append(f"changed lockfile: {path} (not in allowed_lockfiles)")
             else:
-                why = lockfile_change_problem(root, base, head, path, allowed)
+                why = lockfile_change_problem(root, base, head, path, allowed, reserved)
                 if why:
                     found.append(f"changed lockfile: {path} ({why})")
             continue
@@ -1629,7 +1670,7 @@ def cmd_run(args):
 
     changed = protected_diff(root, base, head, protected)
     weak = weakening(root, base, head, changed, spec.get("allowed_dependencies"),
-                     spec.get("allowed_lockfiles"))
+                     spec.get("allowed_lockfiles"), spec_programs(spec))
     if weak:
         for row in results:
             if row["result"] == "pass":
@@ -1760,7 +1801,7 @@ def receipt_problems(unit, expected_base, expected_spec):
     for p in changed:
         problems.append(f"protected path changed since launch: {p}")
     problems.extend(weakening(root, base, head, changed, spec.get("allowed_dependencies"),
-                              spec.get("allowed_lockfiles")))
+                              spec.get("allowed_lockfiles"), spec_programs(spec)))
     if spec.get("setup"):
         problems.extend(setup_problems(spec["setup"], receipt.get("setup"), folder))
 

@@ -1268,6 +1268,50 @@ class LockfileResolutionChangeTests(LockfileRawCase):
         self.assert_lockfile_weakened(r, "package-lock.json")
 
 
+class LockfileBinNameTests(LockfileRawCase):
+    """Fourth review: bin keys follow a strict pattern, and the spec's own programs are reserved."""
+
+    def claim(self, key, **spec):
+        def mutate(p):
+            p["node_modules/left-pad"]["bin"] = {key: "cli.js"}
+        if not spec:
+            return self.npm_raw(mutate)
+        manifest = lambda deps: json.dumps({"name": "x", "dependencies": deps}) + "\n"
+        base = json.loads(npm_lock(self.BASE_NPM))
+        after = json.loads(json.dumps(base))
+        after["packages"]["node_modules/left-pad"] = {
+            "version": "1.3.0", "resolved": f"{NPM}/left-pad/-/left-pad-1.3.0.tgz",
+            "integrity": "sha512-x"}
+        after["packages"][""]["dependencies"] = {"left-pad": "^1.3.0"}
+        mutate(after["packages"])
+        return self.change({"package.json": manifest({}), "package-lock.json": json.dumps(base) + "\n"},
+                           {"package.json": manifest({"left-pad": "^1.3.0"}),
+                            "package-lock.json": json.dumps(after) + "\n"},
+                           allowed_dependencies={"package.json": ["left-pad"]},
+                           allowed_lockfiles=["package-lock.json"], **spec)
+
+    def test_bin_key_outside_the_pattern_is_weakening(self):
+        for key in ("a:mocha", "..", ".", "", "mocha ", "m\u00f6cha"):
+            with self.subTest(key=key):
+                self.assert_lockfile_weakened(self.claim(key), "package-lock.json")
+
+    def test_bin_named_after_a_program_the_spec_runs_is_weakening(self):
+        # The verify commands run `sh tests/acceptance/...`.
+        with self.subTest("verify.cmd"):
+            self.assert_lockfile_weakened(self.claim("sh"), "package-lock.json")
+        with self.subTest("setup, nested"):
+            self.assert_lockfile_weakened(self.claim("mytool", setup="sh -c 'true || mytool --x'"),
+                                          "package-lock.json")
+
+    def test_newly_reserved_fixed_names_are_weakening(self):
+        for cmd in ("jasmine", "c8", "nyc", "ts-node", "tsx", "cross-env"):
+            with self.subTest(cmd):
+                self.assert_lockfile_weakened(self.claim(cmd), "package-lock.json")
+
+    def test_plain_bin_name_passes(self):
+        self.assert_passes(self.claim("left-pad.cli_2"))
+
+
 class LockfileGrammarTests(LockfileRawCase):
     """Second security review of #1261: npm name grammar and dependency records."""
 
