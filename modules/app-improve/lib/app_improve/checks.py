@@ -483,8 +483,12 @@ def bwrap_argv(bwrap, argv, worktree, tmpdir, home, network, extra_write=(), sta
         out += ["--tmpfs", d]
     # Resolved paths: a worktree reached through a symlinked state dir is
     # bound at its real location, inside the tmpfs that hides the state dir.
-    for p in [_real(worktree), _real(tmpdir), *map(_real, extra_write)]:
+    for p in [_real(worktree), _real(tmpdir)]:
         out += ["--bind", p, p]
+    # Cache folders differ per OS (Library/Caches exists only on macOS);
+    # --bind-try skips one that is missing instead of failing the command.
+    for p in map(_real, extra_write):
+        out += ["--bind-try", p, p]
     for s in SECRET_PATHS:
         target = os.path.join(str(home), s)
         if os.path.isdir(target):
