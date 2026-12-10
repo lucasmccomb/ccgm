@@ -142,7 +142,7 @@ def validate_keys(data):
                 raise EvalError(f"{i}: 'approved' must be true; a human approves each key before it is scored")
             if not ex.get("files") or not all(isinstance(f, str) for f in ex["files"]):
                 raise EvalError(f"{i}: bug examples need 'files', the paths where the bug lives")
-            if sum(bool(ex.get(k)) for k in ("buggy", "revert", "fix")) == 0:
+            if not any(ex.get(k) for k in ("buggy", "revert", "fix")):
                 raise EvalError(f"{i}: give 'buggy', 'revert' or 'fix' (fix alone blames the buggy commit)")
         elif kind == "control":
             if not ex.get("commit"):
@@ -270,8 +270,6 @@ def cmd_build(a):
         if old.get("test_lock") and old["test_lock"] != lock:
             raise EvalError("the test split is frozen and these keys change it; "
                             "edit only 'tune' examples or build a new eval set directory", code=1)
-        if old.get("test_lock") and old["test_lock"] == lock:
-            lock = old["test_lock"]
 
     out.mkdir(parents=True, exist_ok=True)
     for row in examples:
@@ -410,7 +408,7 @@ def adapter_files(wt, outdir):
     res = {}
     for s in STAGES:
         p = Path(outdir) / f"{s}.json"
-        res[s] = ("ok", read_findings(p)) if p.exists() else ("unavailable", "reviewer wrote no %s.json" % s)
+        res[s] = ("ok", read_findings(p)) if p.exists() else ("unavailable", f"reviewer wrote no {s}.json")
     return res
 
 
@@ -433,7 +431,7 @@ def adapter_ce_review(wt, outdir):
         res["raw"] = ("ok", raw)
     else:
         res["raw"] = ("unavailable", "no reviewers/*/*.json under .context/ce-review")
-    envs = sorted((p for p in root.glob("*.json")), key=lambda p: p.stat().st_mtime)
+    envs = sorted(root.glob("*.json"), key=lambda p: p.stat().st_mtime)
     if not envs:
         res["verified"] = res["final"] = ("unavailable", "no envelope under .context/ce-review")
         return res
@@ -441,8 +439,8 @@ def adapter_ce_review(wt, outdir):
     allf = list(env.get("findings", [])) + list(env.get("adversarial", []))
     res["final"] = ("ok", [x for x in map(norm_finding, allf) if x])
     if any(isinstance(f, dict) and "verified" in f for f in allf):
-        res["verified"] = ("ok", [x for f in allf if isinstance(f, dict) and f.get("verified") is True
-                                  for x in [norm_finding(f)] if x])
+        res["verified"] = ("ok", [norm_finding(f) for f in allf
+                                  if isinstance(f, dict) and f.get("verified") is True])
     else:
         res["verified"] = ("unavailable", "the ce-review envelope has no per-finding 'verified' field")
     return res
