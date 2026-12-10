@@ -13,6 +13,7 @@ source "${CCGM_ROOT}/lib/modules.sh"
 source "${CCGM_ROOT}/lib/repair.sh"
 source "${CCGM_ROOT}/lib/merge.sh"
 source "${CCGM_ROOT}/lib/template.sh"
+source "${CCGM_ROOT}/lib/retire.sh"
 
 # ============================================================
 # Helper: Check installed file drift
@@ -113,6 +114,14 @@ _check_installed_drift() {
   else
     ui_info "Link mode: existing symlinks auto-update with repo changes"
   fi
+
+  # --- Check 4: Retired modules (installed, but removed from the repo) ---
+  local retired_mod
+  while IFS= read -r retired_mod; do
+    [ -z "$retired_mod" ] && continue
+    ui_warn "Retired module still installed: $retired_mod (removed from the repo; run update.sh --prune)"
+    drift_count=$((drift_count + 1))
+  done < <(list_retired_modules "$manifest" "$CCGM_ROOT")
 
   # --- Report ---
   if [ $drift_count -eq 0 ]; then
@@ -329,7 +338,7 @@ _sync_modules() {
   fi
 
   local mod src target template merge full_src full_target tmp live merged_entry
-  local new_files=() new_merged=() synced=0
+  local new_files=() new_merged=() new_hashes=() synced=0
   for mod in "$@"; do
     [ -f "${CCGM_ROOT}/modules/${mod}/module.json" ] || continue
     get_module_scope "$mod" | grep -qx global || continue
@@ -379,17 +388,21 @@ _sync_modules() {
         ui_success "Copied: $target (from $mod)"
       fi
       new_files+=("$full_target")
+      [ -L "$full_target" ] || new_hashes+=("${full_target}	$(ccgm_sha256 "$full_target")")
       synced=$((synced + 1))
     done < <(get_module_files "$mod")
   done
 
   [ "$synced" -gt 0 ] || return 0
-  local files_json='[]' merged_json='[]' tmp_manifest
+  local files_json='[]' merged_json='[]' hashes_json='{}' tmp_manifest
+  [ ${#new_hashes[@]} -gt 0 ] && hashes_json=$(printf '%s\n' "${new_hashes[@]}" \
+    | jq -R -s '[split("\n")[] | select(length > 0) | split("\t") | {(.[0]): .[1]}] | add')
   [ ${#new_files[@]} -gt 0 ] && files_json=$(printf '%s\n' "${new_files[@]}" | jq -R . | jq -s .)
   [ ${#new_merged[@]} -gt 0 ] && merged_json=$(printf '%s\n' "${new_merged[@]}" | jq -s .)
   tmp_manifest=$(mktemp)
-  jq --argjson f "$files_json" --argjson m "$merged_json" \
+  jq --argjson f "$files_json" --argjson m "$merged_json" --argjson h "$hashes_json" \
     '.files = ((.files // []) + $f | unique)
+     | .fileHashes = ((.fileHashes // {}) + $h)
      | .mergedFiles = ((.mergedFiles // []) + $m | unique_by(.target + "|" + .partial))' \
     "$manifest" > "$tmp_manifest" && mv "$tmp_manifest" "$manifest"
 }
@@ -402,12 +415,12 @@ _prune_only() {
   fi
 
   ui_header "Prune"
+  repair_dangling_symlinks "$claude_dir"
+  retire_modules "$claude_dir" "$manifest" "$CCGM_ROOT"
   local modules=() mod
   while IFS= read -r mod; do
     [ -n "$mod" ] && modules+=("$mod")
   done < <(jq -r '.modules[]?' "$manifest")
-
-  repair_dangling_symlinks "$claude_dir"
   _sync_modules "$claude_dir" "$manifest" ${modules[@]+"${modules[@]}"} || return 1
   prune_settings_hooks "${claude_dir}/settings.json" "$claude_dir" "$CCGM_ROOT" "$manifest" ${modules[@]+"${modules[@]}"} \
     && ui_success "Pruned stale hook registrations"

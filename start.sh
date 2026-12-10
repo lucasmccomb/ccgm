@@ -10,6 +10,7 @@ CCGM_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # --- Global state (declared up front so write_manifest is safe under set -u) ---
 RESOLVED_MODULES=()
 INSTALLED_FILES=()
+CARRIED_FILES=()
 MERGED_FILES=()
 BACKUP_DIRS=()
 # Targets that went through template expansion (template:true). Verification
@@ -30,6 +31,8 @@ source "${CCGM_ROOT}/lib/merge.sh"
 source "${CCGM_ROOT}/lib/backup.sh"
 # shellcheck source=lib/repair.sh
 source "${CCGM_ROOT}/lib/repair.sh"
+# shellcheck source=lib/retire.sh
+source "${CCGM_ROOT}/lib/retire.sh"
 
 # --- Write manifest helper ---
 write_manifest() {
@@ -59,7 +62,11 @@ write_manifest() {
       merged_json="[]"
     fi
 
+    local hashes_json
+    hashes_json=$(manifest_file_hashes_json "$manifest_file")
+
     jq -n \
+      --argjson hashes "$hashes_json" \
       --arg version "1.0.0" \
       --arg timestamp "$timestamp" \
       --arg preset "${PRESET_NAME:-custom}" \
@@ -79,6 +86,7 @@ write_manifest() {
         ccgmRoot: $ccgm_root,
         modules: $modules,
         files: $files,
+        fileHashes: $hashes,
         mergedFiles: $merged,
         backups: $backups
       }' > "$manifest_file"
@@ -350,6 +358,7 @@ run_add_mode() {
   done < <(jq -c '.mergedFiles[]?' "$manifest_file")
 
   RESOLVED_MODULES=("${existing_modules[@]+"${existing_modules[@]}"}" "${to_install[@]}")
+  CARRIED_FILES=("${existing_files[@]+"${existing_files[@]}"}")
   INSTALLED_FILES=("${existing_files[@]+"${existing_files[@]}"}" "${INSTALLED_FILES[@]+"${INSTALLED_FILES[@]}"}")
   MERGED_FILES=("${existing_merged[@]+"${existing_merged[@]}"}" "${MERGED_FILES[@]+"${MERGED_FILES[@]}"}")
   BACKUP_DIRS=("${existing_backups[@]+"${existing_backups[@]}"}")
