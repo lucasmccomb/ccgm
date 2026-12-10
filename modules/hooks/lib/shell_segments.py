@@ -418,7 +418,10 @@ def _consumer(words: list) -> str:
     i, wrapped = 0, False
     while i < len(words):
         word = words[i]
-        if not word.quoted and _ASSIGNMENT_RE.match(word.text):
+        redirection = None if word.quoted else _redirection(word.text)
+        if redirection:
+            i += 1 if redirection[1] else 2
+        elif not word.quoted and _ASSIGNMENT_RE.match(word.text):
             i += 1
         elif _name(word) in _WRAPPERS:
             i, wrapped = i + 1, True
@@ -491,17 +494,34 @@ def _git_config_option(args: list) -> bool:
     return False
 
 
+def _redirection(text: str) -> tuple[str, str] | None:
+    """(operator, target) if `text` is a redirection word (`>x`, `2>&1`,
+    `<<EOF`, `<<<x`; `>` alone has an empty target). A process
+    substitution (`<(...)`, `>(...)`) is an argument, not a redirection."""
+    if text.startswith(("<(", ">(")):
+        return None
+    m = _REDIRECTION.fullmatch(text)
+    return (m.group(2), m.group(3)) if m else None
+
+
 def command_words(tokens: list[str]) -> tuple[list[str], list[str]] | None:
-    """(assignments, argv) for one segment's unquoted words: leading NAME=value
-    assignments and wrappers (env, sudo, doas, nohup, timeout, time, nice,
-    stdbuf, command, builtin, exec, setsid) with their options are removed,
-    so argv[0] is the command that runs. None when a wrapper option is not
-    one the lexer knows or the wrapper runs a shell (sudo -s/-i, env -S).
-    `command -v` (a lookup) gives an empty argv."""
+    """(assignments, argv) for one segment's unquoted words: redirections,
+    NAME=value assignments and wrappers (env, sudo, doas, nohup, timeout,
+    time, nice, stdbuf, command, builtin, exec, setsid) with their options
+    are removed from the front, so argv[0] is the command that runs. None
+    when a redirection has no target, a wrapper option is not one the lexer
+    knows or the wrapper runs a shell (sudo -s/-i, env -S). `command -v` (a
+    lookup) gives an empty argv."""
     assignments: list[str] = []
     i, wrapper = 0, ""
     while i < len(tokens):
         word = tokens[i]
+        redirection = _redirection(word)
+        if redirection:
+            i += 1 if redirection[1] else 2
+            if i > len(tokens):
+                return None  # `>` with nothing after it
+            continue
         if _ASSIGNMENT_RE.match(word) and (not wrapper or wrapper in ("env", "sudo", "doas")):
             assignments.append(word)
             i += 1
@@ -591,6 +611,9 @@ def _runs_payload(words: list) -> bool:
     if name in _SHELLS and any(w.startswith("-") and not w.startswith("--") and "c" in w[1:] for w in rest):
         return True
     if name in _SHELLS or name in _SOURCERS:
+        # A heredoc or here-string feeds the shell its code: a payload.
+        if any(not w.quoted and (_redirection(w.text) or ("",))[0].startswith("<<") for w in words):
+            return True
         # The script a shell or `source` runs must be a plain word: a
         # process or command substitution, a quoted string or an expansion
         # can make it any code. `>&N` and redirections to a plain file pass.

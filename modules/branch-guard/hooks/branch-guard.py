@@ -83,8 +83,18 @@ _FALLBACK_SPLIT = re.compile(r"&&|\|\||\$\(|[<>]\(|(?<![<>])&(?!>)|(?<!>)\||[;\n
 sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 sys.path.append(str(Path(__file__).resolve().parents[2] / "hooks" / "lib"))
 try:
-    from shell_segments import advisory_decision, leading_assignments, policy_segments
+    from shell_segments import advisory_decision, command_words, leading_assignments, policy_segments
 except ImportError:  # plugin install without the hooks module
+
+    def command_words(tokens: list[str]) -> tuple[list[str], list[str]] | None:
+        i = 0
+        while i < len(tokens) and (
+            tokens[i] in _COMMAND_WRAPPERS
+            or ("=" in tokens[i] and not tokens[i].startswith("-"))
+            or re.match(r"\d*[<>]", tokens[i])
+        ):
+            i += 2 if re.fullmatch(r"\d*(>>?|<)", tokens[i]) else 1
+        return [], tokens[i:]
 
     def advisory_decision(bypass: bool) -> str | None:
         return None if bypass else "ask"
@@ -359,16 +369,19 @@ def git_mutations(command: str) -> tuple[list, list]:
 def _mutation(segment: str) -> list[tuple[str, str | None]]:
     """[(subcommand, c_path)] if this segment runs a mutating git command."""
     found: list[tuple[str, str | None]] = []
+    # Redirections, assignments and wrappers in front of git are skipped the
+    # way the shared lexer skips them (shell_segments.command_words). When
+    # they cannot be read, the scan starts at the first word naming git.
     tokens = segment.split()
-    i = 0
-    while i < len(tokens) and (
-        tokens[i] in _COMMAND_WRAPPERS
-        or ("=" in tokens[i] and not tokens[i].startswith("-"))
-    ):
-        i += 1
-    if i >= len(tokens) or tokens[i] != "git":
+    normal = command_words(tokens)
+    if normal is None:
+        at = next((k for k, t in enumerate(tokens) if t.rsplit("/", 1)[-1] == "git"), len(tokens))
+        tokens = tokens[at:]
+    else:
+        tokens = normal[1]
+    if not tokens or tokens[0].rsplit("/", 1)[-1] != "git":
         return found
-    i += 1
+    i = 1
     c_path: str | None = None
     while i < len(tokens):
         tok = tokens[i]
