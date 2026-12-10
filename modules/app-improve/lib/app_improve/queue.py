@@ -30,8 +30,8 @@ TRANSITIONS = {
 }
 # Fields a caller may set; state, cost and attempts have their own methods.
 FIELDS = {
-    "base_sha", "base_branch", "worktree", "branch", "pgid", "landed_range",
-    "pr_url", "issue_url", "error", "land_mode",
+    "base_sha", "base_branch", "worktree", "git_dir", "git_file", "branch", "pgid",
+    "landed_range", "pr_url", "issue_url", "error", "land_mode",
 }
 DEFAULT_HOURLY_LIMIT = 10
 
@@ -45,6 +45,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     base_sha TEXT,
     base_branch TEXT,
     worktree TEXT,
+    git_dir TEXT,
+    git_file TEXT,
     branch TEXT,
     pgid INTEGER,
     cost_usd REAL NOT NULL DEFAULT 0,

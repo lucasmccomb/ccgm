@@ -47,7 +47,7 @@ def test_each_non_terminal_state_becomes_interrupted(store, make_repo, state):
     job = store.create("example-app", {"text": "x"})
     advance(store, job, state)
     proc = spawn_group()
-    wt = checks.create_worktree(repo, job, f"app-improve/{job[:8]}", git(repo, "rev-parse", "HEAD"))
+    wt = checks.create_worktree(repo, job, f"app-improve/{job[:8]}", git(repo, "rev-parse", "HEAD")).path
     store.update(job, pgid=proc.pid, worktree=str(wt))
 
     ids = recovery.recover(store, lambda app_id: str(repo) if app_id == "example-app" else None)
@@ -90,10 +90,35 @@ def test_worktree_removed_without_registered_repo(store, make_repo):
     repo = make_repo()
     job = store.create("gone-app", {})
     advance(store, job, "setup")
-    wt = checks.create_worktree(repo, job, "b-gone", git(repo, "rev-parse", "HEAD"))
-    store.update(job, worktree=str(wt))
+    w = checks.create_worktree(repo, job, "b-gone", git(repo, "rev-parse", "HEAD"))
+    store.update(job, worktree=str(w.path), git_dir=w.git_dir, git_file=w.git_file)
     recovery.recover(store, lambda a: None)
-    assert not wt.exists()
+    assert not w.path.exists()
+    # Pruned through the recorded gitdir, not by asking the worktree.
+    assert str(w.path) not in git(repo, "worktree", "list")
+
+
+def test_tampered_worktree_is_removed_without_running_its_git(store, make_repo, tmp_path):
+    repo = make_repo()
+    job = store.create("example-app", {})
+    advance(store, job, "running")
+    w = checks.create_worktree(repo, job, "b-evil", git(repo, "rev-parse", "HEAD"))
+    store.update(job, worktree=str(w.path), git_dir=w.git_dir, git_file=w.git_file)
+    marker = tmp_path / "pwned"
+    evil = tmp_path / "evil"
+    git(tmp_path, "init", "-q", str(evil))
+    with open(evil / ".git" / "config", "a") as fh:
+        fh.write(f"[core]\n\tfsmonitor = touch {marker}\n\thooksPath = {tmp_path}\n")
+    (w.path / ".git").unlink()
+    os.symlink(evil / ".git", w.path / ".git")
+    (w.path / "locked").mkdir()
+    (w.path / "locked" / "f").write_text("x")
+    (w.path / "locked").chmod(0o500)
+    recovery.recover(store, lambda a: str(repo))
+    assert not w.path.exists()
+    assert not marker.exists()
+    assert (evil / ".git" / "config").exists()  # the symlink target is untouched
+    assert store.get(job)["state"] == "interrupted"
 
 
 def test_worktree_path_outside_state_is_left_alone(store, tmp_path):

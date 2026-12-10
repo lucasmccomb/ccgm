@@ -15,13 +15,14 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import gitutil
+from . import gitutil, risk
 from .paths import SECRET_PATHS
 from .queue import state_dir
 from .redact import redact
@@ -37,8 +38,15 @@ JOB_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$")
 COMMIT_IDENTITY = ["-c", "user.name=app-improve", "-c", "user.email=app-improve@localhost",
                    "-c", "commit.gpgsign=false"]
 COMMIT_MESSAGE_CAP = 72
-# Env files copied into the worktree (copyEnvFiles) must never be committed.
+# Env files copied into the worktree (copyEnvFiles) must never be committed:
+# `.env*` is always excluded, and each job adds its own copied paths.
 COMMIT_EXCLUDES = [":(exclude,glob)**/.env*"]
+# Staged paths matching these fail the commit (checked after `git add`).
+SECRET_FILE_PATTERNS = [
+    "**/.env*", "**/.npmrc", "**/.netrc", "**/.git-credentials", "**/.pypirc",
+    "**/id_rsa*", "**/id_ed25519*", "**/id_ecdsa*",
+    "**/*.pem", "**/*.key", "**/*.p8", "**/*.p12",
+]
 SLUG_MAX_WORDS = 5
 SLUG_MAX_CHARS = 40
 
@@ -65,8 +73,38 @@ def worktrees_root():
     return state_dir() / "worktrees"
 
 
+@dataclass(frozen=True)
+class Worktree:
+    """A job worktree and its git identity, recorded before the agent runs.
+
+    The agent can rewrite every file in `path`, including `.git`. So the
+    daemon never lets git discover the repo from there: it uses the recorded
+    per-worktree `git_dir` and first checks that `.git` is still the regular
+    file holding `git_file`. Persist all three on the job.
+    """
+
+    path: Path
+    git_dir: str
+    git_file: str
+
+    @classmethod
+    def from_job(cls, job):
+        return cls(Path(job["worktree"]), job["git_dir"], job["git_file"])
+
+
+class WorktreeTampered(RuntimeError):
+    """The worktree's `.git` no longer matches what was recorded."""
+
+
+class CommitRefused(RuntimeError):
+    """The daemon refused to commit what the agent left (reason in the message)."""
+
+
 def create_worktree(repo, job_id, branch, base_sha):
-    """`git worktree add -b <branch> <state>/worktrees/<job_id> <base_sha>` (D11)."""
+    """`git worktree add -b <branch> <state>/worktrees/<job_id> <base_sha>` (D11).
+
+    Returns a Worktree with the gitdir read straight after creation.
+    """
     if not JOB_ID_RE.match(job_id or ""):
         raise ValueError(f"bad job id for a worktree: {job_id!r}")
     gitutil.safe_ref(base_sha)
@@ -76,7 +114,46 @@ def create_worktree(repo, job_id, branch, base_sha):
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = root / job_id
     gitutil.run(repo, "worktree", "add", "-q", "-b", branch, str(path), base_sha)
-    return path
+    git_file = _read_git_file(path)
+    if git_file is None or not git_file.startswith("gitdir: "):
+        raise RuntimeError(f"git worktree add left no .git file in {path}")
+    git_dir = git_file[len("gitdir: "):].strip()
+    if not os.path.isabs(git_dir):
+        git_dir = os.path.normpath(os.path.join(path, git_dir))
+    common = gitutil.out(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not _inside(git_dir, os.path.join(common, "worktrees")):
+        raise RuntimeError(f"worktree gitdir {git_dir} is not under {common}/worktrees")
+    return Worktree(path=path, git_dir=git_dir, git_file=git_file)
+
+
+def _read_git_file(path):
+    """Content of `<path>/.git` if it is a regular file (never a symlink), else None."""
+    try:
+        fd = os.open(os.path.join(path, ".git"), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        with os.fdopen(fd, "r") as fh:
+            fd = None
+            return fh.read(4096)
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
+def verify_worktree(w):
+    """Raise WorktreeTampered unless the worktree's `.git` is exactly as recorded."""
+    st = os.lstat(w.path) if os.path.lexists(w.path) else None
+    if st is None or not stat.S_ISDIR(st.st_mode) or _read_git_file(w.path) != w.git_file:
+        raise WorktreeTampered("worktree .git was tampered with")
+
+
+def worktree_git(w, *args, check=True, input_text=None):
+    """Run git on a job worktree via its recorded gitdir, after verify_worktree."""
+    verify_worktree(w)
+    return gitutil.run_explicit(w.git_dir, w.path, *args, check=check, input_text=input_text)
 
 
 def branch_name(job_id, text):
@@ -109,20 +186,39 @@ def commit_message(request_text):
     return _one_line(request_text) or "app-improve change"
 
 
-def commit_worktree(worktree, message):
+def forbidden_staged(staged, env_files):
+    """Staged paths that must never be committed: copied env files (any name)
+    and anything matching SECRET_FILE_PATTERNS. Case-insensitive."""
+    env = {p.lower() for p in env_files}
+    return [p for p in staged
+            if p.lower() in env or any(risk.glob_match(pat, p) for pat in SECRET_FILE_PATTERNS)]
+
+
+def commit_worktree(w, message, env_files=()):
     """Commit everything the agent left in the worktree, as the daemon.
 
-    Runs outside any sandbox with hooks off and a fixed author and committer.
-    Env files are never staged. The message passes through stdin, never a
-    shell. Returns the new sha, or None when there is nothing to commit
-    (the caller fails the job with "agent made no changes").
+    `w` is the Worktree recorded at creation; `env_files` is the job's
+    copyEnvFiles as copied. Git runs outside any sandbox, with an explicit
+    gitdir, hooks and fsmonitor off, and a fixed author and committer. The
+    message passes through stdin, never a shell.
+
+    Returns the new sha, or None when there is nothing to commit (the caller
+    fails the job with "agent made no changes"). Raises WorktreeTampered
+    ("worktree .git was tampered with") or CommitRefused (a copied env file
+    or secret-looking path was staged; the index is reset first).
     """
-    gitutil.run(worktree, "add", "-A", "--", ".", *COMMIT_EXCLUDES)
-    if gitutil.run(worktree, "diff", "--cached", "--quiet", check=False).returncode == 0:
+    excludes = COMMIT_EXCLUDES + [f":(exclude,literal){p}" for p in env_files]
+    worktree_git(w, "add", "-A", "--", ".", *excludes)
+    staged = [p for p in worktree_git(w, "diff", "--cached", "--name-only", "-z").stdout.split("\0") if p]
+    if not staged:
         return None
+    bad = forbidden_staged(staged, env_files)
+    if bad:
+        worktree_git(w, "reset", "-q")
+        raise CommitRefused("refusing to commit env or secret files: " + ", ".join(bad))
     line = commit_message(message)
-    gitutil.run(worktree, *COMMIT_IDENTITY, "commit", "-q", "--no-verify", "-F", "-", input_text=line + "\n")
-    return gitutil.head(worktree)
+    worktree_git(w, *COMMIT_IDENTITY, "commit", "-q", "--no-verify", "-F", "-", input_text=line + "\n")
+    return worktree_git(w, "rev-parse", "HEAD").stdout.strip()
 
 
 def _inside(child, parent):
@@ -131,20 +227,45 @@ def _inside(child, parent):
 
 
 def remove_worktree(repo, path):
-    """Remove a job worktree (dirty or not). The branch is kept."""
+    """Remove a job worktree (dirty or not, tampered or not). The branch is kept.
+
+    The directory is deleted without running git in it (its `.git` may be
+    agent-written); then `git worktree prune`, run against `repo` (the
+    checkout or its git dir), drops the stale admin entry.
+    """
+    path = Path(getattr(path, "path", path))
     if not _inside(path, worktrees_root()):
         raise ValueError(f"refusing to remove {path}: not under {worktrees_root()}")
-    proc = gitutil.run(repo, "worktree", "remove", "--force", str(path), check=False)
-    if proc.returncode != 0 and os.path.exists(path):
+    if os.path.lexists(path):
+        _make_writable(path)
         shutil.rmtree(path)
-    gitutil.run(repo, "worktree", "prune", check=False)
+    if repo:
+        gitutil.run(repo, "worktree", "prune", check=False)
+
+
+def _make_writable(path):
+    """Read-only folders (an agent can chmod them) would block rmtree."""
+    for root, dirs, _files in os.walk(path):
+        for d in dirs:
+            p = os.path.join(root, d)
+            if not os.path.islink(p):
+                os.chmod(p, 0o700)
+    os.chmod(path, 0o700)
+
+
+def repo_of_git_dir(git_dir):
+    """The common git dir that owns a recorded per-worktree gitdir
+    (`<common>/worktrees/<name>`), usable as `git -C` for prune."""
+    return os.path.dirname(os.path.dirname(git_dir)) if git_dir else None
 
 
 def copy_env_files(repo, worktree, files):
     """Copy listed env files from the checkout into the worktree, mode 0400.
 
-    Missing files are skipped; a path or symlink leading outside the repo is refused.
+    Missing files are skipped; a path or symlink leading outside the repo is
+    refused. Returns the copied paths: pass them to commit_worktree.
     """
+    worktree = getattr(worktree, "path", worktree)
     copied = []
     for rel in files:
         if rel.startswith("/") or ".." in rel.split("/"):

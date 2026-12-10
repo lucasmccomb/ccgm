@@ -17,7 +17,7 @@ def setup_job(make_repo):
     """A checkout on main plus a job worktree with one agent commit to src/app.ts."""
     repo = make_repo(files={"src/app.ts": "old\n", "src/other.ts": "o\n", "README.md": "r\n"})
     base_sha, base_branch = land.record_start(repo)
-    wt = checks.create_worktree(repo, "job1", "app-improve/job1", base_sha)
+    wt = checks.create_worktree(repo, "job1", "app-improve/job1", base_sha).path
     job_sha = commit_file(wt, "src/app.ts", "new\n", "agent change")
     return repo, base_sha, base_branch, job_sha
 
@@ -56,7 +56,7 @@ def test_dirty_overlap_falls_back(setup_job):
 def test_untracked_overlap_falls_back(make_repo):
     repo = make_repo()
     base, branch = land.record_start(repo)
-    wt = checks.create_worktree(repo, "job1", "app-improve/job1", base)
+    wt = checks.create_worktree(repo, "job1", "app-improve/job1", base).path
     job = commit_file(wt, "src/new.ts", "agent\n")
     (repo / "src").mkdir()
     (repo / "src" / "new.ts").write_text("owner scratch\n")

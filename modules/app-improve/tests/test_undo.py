@@ -11,7 +11,7 @@ from app_improve import checks, land, undo
 def landed_job(repo, job_id, rel, content):
     """Run one job through a worktree and dev-tree land; return its landed_range."""
     base, branch = land.record_start(repo)
-    wt = checks.create_worktree(repo, job_id, f"app-improve/{job_id}", base)
+    wt = checks.create_worktree(repo, job_id, f"app-improve/{job_id}", base).path
     sha = commit_file(wt, rel, content, f"{job_id} change")
     res = land.land_dev_tree(repo, base, branch, sha, f"app-improve/{job_id}")
     assert res.mode == "dev-tree", res.reason

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import os
 import re
-import shutil
 import subprocess
 
 from . import checks, gitutil
@@ -31,22 +30,16 @@ def boot_time():
         return None
 
 
-def _repo_of(worktree):
-    proc = gitutil.run(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir", check=False)
-    common = proc.stdout.strip()
-    return os.path.dirname(common) if proc.returncode == 0 and common else None
-
-
-def _remove(worktree, repo):
-    if not worktree or not os.path.exists(worktree):
+def _remove(job, repo):
+    """Delete the job's worktree without running git inside it (its `.git`
+    may be agent-written). The prune target comes from the registry or from
+    the gitdir recorded on the job, never from the worktree itself."""
+    worktree = job.get("worktree")
+    if not worktree or not os.path.lexists(worktree):
         return
     if not checks._inside(worktree, checks.worktrees_root()):
         return  # never delete a path the daemon did not create
-    repo = repo or _repo_of(worktree)
-    if repo:
-        checks.remove_worktree(repo, worktree)
-    else:
-        shutil.rmtree(worktree, ignore_errors=True)
+    checks.remove_worktree(repo or checks.repo_of_git_dir(job.get("git_dir")), worktree)
 
 
 def recover(store, repo_for_app, boot_time=boot_time):
@@ -63,7 +56,7 @@ def recover(store, repo_for_app, boot_time=boot_time):
         if pgid and (booted is None or job["updated_at"] >= booted):
             kill_group(pgid)
         try:
-            _remove(job.get("worktree"), repo_for_app(job["app_id"]))
+            _remove(job, repo_for_app(job["app_id"]))
         except (OSError, ValueError, gitutil.GitError):
             pass  # the state change below still happens; the worktree is reported by status
         store.transition(job["id"], "interrupted", error=f"daemon restarted while job was {job['state']}")

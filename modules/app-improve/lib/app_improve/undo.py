@@ -58,15 +58,18 @@ def undo_dev_tree(repo, landed_range, *, job_id, later_jobs=()):
     wt = checks.create_worktree(repo, f"undo-{job_id}", undo_branch, head)
     keep_branch = False
     try:
-        proc = gitutil.run(wt, "revert", "--no-edit", f"{base}..{landed}", check=False)
+        # The revert is the daemon's commit: same fixed identity as commit_worktree.
+        proc = checks.worktree_git(wt, *checks.COMMIT_IDENTITY, "revert", "--no-edit", f"{base}..{landed}",
+                                   check=False)
         if proc.returncode != 0:
-            paths = [p for p in gitutil.out(wt, "diff", "--name-only", "--diff-filter=U").splitlines() if p]
-            gitutil.run(wt, "revert", "--abort", check=False)
+            diff = checks.worktree_git(wt, "diff", "--name-only", "--diff-filter=U").stdout
+            paths = [p for p in diff.splitlines() if p]
+            checks.worktree_git(wt, "revert", "--abort", check=False)
             job = _later_conflicting_job(repo, landed, paths, later_jobs) if paths else None
             who = f"later request {job}" if job else "later changes"
             return UndoResult(ok=False, conflict=True, conflict_paths=paths, conflict_job=job,
                               reason=f"undo conflicts with {who} in: {', '.join(paths) or 'unknown files'}")
-        revert_sha = gitutil.head(wt)
+        revert_sha = checks.worktree_git(wt, "rev-parse", "HEAD").stdout.strip()
         result = land.land_dev_tree(repo, head, branch, revert_sha, undo_branch)
         keep_branch = result.mode == "pr-review"
         return UndoResult(ok=True, land=result, reason=result.reason)

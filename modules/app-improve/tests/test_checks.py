@@ -3,6 +3,7 @@
 import os
 import shutil
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -30,7 +31,7 @@ def py(code):
 def test_create_worktree_outside_repo_on_new_branch(make_repo, tmp_path):
     repo = make_repo()
     base = git(repo, "rev-parse", "HEAD")
-    wt = checks.create_worktree(repo, "job1", "app-improve/job1-blue-button", base)
+    wt = checks.create_worktree(repo, "job1", "app-improve/job1-blue-button", base).path
     assert wt == tmp_path / "state" / "worktrees" / "job1"
     assert git(wt, "rev-parse", "HEAD") == base
     assert git(wt, "symbolic-ref", "--short", "HEAD") == "app-improve/job1-blue-button"
@@ -51,7 +52,7 @@ def test_create_worktree_rejects_bad_names(make_repo):
 def test_remove_worktree_keeps_branch(make_repo):
     repo = make_repo()
     base = git(repo, "rev-parse", "HEAD")
-    wt = checks.create_worktree(repo, "job1", "b1", base)
+    wt = checks.create_worktree(repo, "job1", "b1", base).path
     (wt / "dirty.txt").write_text("x")
     checks.remove_worktree(repo, wt)
     assert not wt.exists()
@@ -69,7 +70,7 @@ def test_copy_env_files_read_only(make_repo):
     repo = make_repo()
     (repo / "apps" / "web").mkdir(parents=True)
     (repo / "apps" / "web" / ".env.local").write_text("KEY=1\n")
-    wt = checks.create_worktree(repo, "job1", "b1", git(repo, "rev-parse", "HEAD"))
+    wt = checks.create_worktree(repo, "job1", "b1", git(repo, "rev-parse", "HEAD")).path
     copied = checks.copy_env_files(repo, wt, ["apps/web/.env.local", "missing/.env"])
     assert copied == ["apps/web/.env.local"]
     dst = wt / "apps" / "web" / ".env.local"
@@ -81,7 +82,7 @@ def test_copy_env_files_refuses_escape(make_repo, tmp_path):
     repo = make_repo()
     (tmp_path / "secret.env").write_text("S=1")
     os.symlink(tmp_path / "secret.env", repo / ".env.link")
-    wt = checks.create_worktree(repo, "job1", "b1", git(repo, "rev-parse", "HEAD"))
+    wt = checks.create_worktree(repo, "job1", "b1", git(repo, "rev-parse", "HEAD")).path
     with pytest.raises(ValueError):
         checks.copy_env_files(repo, wt, [".env.link"])
     with pytest.raises(ValueError):
@@ -298,17 +299,144 @@ def test_sandbox_blocks_osascript(tmp_path, monkeypatch):
 
 @pytest.fixture
 def linked(make_repo):
+    """(repo, worktree path, Worktree record) for one job."""
     repo = make_repo(files={"src/app.ts": "old\n"})
-    wt = checks.create_worktree(repo, "job1", "app-improve-job1-x", git(repo, "rev-parse", "HEAD"))
-    return repo, wt
+    w = checks.create_worktree(repo, "job1", "app-improve-job1-x", git(repo, "rev-parse", "HEAD"))
+    return repo, w.path, w
+
+
+def test_create_worktree_records_its_gitdir(linked):
+    repo, wt, w = linked
+    common = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    assert os.path.realpath(w.git_dir).startswith(os.path.realpath(common) + os.sep)
+    assert (wt / ".git").read_text() == w.git_file
+    assert w.git_file.startswith("gitdir: ")
+
+
+def test_worktree_record_round_trips_through_a_job(linked):
+    from app_improve.queue import JobStore
+
+    _, _, w = linked
+    store = JobStore()
+    j = store.create("example-app", {})
+    store.update(j, worktree=str(w.path), git_dir=w.git_dir, git_file=w.git_file)
+    assert checks.Worktree.from_job(store.get(j)) == w
+    store.close()
+
+
+def evil_git_dir(tmp_path, marker):
+    """A real repo whose config runs `touch marker` as its fsmonitor."""
+    evil = tmp_path / "evil"
+    git(tmp_path, "init", "-q", str(evil))
+    with open(evil / ".git" / "config", "a") as fh:
+        fh.write(f"[core]\n\tfsmonitor = touch {marker}\n")
+    return evil / ".git"
+
+
+def test_fsmonitor_attack_is_real_with_cwd_discovery(linked, tmp_path):
+    # Precondition for the two tests below: plain discovery would run it.
+    _, wt, _ = linked
+    marker = tmp_path / "pwned"
+    evil = evil_git_dir(tmp_path, marker)
+    (wt / ".git").unlink()
+    shutil.copytree(evil, wt / ".git")
+    subprocess.run(["git", "-C", str(wt), "status"], capture_output=True)
+    assert marker.exists()
+
+
+def test_git_dir_replaced_by_directory_fails_closed(linked, tmp_path):
+    _, wt, w = linked
+    marker = tmp_path / "pwned"
+    evil = evil_git_dir(tmp_path, marker)
+    (wt / ".git").unlink()
+    shutil.copytree(evil, wt / ".git")
+    (wt / "src" / "app.ts").write_text("new\n")
+    with pytest.raises(checks.WorktreeTampered, match="worktree .git was tampered with"):
+        checks.commit_worktree(w, "change")
+    assert not marker.exists()
+
+
+def test_git_file_replaced_by_symlink_fails_closed(linked, tmp_path):
+    _, wt, w = linked
+    marker = tmp_path / "pwned"
+    evil = evil_git_dir(tmp_path, marker)
+    (wt / ".git").unlink()
+    os.symlink(evil, wt / ".git")
+    (wt / "src" / "app.ts").write_text("new\n")
+    with pytest.raises(checks.WorktreeTampered):
+        checks.commit_worktree(w, "change")
+    assert not marker.exists()
+
+
+def test_git_file_symlink_to_identical_content_fails_closed(linked, tmp_path):
+    _, wt, w = linked
+    copy = tmp_path / "gitfile"
+    copy.write_text(w.git_file)
+    (wt / ".git").unlink()
+    os.symlink(copy, wt / ".git")
+    with pytest.raises(checks.WorktreeTampered):
+        checks.commit_worktree(w, "change")
+
+
+def test_git_file_pointing_elsewhere_fails_closed(linked, tmp_path):
+    _, wt, w = linked
+    marker = tmp_path / "pwned"
+    evil = evil_git_dir(tmp_path, marker)
+    (wt / ".git").write_text(f"gitdir: {evil}\n")
+    with pytest.raises(checks.WorktreeTampered):
+        checks.commit_worktree(w, "change")
+    assert not marker.exists()
+
+
+def test_repo_config_fsmonitor_is_overridden(linked, tmp_path):
+    repo, wt, w = linked
+    marker = tmp_path / "pwned"
+    git(repo, "config", "core.fsmonitor", f"touch {marker}")
+    (wt / "src" / "app.ts").write_text("new\n")
+    assert checks.commit_worktree(w, "change") is not None
+    assert not marker.exists()
+
+
+def test_copied_env_file_with_any_name_is_never_committed(make_repo):
+    repo = make_repo(files={"src/app.ts": "old\n"})
+    (repo / "config").mkdir()
+    (repo / "config" / "local.secrets").write_text("API=1\n")
+    w = checks.create_worktree(repo, "job1", "b1", git(repo, "rev-parse", "HEAD"))
+    env_files = checks.copy_env_files(repo, w.path, ["config/local.secrets"])
+    assert env_files == ["config/local.secrets"]
+    (w.path / "src" / "app.ts").write_text("new\n")
+    sha = checks.commit_worktree(w, "change", env_files=env_files)
+    assert git(w.path, "show", "--name-only", "--format=", sha).split() == ["src/app.ts"]
+
+
+def test_staged_secret_path_fails_and_unstages(linked):
+    _, wt, w = linked
+    (wt / "deploy").mkdir()
+    (wt / "deploy" / ".npmrc").write_text("//registry/:_authToken=x\n")
+    (wt / "src" / "app.ts").write_text("new\n")
+    head = git(wt, "rev-parse", "HEAD")
+    with pytest.raises(checks.CommitRefused, match="deploy/.npmrc"):
+        checks.commit_worktree(w, "change")
+    assert git(wt, "rev-parse", "HEAD") == head
+    assert git(wt, "diff", "--cached", "--name-only") == ""
+
+
+def test_forbidden_staged_paths():
+    staged = ["src/app.ts", "config/local.secrets", "Config/Local.Secrets", "apps/web/.env.local",
+              "keys/id_ed25519", "certs/server.pem", ".git-credentials", "README.md"]
+    assert checks.forbidden_staged(staged, ["config/local.secrets"]) == [
+        "config/local.secrets", "Config/Local.Secrets", "apps/web/.env.local",
+        "keys/id_ed25519", "certs/server.pem", ".git-credentials",
+    ]
+    assert checks.forbidden_staged(["src/app.ts"], []) == []
 
 
 def test_commit_worktree_makes_one_commit_with_fixed_author(linked):
-    repo, wt = linked
+    repo, wt, w = linked
     base = git(wt, "rev-parse", "HEAD")
     (wt / "src" / "app.ts").write_text("new\n")
     (wt / "src" / "added.ts").write_text("added\n")
-    sha = checks.commit_worktree(wt, "Make the save button green")
+    sha = checks.commit_worktree(w, "Make the save button green")
     assert sha == git(wt, "rev-parse", "HEAD")
     assert git(wt, "rev-list", "--count", f"{base}..{sha}") == "1"
     assert git(wt, "log", "-1", "--format=%an <%ae>|%cn <%ce>") == (
@@ -319,39 +447,39 @@ def test_commit_worktree_makes_one_commit_with_fixed_author(linked):
 
 
 def test_commit_worktree_skips_hooks(linked):
-    repo, wt = linked
+    repo, wt, w = linked
     marker = repo.parent / "hook-ran"
     hook = repo / ".git" / "hooks" / "pre-commit"
     hook.write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
     hook.chmod(0o755)
     (wt / "src" / "app.ts").write_text("new\n")
-    assert checks.commit_worktree(wt, "change") is not None
+    assert checks.commit_worktree(w, "change") is not None
     assert not marker.exists()
 
 
 def test_commit_worktree_no_change_returns_none(linked):
-    _, wt = linked
+    _, wt, w = linked
     head = git(wt, "rev-parse", "HEAD")
-    assert checks.commit_worktree(wt, "nothing") is None
+    assert checks.commit_worktree(w, "nothing") is None
     assert git(wt, "rev-parse", "HEAD") == head
 
 
 def test_commit_worktree_never_commits_env_files(linked):
-    _, wt = linked
+    _, wt, w = linked
     (wt / ".env.local").write_text("KEY=1\n")
     (wt / "apps").mkdir()
     (wt / "apps" / ".env").write_text("KEY=2\n")
-    assert checks.commit_worktree(wt, "env only") is None
+    assert checks.commit_worktree(w, "env only") is None
     (wt / "src" / "app.ts").write_text("new\n")
-    sha = checks.commit_worktree(wt, "real change")
+    sha = checks.commit_worktree(w, "real change")
     assert git(wt, "show", "--name-only", "--format=", sha).split() == ["src/app.ts"]
 
 
 def test_commit_message_is_one_redacted_capped_line(linked):
-    _, wt = linked
+    _, wt, w = linked
     (wt / "src" / "app.ts").write_text("new\n")
     text = "Use owner@example.com\nas contact; $(touch pwned) " + "x" * 200
-    sha = checks.commit_worktree(wt, checks.commit_message(text))
+    sha = checks.commit_worktree(w, checks.commit_message(text))
     msg = git(wt, "log", "-1", "--format=%B", sha)
     assert "\n" not in msg and len(msg) <= 72
     assert "owner@example.com" not in msg
@@ -360,9 +488,9 @@ def test_commit_message_is_one_redacted_capped_line(linked):
 
 
 def test_commit_worktree_redacts_a_raw_message(linked):
-    _, wt = linked
+    _, wt, w = linked
     (wt / "src" / "app.ts").write_text("new\n")
-    sha = checks.commit_worktree(wt, "mail owner@example.com\nsecond line")
+    sha = checks.commit_worktree(w, "mail owner@example.com\nsecond line")
     assert git(wt, "log", "-1", "--format=%B", sha) == "mail [REDACTED_EMAIL] second line"
 
 
@@ -394,7 +522,7 @@ def test_branch_name_slug_limits():
 def test_branch_name_is_a_valid_ref_and_usable(make_repo):
     repo = make_repo()
     name = checks.branch_name("job7", "Make the header blue")
-    wt = checks.create_worktree(repo, "job7", name, git(repo, "rev-parse", "HEAD"))
+    wt = checks.create_worktree(repo, "job7", name, git(repo, "rev-parse", "HEAD")).path
     assert git(wt, "symbolic-ref", "--short", "HEAD") == name
 
 
