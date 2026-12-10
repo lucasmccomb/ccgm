@@ -28,8 +28,8 @@ class BuildTests(unittest.TestCase):
     def manifest(self):
         return json.loads((self.out / "evalset.json").read_text())
 
-    def test_buggy_sha_materializes_worktree_at_buggy_commit_with_diff(self):
-        p = self.build([bug("a", buggy=self.sha["bug_a"])])
+    def test_no_isolate_materializes_worktree_at_buggy_commit_with_diff(self):
+        p = self.build([bug("a", buggy=self.sha["bug_a"])], "--no-isolate")
         self.assertEqual(p.returncode, 0, p.stderr)
         ex = self.manifest()["examples"][0]
         self.assertEqual(ex["head"], self.sha["bug_a"])
@@ -82,14 +82,26 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(p.returncode, 2)
         self.assertIn("same commit", p.stderr)
 
-    def test_isolate_hides_later_history(self):
-        p = self.build([bug("a", buggy=self.sha["bug_a"])], "--isolate")
+    def test_no_isolate_shares_the_source_history(self):
+        self.build([bug("a", buggy=self.sha["bug_a"])], "--no-isolate")
+        ex = self.manifest()["examples"][0]
+        self.assertEqual(ex["mode"], "worktree")
+        log = subprocess.run(["git", "-C", ex["worktree"], "log", "--all", "--format=%H"], capture_output=True,
+                             text=True).stdout.split()
+        self.assertIn(self.sha["fix_a"], log)
+
+    def test_isolation_is_the_default_and_hides_later_history_and_repo_config(self):
+        p = self.build([bug("a", buggy=self.sha["bug_a"])])
         self.assertEqual(p.returncode, 0, p.stderr)
         ex = self.manifest()["examples"][0]
         log = subprocess.run(["git", "-C", ex["worktree"], "log", "--all", "--format=%s"], capture_output=True,
                              text=True).stdout.split()
         self.assertEqual(sorted(log), ["base", "change"])
         self.assertEqual((ex["review_base"], ex["review_head"]), ("main", "change"))
+        self.assertEqual(ex["mode"], "isolated")
+        cfg = (Path(ex["worktree"]) / ".git" / "config").read_text()
+        self.assertNotIn(str(self.repo.path), cfg)
+        self.assertNotIn("hooksPath", cfg)  # the fixture repo sets core.hooksPath; it must not carry over
         self.assertIn("x - 1", (Path(ex["worktree"]) / "a.py").read_text())
 
     def test_test_split_is_frozen_once_written(self):

@@ -251,7 +251,7 @@ class PipelineTests(unittest.TestCase):
         write_keys(self.keys, self.repo.path, [
             bug("a", buggy=self.sha["bug_a"]),
             {"id": "ctl", "kind": "control", "split": "tune", "commit": self.sha["clean_small"]}])
-        self.assertEqual(cli("build", "--keys", self.keys, "--out", self.out, "--isolate").returncode, 0)
+        self.assertEqual(cli("build", "--keys", self.keys, "--out", self.out).returncode, 0)
 
     def tearDown(self):
         self.tmp.cleanup()

@@ -282,7 +282,7 @@ def cmd_build(a):
 
     out.mkdir(parents=True, exist_ok=True)
     for row in examples:
-        mode = materialize(repo, wts / row["id"], row["base"], row["head"], a.isolate)
+        mode = materialize(repo, wts / row["id"], row["base"], row["head"], not a.no_isolate)
         row["worktree"] = str(wts / row["id"])
         row["review_base"] = "main" if mode == "isolated" else row["base"]
         row["review_head"] = "change" if mode == "isolated" else row["head"]
@@ -892,8 +892,8 @@ def main(argv=None):
     b.add_argument("--out", required=True, help="eval set directory (manifest, answers, diffs)")
     b.add_argument("--repo", help="source repo (overrides 'repo' in the keys file)")
     b.add_argument("--worktrees", help="where worktrees go (default: <out>-worktrees)")
-    b.add_argument("--isolate", action="store_true",
-                   help="build each example as a standalone two-commit repo with no later history")
+    b.add_argument("--no-isolate", action="store_true",
+                   help="use git worktrees that share the source repo's history and config; trusted repos only")
     b.set_defaults(fn=cmd_build)
 
     c = sub.add_parser("controls", help="add size-matched clean merges to a keys file")

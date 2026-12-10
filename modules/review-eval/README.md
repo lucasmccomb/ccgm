@@ -62,7 +62,7 @@ The reviewer reviews the change `commit^1..commit`. The worktree sits at the bug
 
 | Command | What it does |
 |---------|--------------|
-| `build --keys K --out DIR [--isolate]` | Writes `DIR/evalset.json`, `DIR/answers.json`, `DIR/examples/<id>/diff.patch`, and one worktree per example in `DIR-worktrees/`. Answer keys live only in `answers.json`. `--isolate` builds each example as a two-commit repo (`main` is the base tree, `change` is the head tree), so the reviewer cannot read the fix with `git log --all`. Without it the worktree shares the source repo's history. |
+| `build --keys K --out DIR [--no-isolate]` | Writes `DIR/evalset.json`, `DIR/answers.json`, `DIR/examples/<id>/diff.patch`, and one worktree per example in `DIR-worktrees/`. Answer keys live only in `answers.json`. Each example is a fresh two-commit repo (`main` is the base tree, `change` is the head tree) with no inherited history or config, so the reviewer cannot read the fix with `git log --all` and no repo config reaches it. `--no-isolate` makes a git worktree that shares the source repo's history and `.git/config`; use it for trusted repos only. |
 | `controls --keys K --ref main --window-days 30 [--write]` | For each bug without a control, picks the unused first-parent commit closest in changed lines that has no later revert or fix within the window. |
 | `run --evalset DIR [--split tune] [--reviewer CMD] [--adapter ce-review]` | Runs the reviewer in each worktree, then maps its output to stages. |
 | `judge --run RUN [--judge-cmd CMD]` | Sends each candidate finding and its key to the judge. Resumes: judged items are skipped. |
@@ -104,7 +104,7 @@ The worktree holds code under evaluation, which may carry its own `.claude` sett
 
 Git is limited to `diff`, `log`, `show`, `rev-parse` and `blame`. A bare `git *` rule would let the reviewer run commands through `git -c core.pager=...`, `git -c alias.x='!cmd'`, `--exec-path` or `git config`. Probing `claude` 2.1.325 showed the prefix rules already refuse `git -c` and `--exec-path`, but `git config core.pager '!cmd'` ran and wrote the repo config, so the deny list names those forms. The runner also starts the reviewer, and its own `git reset` and `git clean`, with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_PAGER=cat`, so no system or user git config applies.
 
-The repo's own `.git/config` still applies, and a hostile one can run commands (for example `core.fsmonitor`, or `diff.external` with `git show --ext-diff`). `build --isolate` makes a fresh repo with no inherited config, which closes this for the reviewer. Run untrusted eval sets in a sandbox (container or VM) regardless.
+A hostile `.git/config` can run commands (for example `core.fsmonitor`, or `diff.external` with `git show --ext-diff`). The default `build` makes a fresh repo with no inherited config, which closes this for the reviewer. With `--no-isolate` the source repo's config applies again, so use that flag for trusted repos only. Run untrusted eval sets in a sandbox (container or VM) regardless.
 
 `run --unsafe-bypass` swaps in `--permission-mode bypassPermissions` for the default command. Use it only inside a container or VM that holds nothing you need. It cannot modify a custom `--reviewer`; put the flags you want in that command.
 

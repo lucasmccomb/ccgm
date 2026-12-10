@@ -23,7 +23,7 @@ Measure whether a reviewer finds bugs that shipped, and whether it over-flags cl
 3. **Splits.** Put about a third of the bugs in `test`, the rest in `tune`; ask the user which if they have a preference. The test split cannot change after the first `build`.
 4. **Add controls**, then build:
    `ccgm-review-eval controls --keys K --ref main --window-days 30 --write`, then
-   `ccgm-review-eval build --keys K --out EVAL --isolate`. Run `controls` before the first `build`; later controls change the frozen test split.
+   `ccgm-review-eval build --keys K --out EVAL`. Examples are isolated repos by default; pass `--no-isolate` only for a trusted repo. Run `controls` before the first `build`; later controls change the frozen test split.
 5. **Run on tune** while changing the reviewer: `ccgm-review-eval run --evalset EVAL --split tune`, then `judge --run RUN`, then `score --run RUN`.
 6. **Run on test** once, after tuning is done. Do not tune against test results.
 7. **Track outcomes.** Run `ccgm-review-eval outcomes --repo OWNER/NAME --since DATE` before and after a reviewer change. It counts merged PRs, later reverts and maintainer rejections.
