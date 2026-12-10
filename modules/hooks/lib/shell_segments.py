@@ -98,7 +98,7 @@ __all__ = [
     "segment_words",
     "git_command",
     "static_path",
-    "capped_git_subcommands",
+    "capped_mentions_git",
 ]
 
 _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
@@ -563,18 +563,33 @@ def command_words(tokens: list[str]) -> tuple[list[str], list[str]] | None:
     return assignments, []
 
 
-def git_subcommand(argv: list[str]) -> tuple[int, list[str]] | None:
+def git_subcommand(argv: list[str]) -> tuple[int, list[str | None]] | None:
     """For an argv whose command is git (any path), (index of the subcommand,
     the `-C` directories in order); None if argv is not git or has no
-    subcommand. Global options and their values are skipped."""
+    subcommand. Global options and their values are skipped. `-C <dir>` and
+    `-C<dir>` add their directory; `--git-dir` and `--work-tree` (either
+    form) add None, a repository not known from the words: static_path
+    rejects it, so callers fail closed."""
     if not argv or argv[0].rsplit("/", 1)[-1] != "git":
         return None
-    dirs: list[str] = []
+    dirs: list[str | None] = []
     j = 1
     while j < len(argv) and argv[j].startswith("-"):
-        if argv[j] == "-C" and j + 1 < len(argv):
-            dirs.append(argv[j + 1])
-        j += 2 if argv[j] in _GIT_VALUE_OPTS or argv[j] in ("-c", "--config-env") else 1
+        arg = argv[j]
+        if arg == "-C":
+            dirs.append(argv[j + 1] if j + 1 < len(argv) else None)
+            j += 2
+        elif arg.startswith("-C"):
+            dirs.append(arg[2:])
+            j += 1
+        elif arg in ("--git-dir", "--work-tree"):
+            dirs.append(None)
+            j += 2
+        elif arg.startswith(("--git-dir=", "--work-tree=")):
+            dirs.append(None)
+            j += 1
+        else:
+            j += 2 if arg in _GIT_VALUE_OPTS or arg in ("-c", "--config-env") else 1
     if j >= len(argv):
         return None
     return j, dirs
@@ -640,32 +655,24 @@ def _coarse_tokens(segment: str) -> list[str]:
 
 
 def _coarse_git_command(segment: str) -> tuple[list[str], list[str]] | None:
-    """git_command for a segment past a lexer cap. Padding can sit anywhere,
-    so the subcommand is not read by position: argv is `git`, the `-C`
-    options seen after the first word naming git, then everything from the
-    first word that is a subcommand the hooks act on. None when the text
-    does not mention git."""
+    """git_command for a segment past a lexer cap, for the hard-block
+    checks that read argv (force branch-delete): `git`, then everything from
+    the first word that is a subcommand the hooks act on, since padding can
+    sit anywhere. None when the text does not mention git. The branch and
+    workflow rules do not use it: capped_mentions_git makes them fail
+    closed."""
     tokens = _coarse_tokens(segment)
     if not any("git" in t for t in tokens):
         return None
-    start = next((k for k, t in enumerate(tokens) if t.rsplit("/", 1)[-1] == "git"), 0)
-    rest = tokens[start:]
-    dirs = [x for k, t in enumerate(rest[:-1]) if t == "-C" for x in ("-C", rest[k + 1])]
-    at = next((k for k, t in enumerate(rest) if t in _GIT_POLICY_SUBCOMMANDS), len(rest))
-    return [], ["git", *dirs, *rest[at:]]
+    at = next((k for k, t in enumerate(tokens) if t in _GIT_POLICY_SUBCOMMANDS), len(tokens))
+    return [], ["git", *tokens[at:]]
 
 
-def capped_git_subcommands(segment: str) -> list[str] | None:
-    """For a segment past the lexer's cap that mentions git: every word that
-    is a git subcommand a policy hook acts on (possibly none, which callers
-    treat as an unknown mutation). None when the segment is not capped or
-    does not mention git."""
-    if segment_words(segment) is not None:
-        return None
-    tokens = _coarse_tokens(segment)
-    if not any("git" in t for t in tokens):
-        return None
-    return [t for t in tokens if t in _GIT_POLICY_SUBCOMMANDS]
+def capped_mentions_git(segment: str) -> bool:
+    """True for a segment past the lexer's cap whose text mentions git. Its
+    subcommand and repository cannot be read, so callers treat it as an
+    unknown mutation in an unknown repository: ask, or block in bypass."""
+    return segment_words(segment) is None and any("git" in t for t in _coarse_tokens(segment))
 
 
 def git_command(segment: str) -> tuple[list[str], list[str]] | None:

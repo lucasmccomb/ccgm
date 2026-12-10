@@ -55,7 +55,7 @@ sys.path.append(str(Path(__file__).resolve().parent.parent / "lib"))
 import hook_utils  # noqa: E402
 from shell_segments import (  # noqa: E402
     advisory_decision,
-    capped_git_subcommands,
+    capped_mentions_git,
     git_command,
     git_subcommand,
     policy_segments,
@@ -419,22 +419,33 @@ def _parse_git_segment(
     if found is None:
         return None
     i, dirs = found
-    if not all(static_path(d) for d in dirs):
-        # `-C "$D"`, a glob or `~user`: the repository is not known until the
-        # command runs.
+    repo = _resolve_repo(dirs, cwd)
+    if repo is None and dirs:
         return argv[i], argv[i + 1:], unknown_repo, hatch
-    repo = cwd
-    for d in dirs:
-        d = os.path.expanduser(d)
-        repo = os.path.join(repo, d) if repo else d
     return argv[i], argv[i + 1:], repo, hatch
 
 
-def _repo_unknown(segment: str) -> bool:
-    """True if the segment's git `-C` path is not known before it runs."""
+def _resolve_repo(dirs: list[str | None], cwd: str | None) -> str | None:
+    """The directory git runs in: cwd, then each `-C` relative to the one
+    before. None when a directory is not known before the command runs
+    (an expansion, a glob, `~user`, `--git-dir`/`--work-tree`) or is not an
+    existing directory."""
+    repo = cwd
+    for d in dirs:
+        if not static_path(d):
+            return None
+        d = os.path.expanduser(d)
+        repo = os.path.join(repo, d) if repo else d
+    if dirs and not os.path.isdir(repo or ""):
+        return None
+    return repo
+
+
+def _repo_unknown(segment: str, cwd: str | None) -> bool:
+    """True if the repository the segment's git acts on is not known now."""
     command = git_command(segment)
     found = git_subcommand(command[1]) if command else None
-    return bool(found) and not all(static_path(d) for d in found[1])
+    return bool(found and found[1]) and _resolve_repo(found[1], cwd) is None
 
 
 # The repo of a segment whose `-C` path is not known before it runs.
@@ -617,7 +628,7 @@ def _destructive_segment(segment: str, cwd: str | None) -> None:
     sub, args, repo, hatch = parsed
     if hatch:
         return
-    if _destructive_shape(sub, args) and _repo_unknown(segment):
+    if _destructive_shape(sub, args) and _repo_unknown(segment, cwd):
         raise Uncertain(
             f"`{segment}` may discard work in a repository whose -C path is not "
             "known before the command runs, so it cannot be checked."
@@ -866,7 +877,7 @@ def _check_commit_segment(segment: str, cwd: str | None) -> None:
     _, args, repo, attr_hatch = attr
     opts = _commit_options(args)
 
-    unknown_repo = _repo_unknown(segment)
+    unknown_repo = _repo_unknown(segment, cwd)
     if not attr_hatch and not _env_hatch(_ATTRIBUTION_HATCH):
         # -m and --trailer text first: no file read can hide it.
         texts = list(opts.messages)
@@ -950,10 +961,11 @@ def evaluate_segment(segment: str, cwd: str | None) -> None:
     cannot be decided raises Uncertain after every rule that can be decided
     has run, so a certain hard block always wins.
     """
-    capped = capped_git_subcommands(segment)
-    if capped is not None:
-        _capped_segment(segment, cwd, capped)
-        return
+    if capped_mentions_git(segment):
+        raise Uncertain(
+            "This command mentions git but is too long or too deeply nested to "
+            "read in full, so its git subcommand and repository cannot be checked."
+        )
     pending: list[Uncertain] = []
     for rule in (_destructive_segment, _git_rules_segment, _branch_rules_segment):
         try:
@@ -962,28 +974,6 @@ def evaluate_segment(segment: str, cwd: str | None) -> None:
             pending.append(exc)
     if pending:
         raise pending[0]
-
-
-def _capped_segment(segment: str, cwd: str | None, subcommands: list[str]) -> None:
-    """A segment past the lexer's cap that mentions git: its words cannot be
-    read, so a commit or push on a protected branch hard-blocks and anything
-    else that mentions git is Uncertain."""
-    if (
-        {"commit", "push"} & set(subcommands)
-        and os.environ.get(_MAIN_HATCH) != "1"
-        and is_protected_branch(get_current_branch(cwd) or "")
-        and not is_direct_to_main_repo(cwd)
-    ):
-        deny(
-            f"Cannot {'commit' if 'commit' in subcommands else 'push'} on protected "
-            f"branch '{get_current_branch(cwd)}' (the command is too long or too "
-            "deeply nested to read in full). Create a feature branch first."
-        )
-    raise Uncertain(
-        "This command mentions git but is too long or too deeply nested to read "
-        f"in full (subcommands seen: {', '.join(subcommands) or 'none'}), so it "
-        "cannot be checked."
-    )
 
 
 def evaluate(command: str, cwd: str | None, bypass: bool = False) -> None:

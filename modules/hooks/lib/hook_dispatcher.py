@@ -261,7 +261,10 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
            b. Skip if bypass mode is active AND the check is not bypass-safe.
            c. Run the handler; flush any advisory text to stderr.
            d. A short_circuit check's hard_block is emitted at once; its
-              other decisions settle the segment (later checks skipped).
+              allow or deny settles the segment (later checks skipped). Its
+              ask does not: later checks still run, and only their deny or
+              hard_block replaces it, so a certain block always beats an
+              uncertain ask.
            e. Otherwise keep the segment's strongest decision by
               DECISION_RANK (ties keep the earlier check).
          An ADVISORY_SEGMENT counts per advisory_decision: skipped in
@@ -296,6 +299,7 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
         if advisory and ceiling is None:
             continue
         seg_decision, seg_reason = PASS, ""
+        pending_ask: Optional[str] = None
         for check in manifest.ordered():
             if (segmented and not check.per_segment) or not runnable(check):
                 continue
@@ -305,10 +309,15 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
             if check.short_circuit:
                 if result.decision == HARD_BLOCK and not advisory:
                     _emit_and_exit(result.decision, result.reason)
+                if result.decision == ASK:
+                    pending_ask = pending_ask or result.reason
+                    continue
                 seg_decision, seg_reason = result.decision, result.reason
                 break
             if DECISION_RANK[result.decision] > DECISION_RANK[seg_decision]:
                 seg_decision, seg_reason = result.decision, result.reason
+        if pending_ask is not None and seg_decision not in (DENY, HARD_BLOCK):
+            seg_decision, seg_reason = ASK, pending_ask
         if advisory:
             if CHAIN_RANK[seg_decision] < CHAIN_RANK[ASK]:
                 continue

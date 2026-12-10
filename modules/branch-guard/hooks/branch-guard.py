@@ -86,8 +86,9 @@ sys.path.append(str(Path(__file__).resolve().parents[2] / "hooks" / "lib"))
 try:
     from shell_segments import (
         advisory_decision,
-        capped_git_subcommands,
+        capped_mentions_git,
         git_command,
+        git_subcommand,
         leading_assignments,
         policy_segments,
         segment_command,
@@ -96,8 +97,23 @@ try:
     )
 except ImportError:  # plugin install without the hooks module
 
-    def capped_git_subcommands(segment: str) -> list[str] | None:
-        return None
+    def capped_mentions_git(segment: str) -> bool:
+        return False
+
+    def git_subcommand(argv: list[str]) -> tuple[int, list[str | None]] | None:
+        dirs: list[str | None] = []
+        j = 1
+        while j < len(argv) and argv[j].startswith("-"):
+            arg = argv[j]
+            if arg == "-C" or arg in _GIT_FLAGS_WITH_ARG:
+                dirs += [argv[j + 1] if j + 1 < len(argv) else None] if arg == "-C" else []
+                dirs += [None] if arg in ("--git-dir", "--work-tree") else []
+                j += 2
+            else:
+                dirs += [arg[2:]] if arg.startswith("-C") else []
+                dirs += [None] if arg.startswith(("--git-dir=", "--work-tree=")) else []
+                j += 1
+        return (j, dirs) if j < len(argv) else None
 
     def static_path(value: str | None) -> bool:
         return value is not None and not re.search(r"[$`*?\[{]|^~[^/]", value)
@@ -408,39 +424,22 @@ def _mutation(segment: str) -> list[tuple[str, str | None]]:
     found: list[tuple[str, str | None]] = []
     # git's argv from the lexer's words (shell_segments.git_command): quoting,
     # redirections, assignments and wrappers never hide it.
+    if capped_mentions_git(segment):
+        # Past the lexer's cap: an unknown mutation in an unknown repository.
+        return [(UNKNOWN_SUBCOMMAND, _UNKNOWN_DIR)]
     command = git_command(segment)
-    if command is None:
+    parsed = git_subcommand(command[1]) if command else None
+    if parsed is None:
         return found
+    i, dirs = parsed
     tokens = command[1]
-    i = 1
-    dirs: list[str] = []  # every -C, in order
-    while i < len(tokens):
-        tok = tokens[i]
-        if tok in _GIT_FLAGS_WITH_ARG and i + 1 < len(tokens):
-            if tok == "-C":
-                dirs.append(tokens[i + 1])
-            i += 2
-            continue
-        if tok.startswith("-C") and len(tok) > 2:
-            dirs.append(tok[2:])
-            i += 1
-            continue
-        if tok.startswith("-"):
-            i += 1
-            continue
-        break
-    c_path = _compose_dirs(dirs)
-    capped = capped_git_subcommands(segment)
-    if capped is not None:
-        # Past the lexer's cap the words cannot be read by position: every
-        # mutating subcommand seen counts, and none seen at all is unknown.
-        hits = [s for s in dict.fromkeys(capped) if s in MUTATING_GIT_SUBCOMMANDS]
-        if not capped:
-            hits = [UNKNOWN_SUBCOMMAND]
-        return [(s, c_path) for s in hits]
-    if i < len(tokens) and tokens[i] in MUTATING_GIT_SUBCOMMANDS:
-        found.append((tokens[i], c_path))
+    if tokens[i] in MUTATING_GIT_SUBCOMMANDS:
+        found.append((tokens[i], _compose_dirs(dirs)))
     return found
+
+
+# The c_path of a repository not known before the command runs.
+_UNKNOWN_DIR = "$unknown"
 
 
 # The subcommand of a capped segment that mentions git but names none the
@@ -448,14 +447,15 @@ def _mutation(segment: str) -> list[tuple[str, str | None]]:
 UNKNOWN_SUBCOMMAND = "<unknown subcommand>"
 
 
-def _compose_dirs(dirs: list[str]) -> str | None:
+def _compose_dirs(dirs: list[str | None]) -> str | None:
     """The directory several `-C` options name, each relative to the one
-    before (as git reads them). The first path not known before the command
-    runs is returned as is, so _violation fails closed on it."""
+    before (as git reads them). A path not known before the command runs
+    (or a `--git-dir`/`--work-tree`) gives _UNKNOWN_DIR, so _violation fails
+    closed on it."""
     path: str | None = None
     for d in dirs:
         if not static_path(d):
-            return d
+            return _UNKNOWN_DIR
         d = os.path.expanduser(d)
         path = d if path is None or os.path.isabs(d) else os.path.join(path, d)
     return path
@@ -465,9 +465,10 @@ def _violation(c_path: str | None, cwd: str) -> tuple[str, str] | None:
     """default_branch_violation for the repo a git command acts on. A `-C`
     path not known before the command runs (an expansion, a substitution, a
     glob, `~user`) counts as a repo on its default branch: fail closed."""
-    if c_path is not None and not static_path(c_path):
+    if c_path is not None and (not static_path(c_path) or not os.path.isdir(_check_dir(c_path, cwd))):
         return ("its default branch (assumed)",
-                f"the repository at -C {c_path!r}, a path not known before the command runs")
+                "a repository not known before the command runs (an unresolvable "
+                "-C path, --git-dir or --work-tree, or a command too long to read)")
     return default_branch_violation(_check_dir(c_path, cwd))
 
 
@@ -527,12 +528,17 @@ def main() -> None:
         command = tool_input.get("command", "") or ""
         blocking, advisory = git_mutations(command)
         bypass = data.get("permission_mode") == "bypassPermissions"
+        # Every hit first: a certain violation denies; an unknown one asks
+        # only after no hit denied (it denies in bypass mode).
+        uncertain = None
         for subcommand, c_path in blocking:
             violation = _violation(c_path, cwd)
             if violation and subcommand == UNKNOWN_SUBCOMMAND and not bypass:
-                ask(f"`git` ({subcommand})", *violation)
+                uncertain = uncertain or (subcommand, violation)
             elif violation:
                 deny(f"`git {subcommand}`", *violation)
+        if uncertain:
+            ask(f"`git` ({uncertain[0]})", *uncertain[1])
         if advisory_decision(data.get("permission_mode") == "bypassPermissions"):
             for subcommand, c_path in advisory:
                 violation = _violation(c_path, cwd)

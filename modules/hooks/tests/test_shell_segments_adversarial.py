@@ -537,6 +537,20 @@ ROUND24 = [
     *both_modes("unknown-C-readonly-clean-dry", 'git -C "$D" clean -n', "feat", ("allow", "ask"), ("allow", "ask"), via="dispatch"),
     *both_modes("unknown-C-reset-keep", 'git -C "$D" checkout -- .', "feat", AT_LEAST_ASK, "deny", via="dispatch"),
 ]
+# 25. Capped git segments are always unknown; a certain deny beats an
+#     earlier ask; attached -C, --git-dir and --work-tree are read.
+ROUND25 = [
+    *both_modes("capped-policy-and-status-guard", "git " + "a" * 20_000 + " status push", "main", AT_LEAST_ASK, "deny", via="guard"),
+    *both_modes("capped-policy-and-status-dispatch", "git " + "a" * 20_000 + " status push", "feat", AT_LEAST_ASK, "deny", via="dispatch"),
+    *both_modes("ask-then-deny-guard", "git " + "a" * 20_000 + " status && git add .", "main", "deny", "deny", via="guard"),
+    *both_modes("attached-C-missing-commit-main", "git -Cfoo commit -m x", "main", "deny", "deny"),
+    *both_modes("attached-C-dot-commit-main", "git -C. commit -m x", "main", "deny", "deny"),
+    *both_modes("git-dir-eq-commit", "git --git-dir=x commit -m '#1217: x'", "feat", "deny", "deny"),
+    *both_modes("git-dir-sep-commit", "git --git-dir x commit -m '#1217: x'", "feat", "deny", "deny"),
+    *both_modes("work-tree-eq-commit", "git --work-tree=x commit -m '#1217: x'", "feat", "deny", "deny"),
+    *both_modes("work-tree-sep-add-guard", "git --work-tree x add .", "feat", "deny", "deny", via="guard"),
+    *both_modes("missing-C-commit-main", "git -C no-such-dir commit -m x", "main", "deny", "deny"),
+]
 # Each hook call in a CAPS row must finish inside this bound (seconds).
 HOOK_BOUND = 1.0
 # Lexer-level shapes; each must return within the wall-clock bound.
@@ -641,6 +655,9 @@ class Test01AdversarialRows(tc.TableCase):
 
     def test_round24_rows(self):
         self.check_rows(ROUND24)
+
+    def test_round25_rows(self):
+        self.check_rows(ROUND25)
 
     def test_one_quote_parser_and_git_config(self):
         self.check_rows(ONE_QUOTE)
