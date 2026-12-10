@@ -22,6 +22,8 @@ Claude Code supports these hook types:
 
 Hooks are registered in `settings.json` under the `hooks` key. Each hook specifies its type, an optional matcher (e.g., `Bash` to only fire on Bash tool calls), and the command to run.
 
+`update.sh --prune` merges the registrations each installed module declares, then prunes stale ones. Known gap: a hand-added registration of a CCGM script, with different arguments, at the same event and matcher a module declares, is replaced by the module's. Workaround: call the script through a wrapper script, or use a different matcher.
+
 ## Installed hooks
 
 The **hooks** module installs 15 hooks, 6 Python libraries, and a settings partial. Nine other modules add the rest: **advisor-mode** 4, **self-improving** 3, **subagent-patterns** 2, **relevance-injection** 2, and one each from **branch-guard**, **ask-context**, **startup-dashboard**, **commands-preamble**, and **persist**. Total: 31 hooks across 10 modules (the **autoheal** module's 6 hooks are documented in their own section below, bringing the installed total to 37). The **dreaming** module adds one more, `dreaming-health.py`, documented in the last section.

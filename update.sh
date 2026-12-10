@@ -12,6 +12,7 @@ source "${CCGM_ROOT}/lib/ui.sh"
 source "${CCGM_ROOT}/lib/modules.sh"
 source "${CCGM_ROOT}/lib/repair.sh"
 source "${CCGM_ROOT}/lib/merge.sh"
+source "${CCGM_ROOT}/lib/template.sh"
 
 # ============================================================
 # Helper: Check installed file drift
@@ -298,7 +299,8 @@ _migrate_legacy_mcp_json() {
 }
 
 # ============================================================
-# --prune: remove stale CCGM state from the live install, nothing else.
+# --prune: sync new module files and hook registrations into the live install
+# (_sync_modules), then remove stale CCGM state, nothing else.
 # Deletes dangling symlinks and the hook registrations CCGM owns that no
 # installed module declares, and collapses duplicates (prune_settings_hooks in
 # lib/merge.sh). Modules come from the install manifest, so modules added with
@@ -307,6 +309,83 @@ _migrate_legacy_mcp_json() {
 # passes it.
 # ============================================================
 PRUNE=false
+
+# Sync the install with the checkout for the modules the manifest lists:
+# install files they ship that the install lacks, and merge the hook
+# registrations their settings partials declare that live settings lack.
+# Only absent targets are written, so hand edits stay; only the "hooks" key of
+# a partial is merged, so defaultMode and permissions stay. The manifest gains
+# the new files and merge records so uninstall still finds them. Global scope
+# only, like the rest of --prune. Modules outside the manifest are not touched.
+_sync_modules() {
+  local claude_dir="$1" manifest="$2"; shift 2
+  local link_mode env_file="${claude_dir}/.ccgm.env" settings="${claude_dir}/settings.json"
+  link_mode=$(jq -r '.linkMode // false' "$manifest")
+
+  local mod src target template merge full_src full_target tmp before merged_entry
+  local new_files=() new_merged=() synced=0 recorded
+  recorded=$(jq -r '.files[]?' "$manifest")
+  for mod in "$@"; do
+    [ -f "${CCGM_ROOT}/modules/${mod}/module.json" ] || continue
+    get_module_scope "$mod" | grep -qx global || continue
+    while IFS='|' read -r src target _ template merge; do
+      full_src="${CCGM_ROOT}/modules/${mod}/${src}"
+      full_target="${claude_dir}/${target}"
+      [ -f "$full_src" ] || continue
+      if [ "$merge" = "true" ]; then
+        [ "$target" = "settings.json" ] || continue
+        tmp=$(mktemp)
+        cp "$full_src" "$tmp"
+        [ "$template" = "true" ] && expand_templates "$tmp" "$env_file"
+        # Keep only "hooks"; a partial without hooks has nothing to merge.
+        if ! jq -e '.hooks' "$tmp" >/dev/null 2>&1; then rm -f "$tmp"; continue; fi
+        jq '{hooks: .hooks}' "$tmp" > "${tmp}.hooks" && mv "${tmp}.hooks" "$tmp"
+        init_settings "$settings"
+        before=$(jq -c . "$settings" 2>/dev/null)
+        merge_settings "$settings" "$tmp"
+        if [ "$before" != "$(jq -c . "$settings" 2>/dev/null)" ]; then
+          merged_entry=$(record_merged_partial "$settings" "$tmp" "$claude_dir")
+          [ -n "$merged_entry" ] && new_merged+=("$merged_entry")
+          ui_success "Merged new registrations from $mod"
+          synced=$((synced + 1))
+        fi
+        rm -f "$tmp"
+        continue
+      fi
+      if [ -e "$full_target" ] || [ -L "$full_target" ]; then
+        # Already there (the drift check above may have just installed it):
+        # claim it in the manifest when it is CCGM's own link or copy.
+        if ! printf '%s\n' "$recorded" | grep -qxF -- "$full_target" \
+           && { _link_into_root "$full_target" "$CCGM_ROOT" || cmp -s "$full_src" "$full_target"; }; then
+          new_files+=("$full_target")
+          synced=$((synced + 1))
+        fi
+        continue
+      fi
+      mkdir -p "$(dirname "$full_target")"
+      if [ "$link_mode" = "true" ] && [ "$template" = "false" ]; then
+        ln -s "$full_src" "$full_target"
+        ui_success "Linked: $target (from $mod)"
+      else
+        cp "$full_src" "$full_target"
+        [ "$template" = "true" ] && expand_templates "$full_target" "$env_file"
+        ui_success "Copied: $target (from $mod)"
+      fi
+      new_files+=("$full_target")
+      synced=$((synced + 1))
+    done < <(get_module_files "$mod")
+  done
+
+  [ "$synced" -gt 0 ] || return 0
+  local files_json='[]' merged_json='[]' tmp_manifest
+  [ ${#new_files[@]} -gt 0 ] && files_json=$(printf '%s\n' "${new_files[@]}" | jq -R . | jq -s .)
+  [ ${#new_merged[@]} -gt 0 ] && merged_json=$(printf '%s\n' "${new_merged[@]}" | jq -s .)
+  tmp_manifest=$(mktemp)
+  jq --argjson f "$files_json" --argjson m "$merged_json" \
+    '.files = ((.files // []) + $f | unique)
+     | .mergedFiles = ((.mergedFiles // []) + $m | unique_by(.target + "|" + .partial))' \
+    "$manifest" > "$tmp_manifest" && mv "$tmp_manifest" "$manifest"
+}
 
 _prune_only() {
   local claude_dir="${HOME}/.claude" manifest="${HOME}/.claude/.ccgm-manifest.json"
@@ -322,6 +401,7 @@ _prune_only() {
   done < <(jq -r '.modules[]?' "$manifest")
 
   repair_dangling_symlinks "$claude_dir"
+  _sync_modules "$claude_dir" "$manifest" ${modules[@]+"${modules[@]}"}
   prune_settings_hooks "${claude_dir}/settings.json" "$claude_dir" "$CCGM_ROOT" "$manifest" ${modules[@]+"${modules[@]}"} \
     && ui_success "Pruned stale hook registrations"
 }
