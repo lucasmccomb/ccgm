@@ -123,3 +123,18 @@ def test_undo_pr_review_closes_and_deletes():
     undo.undo_pr_review(fake, "https://github.com/example-owner/example-app/pull/8", "app-improve/job1")
     assert calls == [("close", "https://github.com/example-owner/example-app/pull/8"),
                      ("delete", "app-improve/job1")]
+
+
+def test_undo_retry_after_fallback_cleans_the_kept_branch(make_repo):
+    repo = make_repo(files={"src/app.ts": "old\n"})
+    rng = landed_job(repo, "job1", "src/app.ts", "new\n")
+    (repo / "src" / "app.ts").write_text("dirty\n")
+    first = undo.undo_dev_tree(repo, rng, job_id="job1")
+    assert first.ok and first.land.mode == "pr-review"
+    assert git(repo, "branch", "--list", "app-improve/undo-job1")
+    git(repo, "checkout", "--", "src/app.ts")
+    second = undo.undo_dev_tree(repo, rng, job_id="job1")
+    assert second.ok and second.land.mode == "dev-tree", second.reason
+    assert (repo / "src" / "app.ts").read_text() == "old\n"
+    assert git(repo, "branch", "--list", "app-improve/undo-job1") == ""
+    assert "undo-job1" not in git(repo, "worktree", "list")

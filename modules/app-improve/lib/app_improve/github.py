@@ -82,8 +82,16 @@ class GitHub:
                        "--title", _title(title), "--body-file", "-", body=redact(body, BODY_CAP))
         return self._url_from(out, "pull")
 
-    def close_pr(self, pr_url):
-        self._gh("pr", "close", self.check_url(pr_url, "pull"))
+    def close_pr(self, pr_url, comment=None):
+        args = ["pr", "close", self.check_url(pr_url, "pull")]
+        if comment:
+            args += ["--comment", redact(comment, BODY_CAP)]
+        self._gh(*args)
+
+    def close_issue(self, issue_url, comment):
+        """Close an issue as not planned, with a comment saying why."""
+        self._gh("issue", "close", self.check_url(issue_url, "issues"),
+                 "--comment", redact(comment, BODY_CAP), "--reason", "not planned")
 
     def push_branch(self, branch, remote="origin"):
         gitutil.safe_ref(branch)

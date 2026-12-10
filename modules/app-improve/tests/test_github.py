@@ -142,3 +142,28 @@ def test_title_is_capped_and_single_line(gh, repo_with_remote):
     argv = gh.calls()[0]["argv"]
     title = argv[argv.index("--title") + 1]
     assert "\n" not in title and len(title) <= 120
+
+
+def test_close_pr_with_comment(gh, repo_with_remote):
+    repo, _ = repo_with_remote
+    client(repo).close_pr("https://github.com/example-owner/example-app/pull/8", comment="reverted")
+    assert gh.calls()[0]["argv"] == ["pr", "close", "https://github.com/example-owner/example-app/pull/8",
+                                     "--comment", "reverted"]
+
+
+def test_close_issue_not_planned_with_comment(gh, repo_with_remote):
+    repo, _ = repo_with_remote
+    client(repo).close_issue("https://github.com/example-owner/example-app/issues/7", "no PR; token ghp_" + "a" * 30)
+    argv = gh.calls()[0]["argv"]
+    assert argv[:3] == ["issue", "close", "https://github.com/example-owner/example-app/issues/7"]
+    assert argv[argv.index("--reason") + 1] == "not planned"
+    assert argv[argv.index("--comment") + 1] == "no PR; token [REDACTED_GITHUB_TOKEN]"
+
+
+def test_close_issue_rejects_foreign_or_pr_url(gh, repo_with_remote):
+    repo, _ = repo_with_remote
+    with pytest.raises(GitHubError):
+        client(repo).close_issue("https://github.com/x/y/issues/1", "c")
+    with pytest.raises(GitHubError):
+        client(repo).close_issue("https://github.com/example-owner/example-app/pull/8", "c")
+    assert gh.calls() == []

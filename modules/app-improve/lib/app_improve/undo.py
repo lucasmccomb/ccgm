@@ -10,6 +10,7 @@ delete the branch.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 
@@ -55,6 +56,12 @@ def undo_dev_tree(repo, landed_range, *, job_id, later_jobs=()):
         return UndoResult(ok=False, reason="the job's commits are not in the checkout's history; nothing to revert")
 
     undo_branch = f"app-improve/undo-{job_id}"
+    # A retry starts clean: an earlier attempt that fell back to pr-review kept
+    # its revert branch, and a crash may have left the scratch worktree.
+    leftover = checks.worktrees_root() / f"undo-{job_id}"
+    if os.path.lexists(leftover):
+        checks.remove_worktree(repo, leftover)
+    gitutil.run(repo, "branch", "-D", undo_branch, check=False)
     wt = checks.create_worktree(repo, f"undo-{job_id}", undo_branch, head)
     keep_branch = False
     try:

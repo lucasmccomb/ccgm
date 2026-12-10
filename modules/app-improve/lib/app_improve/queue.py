@@ -32,8 +32,10 @@ TRANSITIONS = {
 FIELDS = {
     "base_sha", "base_branch", "worktree", "git_dir", "git_file", "branch", "pgid",
     "landed_range", "pr_url", "issue_url", "error", "land_mode",
+    "land_reason", "undo_status", "undo_reason",
 }
 DEFAULT_HOURLY_LIMIT = 10
+SCHEMA_VERSION = 2  # 1: U1 jobs table; 2: land_reason and undo columns
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -55,6 +57,9 @@ CREATE TABLE IF NOT EXISTS jobs (
     pr_url TEXT,
     issue_url TEXT,
     error TEXT,
+    land_reason TEXT,
+    undo_status TEXT,
+    undo_reason TEXT,
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     finished_at REAL
@@ -91,7 +96,32 @@ class JobStore:
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.executescript(SCHEMA)
+        self._migrate()
         os.chmod(self.path, 0o600)
+
+    def _migrate(self):
+        """Add any column SCHEMA has and an older jobs table lacks.
+
+        The wanted columns come from SCHEMA itself (applied to an in-memory
+        db), so a column added to SCHEMA later is migrated with no extra code.
+        """
+        mem = sqlite3.connect(":memory:")
+        mem.executescript(SCHEMA)
+        wanted = mem.execute("PRAGMA table_info(jobs)").fetchall()
+        mem.close()
+        have = {row[1] for row in self._db.execute("PRAGMA table_info(jobs)")}
+        for _cid, name, ctype, notnull, default, _pk in wanted:
+            if name in have:
+                continue
+            if notnull and default is None:
+                raise RuntimeError(f"{self.path}: cannot add required column '{name}' to an old jobs table")
+            col = f"{name} {ctype}"
+            if notnull:
+                col += " NOT NULL"
+            if default is not None:
+                col += f" DEFAULT {default}"
+            self._db.execute(f"ALTER TABLE jobs ADD COLUMN {col}")
+        self._db.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     def close(self):
         with self._lock:
@@ -182,6 +212,15 @@ class JobStore:
         with self._lock:
             rows = self._db.execute(
                 f"SELECT * FROM jobs WHERE state NOT IN ({marks}) ORDER BY created_at", tuple(TERMINAL)
+            ).fetchall()
+        return [self._to_dict(r) for r in rows]
+
+    def landed_after(self, app_id, created_at):
+        """Landed jobs of `app_id` created after `created_at`, oldest first."""
+        with self._lock:
+            rows = self._db.execute(
+                "SELECT * FROM jobs WHERE app_id = ? AND state = 'landed' AND created_at > ?"
+                " ORDER BY created_at", (app_id, created_at),
             ).fetchall()
         return [self._to_dict(r) for r in rows]
 
