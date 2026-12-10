@@ -26,10 +26,18 @@ ALLOWS:
 - Merge commits and --amend without -m skip validation
 - ALLOW_MAIN_COMMIT=1 env var for emergencies
 - Not in a git repo → allow all
+
+Every rule runs on every lexer segment of a chained command
+(lib/shell_segments.py): `echo hi && git commit ...` is checked like
+`git commit ...`. A violation in a piece only the quote-blind coarse split
+finds asks instead of blocking, since it may be quoted text. An escape hatch
+counts only from the environment or as a leading assignment of the segment it
+governs (`ALLOW_GIT_STASH=1 git stash`), never from text elsewhere in the chain.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -37,10 +45,22 @@ import shlex
 import stat
 import subprocess
 import sys
+from contextlib import redirect_stderr
+from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
+# Fallback for a checkout run in place: the module's own lib directory.
+sys.path.append(str(Path(__file__).resolve().parent.parent / "lib"))
 import hook_utils  # noqa: E402
+from shell_segments import (  # noqa: E402
+    advisory_decision,
+    capped_mentions_git,
+    git_command,
+    git_subcommand,
+    policy_segments,
+    static_path,
+)
 
 # ─── Protected branches ──────────────────────────────────────────────
 # Any branch matching one of these names (case-insensitive) is blocked
@@ -94,12 +114,12 @@ except (FileNotFoundError, json.JSONDecodeError, TypeError):
     pass
 
 
-def is_direct_to_main_repo() -> bool:
+def is_direct_to_main_repo(cwd: str | None = None) -> bool:
     """Check if the current repo is allowlisted for direct-to-main workflow."""
     try:
         result = subprocess.run(
             ["git", "remote", "get-url", "origin"],
-            capture_output=True, text=True, timeout=2,
+            capture_output=True, text=True, timeout=2, cwd=cwd,
         )
         if result.returncode == 0:
             remote = result.stdout.strip()
@@ -114,7 +134,7 @@ def is_protected_branch(branch: str) -> bool:
     return branch.lower() in PROTECTED_BRANCHES_SET
 
 
-def get_current_branch() -> str | None:
+def get_current_branch(cwd: str | None = None) -> str | None:
     """Get current git branch. Returns None if not in a git repo."""
     try:
         result = subprocess.run(
@@ -122,6 +142,7 @@ def get_current_branch() -> str | None:
             capture_output=True,
             text=True,
             timeout=2,
+            cwd=cwd,
         )
         if result.returncode == 0:
             return result.stdout.strip()
@@ -153,21 +174,11 @@ def extract_commit_message(command: str) -> str | None:
     for pattern in patterns:
         match = re.search(pattern, cmd)
         if match:
-            return match.group(1)
+            # A coarse-split fragment (`-m "#12: a` cut at an operator inside
+            # the quotes) leaves a stray quote on the unquoted capture.
+            return match.group(1).strip("'\"")
 
     return None
-
-
-def is_commit_command(command: str) -> bool:
-    """Check if this is a git commit command."""
-    # Match: git commit, git commit -m, git commit --amend, etc.
-    # But NOT: git commit-graph, git commit-tree
-    return bool(re.match(r"git\s+commit(\s|$)", command))
-
-
-def is_push_command(command: str) -> bool:
-    """Check if this is a git push command."""
-    return bool(re.match(r"(SKIP_CHECKS=\S+\s+)?git\s+push(\s|$)", command))
 
 
 def is_merge_commit(command: str) -> bool:
@@ -220,10 +231,10 @@ def deny(reason: str) -> None:
     hook_utils.hard_block(reason)
 
 
-def check_commit(command: str, branch: str) -> None:
-    """Validate git commit commands against workflow rules."""
+def check_commit(command: str, branch: str, cwd: str | None = None) -> None:
+    """Validate one git commit segment against workflow rules."""
     # Direct-to-main repos skip all checks
-    if is_direct_to_main_repo():
+    if is_direct_to_main_repo(cwd):
         return
 
     # Emergency bypass
@@ -267,10 +278,10 @@ def check_commit(command: str, branch: str) -> None:
         )
 
 
-def check_push(command: str, branch: str) -> None:
-    """Validate git push commands against workflow rules."""
+def check_push(command: str, branch: str, cwd: str | None = None) -> None:
+    """Validate one git push segment against workflow rules."""
     # Direct-to-main repos skip all checks
-    if is_direct_to_main_repo():
+    if is_direct_to_main_repo(cwd):
         return
 
     # Emergency bypass
@@ -289,6 +300,8 @@ def check_push(command: str, branch: str) -> None:
     # the protected branch or an explicit different branch.
     # Allow: git push origin feature-branch (explicitly pushing a different branch)
     parts = command.split()
+    if "push" in parts:
+        parts = parts[parts.index("push") + 1:]  # skip assignments, git -C <path>
 
     # Find the refspec (what's being pushed)
     # git push origin branch-name -> pushing branch-name
@@ -308,8 +321,6 @@ def check_push(command: str, branch: str) -> None:
                 skip_next = False  # -u takes no argument by itself
             continue
         if part.startswith("-"):
-            continue
-        if part in ("git", "push"):
             continue
         # Skip env var prefix like SKIP_CHECKS=1
         if "=" in part:
@@ -348,9 +359,11 @@ def check_push(command: str, branch: str) -> None:
 # tracked modifications, untracked files, or commits no remote has. On a
 # clean tree they pass, so `git fetch && git reset --hard origin/main` works.
 # Every git error fails open (allow), matching the rest of this hook.
-# Escape hatch: ALLOW_DESTRUCTIVE_GIT=1 (env or inline on the command).
+# `reset --hard` is also blocked when HEAD holds commits no remote has: the
+# reset would drop them even on a clean tree.
+# Escape hatch: ALLOW_DESTRUCTIVE_GIT=1 (env, or a leading assignment of the
+# segment).
 _DESTRUCTIVE_HATCH = "ALLOW_DESTRUCTIVE_GIT"
-_SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
 
 
 def _git_out(args: list[str], cwd: str | None) -> str | None:
@@ -364,37 +377,79 @@ def _git_out(args: list[str], cwd: str | None) -> str | None:
     return result.stdout if result.returncode == 0 else None
 
 
+# shlex is pure Python (seconds per megabyte); past this size a segment is
+# split on blanks instead, which keeps every hook call fast.
+_SHLEX_LIMIT = 16 * 1024
+
+
+def _tokens(segment: str) -> list[str]:
+    if len(segment) > _SHLEX_LIMIT:
+        return segment.split()
+    try:
+        return shlex.split(segment)
+    except ValueError:
+        return segment.split()
+
+
+class Uncertain(Exception):
+    """A rule cannot be decided before the command runs (a capped segment,
+    an unknown `-C` repo, an unreadable message file). Callers ask in
+    default mode and hard-block in bypass mode."""
+
+
 def _parse_git_segment(
-    segment: str, cwd: str | None, hatch_var: str = _DESTRUCTIVE_HATCH
+    segment: str, cwd: str | None, hatch_var: str = _DESTRUCTIVE_HATCH,
+    unknown_repo: str | None = None,
 ):
     """Return (subcommand, args, repo_dir, hatch) for a git segment, else None.
 
     `hatch` is True when the segment carries an inline `<hatch_var>=1` prefix.
+    When a `-C` path is not known before the command runs, repo_dir is
+    `unknown_repo` (None unless the caller asks for the sentinel); callers
+    that depend on the repo check _repo_unknown() and fail closed.
     """
-    try:
-        tokens = shlex.split(segment)
-    except ValueError:
-        tokens = segment.split()
-    hatch = False
-    while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
-        if tokens[0] == f"{hatch_var}=1":
-            hatch = True
-        tokens.pop(0)
-    if not tokens or tokens[0] != "git":
+    # The lexer's words: quoting, redirections, wrappers, assignments, any
+    # path to git and its global options are read as shell_segments does.
+    normal = git_command(segment)
+    if normal is None:
         return None
+    assignments, argv = normal
+    hatch = f"{hatch_var}=1" in assignments
+    found = git_subcommand(argv)
+    if found is None:
+        return None
+    i, dirs = found
+    repo = _resolve_repo(dirs, cwd)
+    if repo is None and dirs:
+        return argv[i], argv[i + 1:], unknown_repo, hatch
+    return argv[i], argv[i + 1:], repo, hatch
+
+
+def _resolve_repo(dirs: list[str | None], cwd: str | None) -> str | None:
+    """The directory git runs in: cwd, then each `-C` relative to the one
+    before. None when a directory is not known before the command runs
+    (an expansion, a glob, `~user`, `--git-dir`/`--work-tree`) or is not an
+    existing directory."""
     repo = cwd
-    i = 1
-    while i < len(tokens) and tokens[i].startswith("-"):
-        if tokens[i] == "-C" and i + 1 < len(tokens):
-            repo = os.path.join(repo, tokens[i + 1]) if repo else tokens[i + 1]
-            i += 2
-        elif tokens[i] == "-c" and i + 1 < len(tokens):
-            i += 2
-        else:
-            i += 1
-    if i >= len(tokens):
+    for d in dirs:
+        if not static_path(d):
+            return None
+        d = os.path.expanduser(d)
+        repo = os.path.join(repo, d) if repo else d
+    if dirs and not os.path.isdir(repo or ""):
         return None
-    return tokens[i], tokens[i + 1:], repo, hatch
+    return repo
+
+
+def _repo_unknown(segment: str, cwd: str | None) -> bool:
+    """True if the repository the segment's git acts on is not known now."""
+    command = git_command(segment)
+    found = git_subcommand(command[1]) if command else None
+    return bool(found and found[1]) and _resolve_repo(found[1], cwd) is None
+
+
+# The repo of a segment whose `-C` path is not known before it runs.
+_UNKNOWN_REPO = "\x00unknown -C path"
 
 
 def _tracked_changes(paths: list[str], repo: str | None) -> bool:
@@ -483,6 +538,12 @@ def _destructive_reason(sub: str, args: list[str], repo: str | None) -> str | No
     if sub == "reset" and "--hard" in flags:
         if _tracked_changes([], repo):
             return "the working tree has uncommitted changes to tracked files"
+        branch = _git_out(["symbolic-ref", "--quiet", "--short", "HEAD"], repo)
+        if branch and branch.strip() and _unpushed_branches([branch.strip()], repo):
+            return (
+                f"HEAD ('{branch.strip()}') holds commits no remote-tracking ref "
+                "contains and no squash merge absorbed"
+            )
     elif sub == "checkout" and ("--" in args or positional == ["."]):
         paths = args[args.index("--") + 1:] if "--" in args else positional
         if _tracked_changes(paths, repo):
@@ -534,27 +595,54 @@ def _destructive_reason(sub: str, args: list[str], repo: str | None) -> str | No
     return None
 
 
-def check_destructive_git(command: str, cwd: str | None) -> None:
-    """Hard-block destructive git commands that would lose unsaved work."""
+def _destructive_shape(sub: str, args: list[str]) -> bool:
+    """True if the command has a form _destructive_reason inspects, before
+    looking at any repository state; a read-only form (`branch
+    --show-current`, `restore --staged`, `clean -n`) is False."""
+    flags = _flag_letters(args)
+    positional = [a for a in args if not a.startswith("-")]
+    if sub == "reset":
+        return "--hard" in flags
+    if sub == "checkout":
+        return "--" in args or positional == ["."]
+    if sub == "restore":
+        staged_only = ("--staged" in flags or "S" in flags) and not (
+            "--worktree" in flags or "W" in flags
+        )
+        return not staged_only and bool(positional)
+    if sub == "clean":
+        forced = "f" in flags or "--force" in flags
+        return forced and not ({"n", "--dry-run", "i"} & set(flags))
+    if sub == "branch":
+        delete = "D" in flags or "d" in flags or "--delete" in flags
+        return delete and ("D" in flags or "f" in flags or "--force" in flags)
+    return False
+
+
+def _destructive_segment(segment: str, cwd: str | None) -> None:
     if os.environ.get(_DESTRUCTIVE_HATCH) == "1":
         return
-    for segment in _SEGMENT_SPLIT.split(command):
-        parsed = _parse_git_segment(segment.strip(), cwd)
-        if not parsed:
-            continue
-        sub, args, repo, hatch = parsed
-        if hatch:
-            continue
-        try:
-            reason = _destructive_reason(sub, args, repo)
-        except Exception:
-            continue  # fail open
-        if reason:
-            deny(
-                f"Blocked: `{segment.strip()}` would destroy unsaved work: {reason}.\n"
-                "Commit (a WIP commit is fine) or push it first.\n\n"
-                f"If you really mean it: {_DESTRUCTIVE_HATCH}=1 <command>"
-            )
+    parsed = _parse_git_segment(segment, cwd)
+    if not parsed:
+        return
+    sub, args, repo, hatch = parsed
+    if hatch:
+        return
+    if _destructive_shape(sub, args) and _repo_unknown(segment, cwd):
+        raise Uncertain(
+            f"`{segment}` may discard work in a repository whose -C path is not "
+            "known before the command runs, so it cannot be checked."
+        )
+    try:
+        reason = _destructive_reason(sub, args, repo)
+    except Exception:
+        return  # fail open
+    if reason:
+        deny(
+            f"Blocked: `{segment}` would destroy unsaved work: {reason}.\n"
+            "Commit (a WIP commit is fine) or push it first.\n\n"
+            f"If you really mean it: {_DESTRUCTIVE_HATCH}=1 <command>"
+        )
 
 
 # ─── Rule checks: stash, AI attribution, debug tags ──────────────────
@@ -562,7 +650,7 @@ def check_destructive_git(command: str, cwd: str | None) -> None:
 # Commits", systematic-debugging Phase 4) enforced here. A check that cannot
 # decide (git error, unparseable command, unreadable file) allows, matching
 # the fail-open behavior of the destructive-git guard above.
-# Escape hatches, each as an env var or an inline prefix on the command:
+# Escape hatches, each as an env var or a leading assignment of the segment:
 _STASH_HATCH = "ALLOW_GIT_STASH"
 _ATTRIBUTION_HATCH = "ALLOW_AI_ATTRIBUTION"
 _DEBUG_TAG_HATCH = "ALLOW_DEBUG_TAG"
@@ -592,79 +680,6 @@ _DEBUG_TAG_RE = re.compile(r"\[DEBUG-[0-9a-fA-F]{4}\]")
 # debugging rule's own markdown. The deny message names both.
 _DEBUG_TAG_EXEMPT_PREFIXES = ("modules/hooks/tests/",)
 _DEBUG_TAG_EXEMPT_MD_PREFIX = "modules/systematic-debugging/"
-_HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
-
-
-def _split_segments(command: str) -> list[str]:
-    """Split on unquoted `&&`, `||`, `;`, `|`, `&` and newlines.
-
-    Unlike `_SEGMENT_SPLIT` this keeps quoted text (a multi-line -m message)
-    and heredoc bodies inside their segment. Approximate by design: a `"`
-    inside a `$(...)` inside double quotes can end the quote early. A
-    misparse only merges or splits segments, and the checks then fail open.
-    """
-    segs: list[str] = []
-    cur: list[str] = []
-    heredocs: list[tuple[str, bool]] = []
-    quote = ""
-    i, n = 0, len(command)
-
-    def flush() -> None:
-        text = "".join(cur).strip()
-        if text:
-            segs.append(text)
-        cur.clear()
-
-    while i < n:
-        c = command[i]
-        if quote:
-            cur.append(c)
-            if c == "\\" and quote == '"' and i + 1 < n:
-                cur.append(command[i + 1])
-                i += 2
-                continue
-            if c == quote:
-                quote = ""
-            i += 1
-            continue
-        if c == "\\" and i + 1 < n:
-            cur.append(command[i:i + 2])
-            i += 2
-            continue
-        if c in "'\"":
-            quote = c
-            cur.append(c)
-            i += 1
-            continue
-        if command.startswith("<<", i) and not command.startswith("<<<", i):
-            m = _HEREDOC_RE.match(command, i)
-            if m:
-                heredocs.append((m.group(2), m.group(0).startswith("<<-")))
-                cur.append(m.group(0))
-                i = m.end()
-                continue
-        if c == "\n" and heredocs:
-            cur.append(c)
-            i += 1
-            for delim, strip in heredocs:
-                while i < n:
-                    j = command.find("\n", i)
-                    end = n if j == -1 else j
-                    line = command[i:end]
-                    cur.append(line + ("\n" if j != -1 else ""))
-                    i = end + 1 if j != -1 else n
-                    if (line.strip() if strip else line) == delim:
-                        break
-            heredocs = []
-            continue
-        if c in ";\n&|":
-            flush()
-            i += 2 if command.startswith(("&&", "||"), i) else 1
-            continue
-        cur.append(c)
-        i += 1
-    flush()
-    return segs
 
 
 def _stash_creates(args: list[str]) -> bool:
@@ -745,18 +760,20 @@ def _commit_options(args: list[str]) -> _CommitOptions:
 _MESSAGE_FILE_MAX = 1_000_000
 
 
-def _read_message_file(path: str, repo: str | None) -> str:
-    """First _MESSAGE_FILE_MAX bytes of a regular -F file, else "" (stdin, FIFO, directory, missing or unreadable)."""
+def _read_message_file(path: str, repo: str | None) -> str | None:
+    """First _MESSAGE_FILE_MAX bytes of a regular -F file; "" for stdin (`-`,
+    read from the heredoc); None when the content cannot be known (missing,
+    unreadable, not a regular file, an invalid path)."""
     if path == "-":
         return ""
     full = path if os.path.isabs(path) or not repo else os.path.join(repo, path)
     try:
         if not stat.S_ISREG(os.stat(full).st_mode):
-            return ""
+            return None
         with open(full, "rb") as fh:
             return fh.read(_MESSAGE_FILE_MAX).decode("utf-8", errors="replace")
-    except OSError:
-        return ""
+    except (OSError, ValueError):
+        return None
 
 
 def _ai_trailer(m: re.Match) -> bool:
@@ -842,6 +859,17 @@ def _check_stash_segment(segment: str, cwd: str | None) -> None:
         )
 
 
+def _deny_attribution(texts: list[str]) -> None:
+    line = _attribution_line(texts)
+    if line:
+        deny(
+            f"Blocked: commit message carries AI attribution: \"{line}\".\n"
+            "The human is the author. Remove the Co-Authored-By trailer or "
+            "the \"Generated with ... Claude Code\" line.\n\n"
+            f"If you really mean it: {_ATTRIBUTION_HATCH}=1 <command>"
+        )
+
+
 def _check_commit_segment(segment: str, cwd: str | None) -> None:
     attr = _parse_git_segment(segment, cwd, _ATTRIBUTION_HATCH)
     if not attr or attr[0] != "commit":
@@ -849,22 +877,32 @@ def _check_commit_segment(segment: str, cwd: str | None) -> None:
     _, args, repo, attr_hatch = attr
     opts = _commit_options(args)
 
+    unknown_repo = _repo_unknown(segment, cwd)
     if not attr_hatch and not _env_hatch(_ATTRIBUTION_HATCH):
+        # -m and --trailer text first: no file read can hide it.
         texts = list(opts.messages)
-        texts += [_read_message_file(f, repo) for f in opts.files]
         if "<<" in segment:  # heredoc body (unquoted `-F - <<EOF` form)
             texts.append(segment[segment.index("<<"):])
-        line = _attribution_line(texts)
-        if line:
-            deny(
-                f"Blocked: commit message carries AI attribution: \"{line}\".\n"
-                "The human is the author. Remove the Co-Authored-By trailer or "
-                "the \"Generated with ... Claude Code\" line.\n\n"
-                f"If you really mean it: {_ATTRIBUTION_HATCH}=1 <command>"
+        _deny_attribution(texts)
+        files = [
+            None if unknown_repo and f != "-" and not os.path.isabs(f)
+            else _read_message_file(f, repo)
+            for f in opts.files
+        ]
+        _deny_attribution([t for t in files if t])
+        if None in files:
+            raise Uncertain(
+                f"`{segment}` takes its message from a file whose content cannot "
+                "be read now, so it cannot be checked for AI attribution."
             )
 
     tag = _parse_git_segment(segment, cwd, _DEBUG_TAG_HATCH)
     if tag and not tag[3] and not _env_hatch(_DEBUG_TAG_HATCH):
+        if unknown_repo:
+            raise Uncertain(
+                f"`{segment}` commits in a repository whose -C path is not known "
+                "before the command runs, so it cannot be checked for debug tags."
+            )
         hits = _debug_tag_hits(opts, repo)
         if hits:
             deny(
@@ -877,17 +915,105 @@ def _check_commit_segment(segment: str, cwd: str | None) -> None:
             )
 
 
-def check_git_rules(command: str, cwd: str | None) -> None:
-    """Hard-block stash creation, AI attribution and committed debug tags."""
-    for segment in _split_segments(command):
+def _git_rules_segment(segment: str, cwd: str | None) -> None:
+    try:
+        if not _env_hatch(_STASH_HATCH):
+            _check_stash_segment(segment, cwd)
+        _check_commit_segment(segment, cwd)
+    except (SystemExit, Uncertain):
+        raise  # deny() exits 2; Uncertain is decided by the caller
+    except Exception:
+        return  # fail open
+
+
+_MAIN_HATCH = "ALLOW_MAIN_COMMIT"
+
+
+def _branch_rules_segment(segment: str, cwd: str | None) -> None:
+    parsed = _parse_git_segment(segment, cwd, _MAIN_HATCH, unknown_repo=_UNKNOWN_REPO)
+    if not parsed or parsed[0] not in ("commit", "push"):
+        return
+    sub, _, repo, hatch = parsed
+    if hatch:
+        print(
+            f"WARNING: inline {_MAIN_HATCH}=1 - skipping branch protections for `{segment}`",
+            file=sys.stderr,
+        )
+        return
+    if repo == _UNKNOWN_REPO:
+        # Fail closed: the `-C` path is not known, so assume a protected branch.
+        branch = "main" if is_protected_branch("main") else PROTECTED_BRANCHES[0]
+        repo = None
+    else:
+        branch = get_current_branch(repo)
+    if not branch:
+        return  # not in a git repo
+    if sub == "commit":
+        check_commit(segment, branch, repo)
+    else:
+        check_push(segment, branch, repo)
+
+
+def evaluate_segment(segment: str, cwd: str | None) -> None:
+    """Every rule on ONE segment, as given; a violation hard-blocks (exit 2).
+
+    The dispatcher calls this once per segment it already split. A rule that
+    cannot be decided raises Uncertain after every rule that can be decided
+    has run, so a certain hard block always wins.
+    """
+    if capped_mentions_git(segment):
+        raise Uncertain(
+            "This command mentions git but is too long or too deeply nested to "
+            "read in full, so its git subcommand and repository cannot be checked."
+        )
+    pending: list[Uncertain] = []
+    for rule in (_destructive_segment, _git_rules_segment, _branch_rules_segment):
         try:
-            if not _env_hatch(_STASH_HATCH):
-                _check_stash_segment(segment, cwd)
-            _check_commit_segment(segment, cwd)
-        except SystemExit:
-            raise  # deny() exits 2
-        except Exception:
-            continue  # fail open
+            rule(segment, cwd)
+        except Uncertain as exc:
+            pending.append(exc)
+    if pending:
+        raise pending[0]
+
+
+def evaluate(command: str, cwd: str | None, bypass: bool = False) -> None:
+    """Every rule on every segment of `command`; a violation hard-blocks.
+
+    The segments are the lexer's, plus every coarse piece when the lexer
+    reports ambiguity. A piece only the coarse split finds in a cleanly read
+    command counts per advisory_decision: a violation there asks (exit 0
+    with an ask decision) outside bypass mode and is ignored in bypass mode.
+    """
+    lexed, coarse_only, _ = policy_segments(command)
+    pending: list[Uncertain] = []
+    for segment in lexed:
+        try:
+            evaluate_segment(segment, cwd)
+        except Uncertain as exc:
+            pending.append(exc)
+    if pending:
+        if bypass:
+            deny(str(pending[0]))
+        hook_utils.emit_decision("ask", str(pending[0]))
+        sys.exit(0)
+    if advisory_decision(bypass) is None:
+        return
+    for piece in coarse_only:
+        buf = io.StringIO()
+        try:
+            with redirect_stderr(buf):
+                evaluate_segment(piece, cwd)
+        except Uncertain as exc:
+            hook_utils.emit_decision("ask", str(exc))
+            sys.exit(0)
+        except SystemExit as exc:
+            if exc.code == 2:
+                hook_utils.emit_decision(
+                    "ask",
+                    "Part of this command, read without its quoting, looks like a "
+                    "blocked command, so it is not auto-approved:\n" + buf.getvalue().strip(),
+                )
+                sys.exit(0)
 
 
 def main() -> None:
@@ -903,23 +1029,7 @@ def main() -> None:
     if not command:
         sys.exit(0)
 
-    # Destructive git commands: blocked only when they would lose unsaved work
-    check_destructive_git(command, input_data.get("cwd"))
-    check_git_rules(command, input_data.get("cwd"))
-
-    # Only check git commit and git push commands
-    if not (is_commit_command(command) or is_push_command(command)):
-        sys.exit(0)
-
-    # Get current branch (None if not in git repo)
-    branch = get_current_branch()
-    if not branch:
-        sys.exit(0)  # Not in git repo, allow
-
-    if is_commit_command(command):
-        check_commit(command, branch)
-    elif is_push_command(command):
-        check_push(command, branch)
+    evaluate(command, input_data.get("cwd"), hook_utils.is_bypass_mode(input_data))
 
     # No deny → exit silently, let other hooks handle allow/deny
     sys.exit(0)

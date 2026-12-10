@@ -19,13 +19,16 @@ settings.partial.json registers them for PreToolUse:Bash:
   check-careful.py               → force_push_main_check      (hard_block, bypass-safe)
                                    careful_check              (ask, NOT bypass-safe)
 
-Precedence inside the dispatcher (DECISION_RANK) reproduces the legacy chain:
-any hard_block beats deny beats allow beats ask. The destructive set is
-marked short_circuit so it is emitted the instant it fires — identical to
-auto-approve-bash.py running it ABOVE everything else.
+The dispatcher hands each handler ONE command segment (bash_segments), so
+every rule judges every segment of a chain. Handlers judge that segment as
+given and never split it again. Within a segment DECISION_RANK
+applies (hard_block > deny > allow > ask); across segments the strictest
+verdict wins (hook_dispatcher.CHAIN_RANK), so one allowed segment never
+approves the chain (issue #1217).
 """
 from __future__ import annotations
 
+import functools
 import importlib.util
 import io
 import os
@@ -34,6 +37,7 @@ from contextlib import redirect_stderr
 
 sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 import hook_dispatcher as hd  # noqa: E402
+from shell_segments import policy_segments, segment_command  # noqa: E402
 
 # Where the legacy hook scripts live. Defaults to the installed location but
 # is overridable (CCGM_HOOKS_DIR) so the test suite can point at the in-repo
@@ -43,12 +47,14 @@ _HOOKS_DIR = os.environ.get(
 )
 
 
+@functools.lru_cache(maxsize=None)
 def _load_hook(module_name: str, filename: str):
     """Import a legacy hook script by path under ~/.claude/hooks.
 
     The hooks are not on the import path (they are executable scripts), so we
     load them explicitly. Each is side-effect-free at import time (logic lives
-    under `def main()` guarded by `if __name__ == '__main__'`).
+    under `def main()` guarded by `if __name__ == '__main__'`), so one load
+    per process serves every segment.
     """
     path = os.path.join(_HOOKS_DIR, filename)
     spec = importlib.util.spec_from_file_location(module_name, path)
@@ -59,44 +65,81 @@ def _load_hook(module_name: str, filename: str):
     return mod
 
 
+@functools.lru_cache(maxsize=None)
+def _settings() -> tuple:
+    """settings.json allow/deny patterns, read once per hook call."""
+    return _load_hook("aab", "auto-approve-bash.py").load_settings()
+
+
 def _command(data: dict) -> str:
     return data.get("tool_input", {}).get("command", "") or ""
 
 
+def bash_segments(data: dict) -> list:
+    """One envelope per segment of a Bash command (the manifest segmenter).
+
+    The command is split once per hook call. The lexer's segments are judged
+    in full. The extra pieces of the coarse split are marked
+    ADVISORY_SEGMENT: they can raise the verdict to ask at most, so a lexer
+    mistake can never hide a command, and quoted text that only looks like
+    one never hard-blocks.
+    """
+    if data.get("tool_name", "") != "Bash":
+        return [data]
+    tool_input = data.get("tool_input") or {}
+    lexed, coarse_only, _ = policy_segments(_command(data))
+
+    def envelope(segment: str, advisory: bool) -> dict:
+        env = {**data, "tool_input": {**tool_input, "command": segment}}
+        if advisory:
+            env[hd.ADVISORY_SEGMENT] = True
+        return env
+
+    units = [envelope(seg, False) for seg in lexed]
+    units += [envelope(seg, True) for seg in coarse_only]
+    return units or [data]
+
+
+def ambiguity_check(data: dict) -> "hd.Result":
+    """A command the lexer cannot read with certainty never auto-allows.
+
+    Unterminated quotes, substitutions or heredocs and stray `)` resolve to
+    at least ask. NOT bypass-safe, like the other prompts.
+    """
+    if data.get("tool_name", "") != "Bash":
+        return hd.Result()
+    if segment_command(_command(data))[1]:
+        return hd.Result(
+            hd.ASK,
+            "The command could not be split into segments with certainty "
+            "(unterminated quote, substitution or heredoc, or a stray `)`), "
+            "so it is not auto-approved.",
+        )
+    return hd.Result()
+
+
 # ─── enforce-git-workflow.py ─────────────────────────────────────────
 def git_workflow_check(data: dict) -> "hd.Result":
-    """Protected-branch + issue-number enforcement (bypass-proof).
+    """Protected-branch, issue-number, destructive-git, stash, attribution and
+    debug-tag rules (bypass-proof).
 
-    The legacy hook calls hook_utils.hard_block() directly inside
-    check_commit/check_push. We capture that exit-2 by running its main() in a
-    controlled way: instead, call the underlying validators and translate a
-    hard_block into a HARD_BLOCK Result. To avoid re-implementing the parsing,
-    we reuse the module's own predicates and let it raise SystemExit(2), which
-    we convert to a Result so the dispatcher owns emission.
+    The legacy hook's validators call hook_utils.hard_block() (SystemExit 2)
+    on a violation, writing the reason to stderr. Run them with stderr
+    captured so the reason becomes a Result and the dispatcher owns emission.
     """
     egw = _load_hook("egw", "enforce-git-workflow.py")
     command = _command(data).strip()
     if data.get("tool_name", "") != "Bash" or not command:
         return hd.Result()
-    is_commit_or_push = egw.is_commit_command(command) or egw.is_push_command(command)
-    branch = egw.get_current_branch() if is_commit_or_push else None
-
-    # check_destructive_git / check_commit / check_push call
-    # hook_utils.hard_block() (→ SystemExit 2) on a violation, writing the
-    # reason to stderr. Run them with stderr captured so we can lift the reason
-    # into a Result rather than letting the process die here — the dispatcher
-    # decides when to exit.
     buf = io.StringIO()
     try:
         with redirect_stderr(buf):
-            egw.check_destructive_git(command, data.get("cwd"))
-            egw.check_git_rules(command, data.get("cwd"))
-            if not branch:
-                return hd.Result()
-            if egw.is_commit_command(command):
-                egw.check_commit(command, branch)
-            elif egw.is_push_command(command):
-                egw.check_push(command, branch)
+            egw.evaluate_segment(command, data.get("cwd"))
+    except egw.Uncertain as exc:
+        # Undecidable now: ask, or hard-block in bypass mode (fail closed).
+        # Same modes the standalone hook treats as bypass (dontAsk, auto too).
+        bypass = hd.hook_utils.is_bypass_mode(data)
+        return hd.Result(hd.HARD_BLOCK if bypass else hd.ASK, str(exc))
     except SystemExit as exc:
         if exc.code == 2:
             return hd.Result(hd.HARD_BLOCK, buf.getvalue().rstrip("\n"))
@@ -117,7 +160,7 @@ def destructive_check(data: dict) -> "hd.Result":
     command = _command(data)
     if data.get("tool_name", "") != "Bash" or not command:
         return hd.Result()
-    label, reason = aab.check_destructive(command)
+    label, reason = aab.destructive_segment(command)
     if label:
         return hd.Result(hd.HARD_BLOCK, reason or "destructive command blocked")
     return hd.Result()
@@ -135,22 +178,30 @@ def force_branch_delete_check(data: dict) -> "hd.Result":
     command = _command(data)
     if data.get("tool_name", "") != "Bash" or not command:
         return hd.Result()
-    segment, reason = aab.check_force_branch_delete(command)
+    segment, reason = aab.force_delete_segment(command)
     if segment:
         return hd.Result(hd.HARD_BLOCK, reason or "force branch delete blocked")
     return hd.Result()
 
 
 def smart_rules_check(data: dict) -> "hd.Result":
-    """git reset --hard smart-rule: allow remote-ref resets, hard-block others."""
+    """git reset --hard smart-rule: allow remote-ref resets, hard-block others.
+
+    The allow covers this segment only; the chain rule decides the rest. This
+    check short-circuits, so a segment a settings deny pattern matches gets
+    no allow here and pattern_check denies it (deny before smart allow).
+    """
     aab = _load_hook("aab", "auto-approve-bash.py")
     command = _command(data)
     if data.get("tool_name", "") != "Bash" or not command:
         return hd.Result()
-    decision, reason = aab.check_smart_rules(command)
+    decision, reason = aab._smart_rule(command)
     if decision == "hard_block":
         return hd.Result(hd.HARD_BLOCK, reason or "destructive smart-rule matched")
     if decision == "allow":
+        _, deny_patterns = _settings()
+        if aab.segment_decision(command, [], deny_patterns)[0] == "deny":
+            return hd.Result()
         return hd.Result(hd.ALLOW, reason or "smart-rule allow")
     return hd.Result()
 
@@ -165,8 +216,8 @@ def pattern_check(data: dict) -> "hd.Result":
     command = _command(data)
     if data.get("tool_name", "") != "Bash" or not command:
         return hd.Result()
-    allow_patterns, deny_patterns = aab.load_settings()
-    decision, reason = aab.check_pattern_decision(command, allow_patterns, deny_patterns)
+    allow_patterns, deny_patterns = _settings()
+    decision, reason = aab.segment_decision(command, allow_patterns, deny_patterns)
     if decision == "deny":
         return hd.Result(hd.DENY, reason or "")
     if decision == "allow":

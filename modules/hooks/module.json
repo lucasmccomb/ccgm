@@ -76,6 +76,11 @@
       "type": "lib",
       "template": false
     },
+    "lib/shell_segments.py": {
+      "target": "lib/shell_segments.py",
+      "type": "lib",
+      "template": false
+    },
     "hooks/pretooluse-bash-dispatch.py": {
       "target": "hooks/pretooluse-bash-dispatch.py",
       "type": "hook",
