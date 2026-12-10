@@ -295,17 +295,18 @@ def lint_errors(spec):
                     errors.append(f"allowed_lockfiles: {path!r} must be repo-relative without '..'")
                 elif not LOCKFILE.match(path.rsplit("/", 1)[-1]):
                     errors.append(f"allowed_lockfiles: {path!r} is not a lockfile")
+                elif path.rsplit("/", 1)[-1].lower() not in PARSED_LOCKFILES:
+                    errors.append(f"allowed_lockfiles: {path!r} cannot be listed; only "
+                                  "package-lock.json, npm-shrinkwrap.json, uv.lock and poetry.lock "
+                                  "are parsed, and a change to any other lockfile is always "
+                                  "weakening")
     return errors
 
 
 def lint_warnings(spec):
     if not isinstance(spec, dict) or not isinstance(spec.get("criteria"), list):
         return []
-    locks = spec.get("allowed_lockfiles")
-    unread = [f"allowed_lockfiles: {p} has no parser here, so any change to it is still "
-              "weakening" for p in (locks if isinstance(locks, list) else [])
-              if isinstance(p, str) and p.rsplit("/", 1)[-1].lower() not in PARSED_LOCKFILES]
-    return unread + [f"{c.get('id')}: rubric-only criterion stays incomplete, so the receipt cannot "
+    return [f"{c.get('id')}: rubric-only criterion stays incomplete, so the receipt cannot "
             "verify until judge verdicts are wired in"
             for c in spec["criteria"] if isinstance(c, dict) and "verify" not in c and "rubric" in c]
 
@@ -776,17 +777,17 @@ def dependency_change_ok(root, base, head, path, names):
 LOCKFILE = re.compile(
     r"^(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb|bun\.lock"
     r"|poetry\.lock|uv\.lock|pipfile\.lock|requirements.*\.txt|constraints.*\.txt)$", re.IGNORECASE)
-# Formats read here, by stdlib parsers and the yarn v1 reader below. Every other
-# lockfile (bun, pnpm, Pipfile.lock, requirements and constraints files) is
-# weakening on any change, listed or not.
-PARSED_LOCKFILES = {"package-lock.json": "npm", "npm-shrinkwrap.json": "npm", "yarn.lock": "yarn",
+# Formats read here, by stdlib parsers only (json, tomllib). Every other
+# lockfile (yarn, pnpm, bun, Pipfile.lock, requirements and constraints files)
+# is weakening on any change, and lint refuses to list one in allowed_lockfiles.
+PARSED_LOCKFILES = {"package-lock.json": "npm", "npm-shrinkwrap.json": "npm",
                     "uv.lock": "uv", "poetry.lock": "poetry"}
 # Test-runner packages and their plugins. No lockfile change may touch one.
 RUNNER_NPM = re.compile(
     r"^(@jest/.*|@vitest/.*|@mochajs/.*|@ava/.*|@types/(jest|mocha)"
     r"|(jest|vitest|mocha|ava|karma|jasmine)(-.*)?|.*-jest|.*-vitest)$")
 RUNNER_PY = re.compile(r"^(pytest|pytest-.*|pluggy|nose|nose2|iniconfig)$")
-NPM_REGISTRIES = ("https://registry.npmjs.org/", "https://registry.yarnpkg.com/")
+NPM_REGISTRY = "https://registry.npmjs.org/"
 PYPI_INDEX = "https://pypi.org/simple"
 PYPI_FILES = "https://files.pythonhosted.org/"
 
@@ -869,122 +870,13 @@ def npm_packages(data):
             out.fixed[key] = canonical(entry)
             continue
         resolved = entry.get("resolved")
-        if not (isinstance(resolved, str) and resolved.startswith(NPM_REGISTRIES)):
+        if not (isinstance(resolved, str) and resolved.startswith(NPM_REGISTRY)):
             raise LockfileError(f"{name} resolves outside the default registry: {resolved}")
         out.ids.setdefault(name, set()).add(
             canonical([entry.get("version"), resolved, entry.get("integrity")]))
         deps = out.graph.setdefault(name, set())
         for table in ("dependencies", "optionalDependencies", "peerDependencies"):
             deps.update(npm_dep_map(entry.get(table), f"{key} {table}"))
-    return out
-
-
-def _yarn_unquote(text):
-    text = text.strip()
-    return text[1:-1] if len(text) >= 2 and text[0] == text[-1] == '"' else text
-
-
-# Characters that end a line for some readers but not for yarn's own: a yarn v1
-# file holding one could read differently here and at install time.
-YARN_BAD_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f\x85\u2028\u2029]")
-# Keys an entry may hold, after one trailing ":" is stripped and quotes removed.
-YARN_KEYS = {"version", "resolved", "integrity", "dependencies", "optionalDependencies", "uid",
-             "languageName", "linkType", "checksum", "peerDependencies", "dependenciesMeta"}
-YARN_BLOCKS = {"dependencies", "optionalDependencies", "peerDependencies", "dependenciesMeta"}
-YARN_GRAPH_BLOCKS = {"dependencies", "optionalDependencies"}
-
-
-def yarn_key(token):
-    """A yarn key as yarn reads it: one trailing ':' removed, then JSON-unquoted."""
-    if token.endswith(":"):
-        token = token[:-1]
-    if token.startswith('"'):
-        try:
-            token = json.loads(token)
-        except ValueError:
-            raise LockfileError(f"bad quoted key: {token}")
-    if not isinstance(token, str):
-        raise LockfileError(f"bad key: {token!r}")
-    return token
-
-
-def yarn_packages(data):
-    """LockedPackages from a yarn v1 lockfile.
-
-    Lines split on \n only, with one trailing \r removed. The reader knows
-    only the v1 shape: an entry header at column 0 (`"name@range", ...:`),
-    fields at two spaces, dependency blocks at four, comments at column 0.
-    Any other line, a control character, or a repeated key makes the file
-    unreadable, which also refuses a yarn 2+ (YAML) lockfile."""
-    lines = [l[:-1] if l.endswith("\r") else l for l in data.decode("utf-8").split("\n")]
-    for number, line in enumerate(lines, 1):
-        if YARN_BAD_CHARS.search(line):
-            raise LockfileError(f"line {number} holds a control character or line separator")
-    if not any(l.strip() == "# yarn lockfile v1" for l in lines[:3]):
-        raise LockfileError("not a yarn v1 lockfile")
-    out = LockedPackages()
-    name, fields, block, blocks = None, None, None, None
-
-    def close():
-        if name is None:
-            return
-        resolved = fields.get("resolved")
-        if not (resolved and resolved.startswith(NPM_REGISTRIES)):
-            raise LockfileError(f"{name} resolves outside the default registry: {resolved}")
-        out.ids.setdefault(name, set()).add(
-            canonical([fields.get("version"), resolved, fields.get("integrity")]))
-
-    for line in lines:
-        if not line.strip():
-            continue
-        indent = len(line) - len(line.lstrip(" "))
-        body = line.strip()
-        if body.startswith("#"):
-            if indent != 0:
-                raise LockfileError(f"indented comment: {body}")
-            continue
-        if indent == 0:
-            close()
-            if not body.endswith(":"):
-                raise LockfileError(f"unexpected line: {body}")
-            names = set()
-            for spec in body[:-1].split(","):
-                spec = _yarn_unquote(spec)
-                at = spec.rfind("@")
-                if at <= 0:
-                    raise LockfileError(f"unexpected entry: {spec}")
-                names.add(npm_name(spec[:at], "yarn.lock entry"))
-            if len(names) != 1:
-                raise LockfileError(f"one entry names two packages: {body}")
-            name, fields, block, blocks = names.pop(), {}, None, {}
-            out.graph.setdefault(name, set())
-        elif name is None:
-            raise LockfileError(f"field outside an entry: {body}")
-        elif indent == 2:
-            token, _, value = body.partition(" ")
-            key = yarn_key(token)
-            if key not in YARN_KEYS:
-                raise LockfileError(f"unknown key in {name}: {key}")
-            if key in fields or key in blocks:
-                raise LockfileError(f"repeated key in {name}: {key}")
-            if not value.strip():
-                if key not in YARN_BLOCKS:
-                    raise LockfileError(f"{key} in {name} has no value")
-                block = key
-                blocks[block] = set()
-            else:
-                block = None
-                fields[key] = _yarn_unquote(value)
-        elif indent == 4 and block:
-            dep = npm_name(yarn_key(body.partition(" ")[0]), f"{name} {block}")
-            if dep in blocks[block]:
-                raise LockfileError(f"repeated dependency in {name}: {dep}")
-            blocks[block].add(dep)
-            if block in YARN_GRAPH_BLOCKS:
-                out.graph[name].add(dep)
-        else:
-            raise LockfileError(f"unexpected line: {body}")
-    close()
     return out
 
 
@@ -1042,13 +934,12 @@ def poetry_packages(data):
     return out
 
 
-LOCK_READERS = {"npm": npm_packages, "yarn": yarn_packages, "uv": uv_packages,
-                "poetry": poetry_packages}
+LOCK_READERS = {"npm": npm_packages, "uv": uv_packages, "poetry": poetry_packages}
 
 
 def allowed_names(allowed, kind):
     """Names in allowed_dependencies for the lockfile's ecosystem."""
-    manifest = "package.json" if kind in ("npm", "yarn") else "pyproject.toml"
+    manifest = "package.json" if kind == "npm" else "pyproject.toml"
     names = set()
     for path, listed in (allowed or {}).items():
         if path.rsplit("/", 1)[-1].lower() == manifest and isinstance(listed, list):
@@ -1161,7 +1052,7 @@ def lockfile_change_problem(root, base, head, path, allowed):
     except (LockfileError, ValueError, UnicodeDecodeError, KeyError, TypeError,
             AttributeError) as e:
         return f"cannot be read ({e})"
-    runner = RUNNER_NPM if kind in ("npm", "yarn") else RUNNER_PY
+    runner = RUNNER_NPM if kind == "npm" else RUNNER_PY
     roots = allowed_names(allowed, kind)
     old_ids, new_ids, graph = old.ids, new.ids, new.graph
     if old.fixed != new.fixed:

@@ -62,16 +62,15 @@ A listed lockfile is parsed at base and HEAD, and its change must pass three rul
 
 - **Names.** Only a name in `allowed_dependencies` may change. A package may also be added when it is absent at base and reachable from an allowed name in the new lockfile. Any other added, changed or removed package is weakening.
 - **Runners.** No test-runner package may change, even an allowed or new one. That covers `jest`, `vitest`, `mocha`, `ava`, `karma`, `jasmine` and their `-*` plugins, `@jest/*`, `@vitest/*`, `*-jest`, `pytest`, `pytest-*`, `pluggy`, `nose` and `iniconfig`.
-- **Registry.** Every package must come from the default registry. For npm and yarn, `resolved` must start with `https://registry.npmjs.org/` or `https://registry.yarnpkg.com/`. For uv, `source` must be `https://pypi.org/simple` and file URLs must start with `https://files.pythonhosted.org/`. A `poetry.lock` entry may not have a `source` table.
+- **Registry.** Every package must come from the default registry. For npm, `resolved` must start with `https://registry.npmjs.org/`. For uv, `source` must be `https://pypi.org/simple` and file URLs must start with `https://files.pythonhosted.org/`. A `poetry.lock` entry may not have a `source` table.
 
 Entries that are not registry packages are held still:
 
-- **npm names.** A package's name is the part of its key after the last `node_modules/`. A different `name` field is an npm alias, which makes the file unreadable. Every `node_modules/` segment, yarn entry name and dependency name must follow npm's name grammar: an optional `@scope/`, lowercase, no backslash, no leading `.` or `_`.
+- **npm names.** A package's name is the part of its key after the last `node_modules/`. A different `name` field is an npm alias, which makes the file unreadable. Every `node_modules/` segment and dependency name must follow npm's name grammar: an optional `@scope/`, lowercase, no backslash, no leading `.` or `_`.
 - **Links and workspaces.** npm `link` entries, npm keys outside `node_modules/`, and uv editable or virtual workspace members must match the base lockfile exactly.
 - **The project entry.** npm's root `""` entry and uv's `"."` entry may change only in their dependency records, and only for allowed names. Records are read where the format puts them: npm's four dependency maps, key by key, and uv's dependency lists and `metadata.requires-dist` and `requires-dev`. Each record is compared field by field. Anything else in the entry must not change.
-- **yarn v1 reader.** Lines split on `\n` only, with one trailing `\r` removed. A file is unreadable if it holds another control character or line separator, or an indented `#` line. An entry key, after one trailing `:` is stripped and quotes removed, must be one of `version`, `resolved`, `integrity`, `dependencies`, `optionalDependencies`, `peerDependencies`, `dependenciesMeta`, `uid`, `languageName`, `linkType` or `checksum`. No key may repeat in one entry.
 
-The parsed formats are npm lockfile versions 2 and 3, yarn v1, `uv.lock` and `poetry.lock`. They use the standard library and a small yarn v1 reader. Any other lockfile, `pnpm-lock.yaml` included, has no parser here, so a change to it is weakening even when listed. So is a listed file that fails to parse. Lint warns when `allowed_lockfiles` lists one of those.
+Only formats the standard library can read are parsed: npm lockfile versions 2 and 3 (`package-lock.json`, `npm-shrinkwrap.json`) with `json`, and `uv.lock` and `poetry.lock` with `tomllib`. A change to `yarn.lock`, `pnpm-lock.yaml`, `bun.lock`, `bun.lockb`, `Pipfile.lock`, `requirements*.txt` or `constraints*.txt` is always weakening. Lint refuses to list one of those in `allowed_lockfiles`, and a listed file that fails to parse is weakening.
 
 ### Flags that name files
 
