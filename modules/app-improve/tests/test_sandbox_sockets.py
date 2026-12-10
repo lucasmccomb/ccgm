@@ -112,6 +112,24 @@ def test_sandbox_still_writes_in_worktree_but_not_elsewhere_in_state(layout, net
     assert not outside.exists()
 
 
+@real_sandbox
+@pytest.mark.parametrize("network", [False, True], ids=["checks", "setup"])
+def test_sandbox_resolves_worktree_path_but_cannot_list_state(layout, network):
+    """node resolves its main module with realpath, which lstat's every
+    folder above the worktree; that must work, while listing the state dir
+    stays denied."""
+    wt, state = layout["worktree"], layout["state"]
+    (wt / "main.py").write_text("print('ran')\n")
+    resolve = [PY, "-c", f"import os; print(os.path.realpath({str(wt / 'main.py')!r}))"]
+    res = checks.run_commands([resolve], wt, network=network, timeout=30)
+    assert res.ok, res.output
+    stat_parents = [PY, "-c", f"import os; os.lstat({str(state)!r}); os.lstat({str(state / 'worktrees')!r})"]
+    res = checks.run_commands([stat_parents], wt, network=network, timeout=30)
+    assert res.ok, res.output
+    listing = [PY, "-c", f"import os; print(os.listdir({str(state)!r}))"]
+    assert not checks.run_commands([listing], wt, network=network, timeout=30).ok
+
+
 # --- shape (every platform) --------------------------------------------------
 
 @pytest.mark.parametrize("network", [False, True])
