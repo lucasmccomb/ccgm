@@ -64,8 +64,16 @@ Reviewer phases run in **fresh context**. A reviewer receives only the spec/inte
 Every reviewer prompt enforces the same calibration:
 
 - **Confidence**: HIGH >= 0.80, MODERATE 0.60-0.79, LOW 0.50-0.59 (surfaced only for safety-critical categories), SUPPRESSED < 0.50
-- **Severity**: P0 (blocking), P1 (must fix), P2 (should fix), P3 (nice to fix)
+- **Severity**: P0 (blocking), P1 (must fix), P2 (should fix), P3 (nice to fix), `pre_existing` (already on the base branch; never blocks, never auto-fixed in the PR)
 - **Orthogonal**: a P0 finding at confidence 0.55 is still suppressed - you cannot block a merge on a suspicion
+
+## REVIEW.md
+
+A repo-root `REVIEW.md` gives reviewers repo-specific focus. Free-form markdown: focus areas, known-bad patterns, things to ignore. The orchestrator reads it from the base branch (`git show origin/<base>:REVIEW.md`), never from the working tree or PR head, so a PR cannot loosen its own review. No file means no extra grounding.
+
+## Head Pinning and Rounds
+
+The run records `reviewed_sha` at the start and re-reads the head before output. If the head moved, the envelope carries `stale: true` and `current_sha`, and the result is never a pass. When an earlier run artifact in `.context/ce-review/` matches the same PR or branch, its findings and dispositions (`fixed`, `rejected` with reason, `open`) go to reviewers so a later round checks the fixes and the new code.
 
 ## Autofix Classes
 
