@@ -24,9 +24,12 @@ def run(claude_dir: Path) -> list:
     try:
         text = config.read_text()
     except FileNotFoundError:
+        if config.is_symlink():
+            return [_finding("error", config, "live-testing.json is a link to a missing file; the gate denies "
+                             "every live-testing command")]
         return [_finding("warn", config, "live-testing.json is missing, so the live-testing gate is off. "
                          "On the runner machine, run `ccgm-machine-id --write-runner <uuid>`.")]
-    except OSError as exc:
+    except (OSError, ValueError) as exc:  # ValueError covers UnicodeDecodeError
         return [_finding("error", config, f"live-testing.json cannot be read ({exc}); the gate denies every "
                          "live-testing command")]
     try:

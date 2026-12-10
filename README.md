@@ -131,7 +131,7 @@ For a quick install with a preset:
 | Preset | Modules | Best For |
 |--------|---------|----------|
 | **minimal** | 3 modules | Trying CCGM for the first time, or environments where you want light-touch guidance with no hooks or settings changes. |
-| **standard** | 16 modules | Most individual developers. The recommended starting point. |
+| **standard** | 17 modules | Most individual developers. The recommended starting point. |
 | **team** | 22 modules | Teams with shared repositories who want consistent practices across contributors. |
 | **cloud-agent** | 56 modules | Running CCGM on headless cloud VMs that dispatch parallel agents to work on GitHub issues. |
 | **full** | 83 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |

@@ -297,10 +297,28 @@ class GateDecisionTest(TempDirCase):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, OTHER), command)
 
-    def test_self_protection_applies_with_no_config_file(self):
+    def test_the_gate_is_fully_off_with_no_config_file(self):
         self.config.unlink()
-        self.assertIsNotNone(self.decide(f"echo '{{}}' > {self.config}", OTHER))
+        rows = [
+            f"echo '{{}}' > {self.config}", "rm ~/.claude/live-testing.json", "open -a Safari", "rm -rf ~/.claude",
+            "grep -rn foo ~/.claude", "git commit -m 'docs: live-testing notes'", "tar czf b.tgz ~/.claude",
+            f"ccgm-machine-id --write-runner {RUNNER}",
+        ]
+        for command in rows:
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, OTHER), command)
+
+    def test_self_protection_applies_when_the_config_exists_but_is_unusable(self):
+        self.write_config("{not json")
         self.assertIsNotNone(self.decide("rm ~/.claude/live-testing.json", OTHER))
+        self.assertIsNotNone(self.decide("rm -rf ~/.claude", OTHER))
+        self.assertIsNone(self.decide("npm test", OTHER))
+
+    def test_the_self_protection_message_does_not_claim_a_change_it_cannot_see(self):
+        reason = self.decide("grep -r x ~/.claude/live-testing.json extra", OTHER)
+        self.assertIsNotNone(reason)
+        self.assertNotIn("changes", reason)
+        self.assertIn("live-testing.json", reason)
 
     def test_relative_path_to_the_config_is_denied(self):
         for command, cwd in (("rm live-testing.json", self.claude), ("rm ../.claude/./live-testing.json", self.home / "x")):
@@ -363,7 +381,7 @@ class GateDecisionTest(TempDirCase):
         rows = [
             "git -C~ status", "git -C~/.claude status", "git -C$HOME status", "make -C${HOME}/.claude",
             "tar --directory=~/.claude -xf x.tar", "tar --directory=~ -xf x.tar", "rsync --files-from=$HOME x y",
-            "cp --target-directory=~/.claude x", "find --path=$HOME/.claude/ x", "chmod --reference=~ x",
+            "cp --target-directory=~/.claude x", "tar --path=$HOME/.claude/ x", "chmod --reference=~ x",
             "tar -C~ -xf x.tar", "tar -C${HOME}/ -xf x.tar", "git --work-tree=$HOME/.claude status",
         ]
         for command in rows:
@@ -400,6 +418,45 @@ class GateDecisionTest(TempDirCase):
             with self.subTest(command=command):
                 self.assertIsNotNone(self.decide(command, RUNNER), command)
 
+    def test_prose_and_commit_messages_that_say_live_testing_pass(self):
+        rows = [
+            "git commit -m 'fix live-testing config docs'", "git log --grep live-testing", "grep -rn 'live-testing' modules",
+            "rg live-testing .", "gh pr create --title 'live-testing doctor check' --body-file /tmp/b.md",
+            "echo live-testing", "git checkout -b 1265-live-testing-gate origin/main", "git add live-testing-notes.md",
+        ]
+        for command in rows:
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, RUNNER), command)
+        for command in ("git add live-testing.json", "git log -- LIVE-TESTING.JSON", "cat 'live-'testing.json | head"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command, RUNNER), command)
+
+    def test_inspection_programs_may_take_home_and_dot_claude(self):
+        rows = [
+            "grep -rn foo ~/.claude", "rg pattern ~/.claude/", "find ~/.claude -name '*.md'", "du -sh ~/.claude",
+            "find ~ -maxdepth 2 -name '*.log'", "tree ~/.claude", "jq . ~/.claude/settings.json",
+            "diff -r ~/.claude/rules x", "realpath ~", "du -sh ~ | sort", "find $HOME -type f",
+        ]
+        for command in rows:
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, RUNNER), command)
+        for command in ("find ~/.claude -delete", "find ~ -exec rm {} +", "find ~ -execdir x {} ;",
+                        "find ~ -ok rm {} ;", "find ~ -fprint /tmp/x", "find ~ -fprintf /tmp/x %p",
+                        "find ~ -fls /tmp/y", "rg --pre sh x ~/.claude", "rg --pre=sh x ~"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command, RUNNER), command)
+
+    def test_a_bare_dot_argument_counts_only_for_programs_that_are_not_read_only(self):
+        for cwd in (self.claude, self.home):
+            for command in ("grep -rn foo .", "ls ..", "jq . settings.json", "rg foo ../..", "du -sh .", "diff . ..",
+                            "find . -name x"):
+                with self.subTest(command=command, cwd=str(cwd)):
+                    got = self.gate.decide(command, uuid_provider=lambda: RUNNER, config_path=self.config,
+                                           cwd=str(cwd))
+                    self.assertIsNone(got, command)
+        got = self.gate.decide("rm -rf .", uuid_provider=lambda: RUNNER, config_path=self.config, cwd=str(self.claude))
+        self.assertIsNotNone(got)
+
     def test_ordinary_commands_on_files_under_dot_claude_stay_allowed(self):
         wt = self.claude / "worktrees" / "e4"
         wt.mkdir(parents=True)
@@ -434,6 +491,21 @@ class GateDecisionTest(TempDirCase):
                     self.assertIsNotNone(self.decide("bash -c 'cliclick c:1,1'", uuid))
                 self.assertIsNone(self.decide("npm test", OTHER))
                 self.assertIsNone(self.decide("git status", OTHER))
+
+    def test_a_config_that_is_not_utf8_denies_table_commands_and_allows_the_rest(self):
+        for raw in (b"\xff\xfe\x00", b"\x80abc", b'{"runner_uuid": "\xff"}'):
+            self.config.write_bytes(raw)
+            with self.subTest(raw=raw):
+                for uuid in (OTHER, RUNNER):
+                    self.assertIsNotNone(self.decide("open -a Safari", uuid))
+                self.assertIsNone(self.decide("npm test", OTHER))
+                self.assertIsNone(self.decide("git status", OTHER))
+
+    def test_a_dangling_symlink_at_the_config_path_denies(self):
+        self.config.unlink()
+        self.config.symlink_to(self.tmp / "nowhere.json")
+        self.assertIsNotNone(self.decide("open -a Safari", RUNNER))
+        self.assertIsNone(self.decide("npm test", RUNNER))
 
     def test_unreadable_config_denies(self):
         self.config.unlink()
@@ -474,6 +546,12 @@ class HookProcessTest(TempDirCase):
                 self.assertEqual(proc.returncode, 2, proc.stdout)
                 self.assertIn("live-testing.json", proc.stderr)
                 self.assertEqual(self.run_hook("npm test", permission_mode=mode).returncode, 0)
+
+    def test_a_non_utf8_config_exits_2_not_1(self):
+        self.config.write_bytes(b"\xff\xfe\x00")
+        proc = self.run_hook("open -a Safari")
+        self.assertEqual(proc.returncode, 2, proc.stderr)
+        self.assertEqual(self.run_hook("npm test").returncode, 0)
 
     def test_non_bash_tools_and_bad_input_are_ignored(self):
         self.write_config("{not json")
@@ -593,6 +671,14 @@ class DoctorCheckTest(TempDirCase):
             with self.subTest(config=text):
                 findings = self.check.run(self.claude)
                 self.assertEqual([f["severity"] for f in findings], ["error"])
+
+    def test_errors_on_a_config_that_is_not_utf8_or_is_a_dangling_symlink(self):
+        self.install_hook()
+        self.config.write_bytes(b"\xff\xfe\x00")
+        self.assertEqual([f["severity"] for f in self.check.run(self.claude)], ["error"])
+        self.config.unlink()
+        self.config.symlink_to(self.tmp / "nowhere.json")
+        self.assertEqual([f["severity"] for f in self.check.run(self.claude)], ["error"])
 
     def test_clean_with_a_valid_config(self):
         self.install_hook()

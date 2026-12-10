@@ -29,7 +29,7 @@ Justify every new package in the PR description, and justify hand-rolling the sa
 
 - When adding env vars, update the corresponding `.env.example`. Never commit secrets.
 - Use functional React components with explicit TypeScript prop interfaces.
-- New migrations require regenerating TypeScript types; document schema changes in the migration file comments; after merging a PR with migrations, run them immediately rather than deferring to a follow-up.
+- New migrations require regenerating TypeScript types; document schema changes in the migration file comments; after merging a PR with migrations, run them immediately rather than deferring to a follow-up, unless the target is production and the task did not ask (see `autonomy.md`, When to Ask).
 
 ### Migration Validation
 

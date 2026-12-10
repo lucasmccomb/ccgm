@@ -8,13 +8,9 @@ No AI attribution (`Co-Authored-By` naming Claude or an AI, "Generated with Clau
 
 When opening a PR, check locally for `pull_request_template.md` or `PULL_REQUEST_TEMPLATE.md` in the root or under `.github/` and structure the body on its sections. If there is none, do not query the org's `.github` repo and do not create one; write a value-first body: what the PR does for the user, the concrete changes, how it was verified, with `Closes #N` first when it closes an issue. Plain words, active voice, no achievement language; `writing-system.md` has the standard.
 
-## Sync Before Any History Change
-
-Run `git fetch origin`, then `git rebase origin/main`. Never reset a branch that holds unpushed commits: the reset orphans them.
-
 ## Branch Updates: Rebase by Default
 
-Bring a feature branch up to date with `git rebase origin/main`, then `git push --force-with-lease`. Fall back to merge only when rebase causes complex conflicts across many commits, the branch is shared with others, or branch protection blocks force pushes. With squash merges the result on main is one commit either way.
+Bring a feature branch up to date with `git fetch origin`, then `git rebase origin/main`, then `git push --force-with-lease`. Never reset a branch that holds unpushed commits: the reset orphans them. Fall back to merge only when rebase causes complex conflicts across many commits, the branch is shared with others, or branch protection blocks force pushes. With squash merges the result on main is one commit either way.
 
 ## Never Stash
 

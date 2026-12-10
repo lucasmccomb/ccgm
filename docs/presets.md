@@ -19,7 +19,7 @@ The `full` preset is every module whose `module.json` status is not `beta` or `d
 
 **Best for**: Most individual developers. The recommended starting point.
 
-**Modules (16)**: `ask-context`, `autonomy`, `branch-guard`, `commands-core`, `commands-utility`, `git-workflow`, `global-claude-md`, `hooks`, `identity`, `live-testing-guard`, `model-vetting`, `output-formatting`, `self-improving`, `settings`, `statusline`, `writing-system`
+**Modules (17)**: `ask-context`, `autonomy`, `branch-guard`, `ccgm-doctor`, `commands-core`, `commands-utility`, `git-workflow`, `global-claude-md`, `hooks`, `identity`, `live-testing-guard`, `model-vetting`, `output-formatting`, `self-improving`, `settings`, `statusline`, `writing-system`
 
 ### team
 

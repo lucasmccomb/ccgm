@@ -28,14 +28,14 @@ each script fully matches OSASCRIPT_ALLOWED (`return` with a literal, or
 `display notification` with literal strings). A script from a file or stdin,
 and any `-l`, `-s` or `-i`, is denied.
 
-Config self-protection is two coarse text rules, on every machine and whether
-or not the config exists:
-1. A command whose text contains `live-testing` (any case, not followed by
-   `-guard` or `-gate`) is denied. The one
+Config self-protection is two coarse text rules, on every machine, while a
+config file exists (with no config the gate is fully off):
+1. A command whose text contains `live-testing.json` (any case) is denied. The one
    exception is a single plain segment whose program is `cat`, `head`, `tail`,
    `wc`, `stat`, `ls` or `file`, with no pipe, redirection, `$`, backtick, `;`
    or `&`.
-2. A segment whose program is not in READ_ONLY (or `cd`, `pushd`, `popd`, `pwd`,
+2. A segment whose program is not in READ_ONLY (read-only inspection programs;
+   `find` without -delete, -exec and the like; `rg` without --pre; or `cd`, `pushd`, `popd`, `pwd`,
    `echo`, `printf` without a redirection) is denied when an argument is
    `~`, `$HOME`, `${HOME}`, `~/.claude` or `$HOME/.claude` (with or without a
    trailing `/` or `/*`), or resolves against the hook's cwd to the home
@@ -84,9 +84,11 @@ _LIT = r'(?:-?\d+(?:\.\d+)?|"[^"\\$`\n]*")'
 _STR = r'"[^"\\$`\n]*"'
 OSASCRIPT_ALLOWED = re.compile(
     rf"return\s+{_LIT}|display notification {_STR}(?: with title {_STR})?(?: subtitle {_STR})?")
-READ_ONLY = frozenset({"cat", "head", "tail", "wc", "stat", "ls", "file"})
-# The module's own files (live-testing-guard, live-testing-gate) are not the config.
-CONFIG_NAME_RE = re.compile(r"live-testing(?!-(?:guard|gate))", re.I)
+# Rule 1 lets one plain segment of these name the config; rule 2 skips READ_ONLY programs.
+RULE1_READ = frozenset({"cat", "head", "tail", "wc", "stat", "ls", "file"})
+READ_ONLY = RULE1_READ | frozenset({"grep", "rg", "find", "du", "tree", "jq", "diff", "realpath"})
+FIND_WRITES = re.compile(r"-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls)")
+CONFIG_NAME_RE = re.compile(r"live-testing\.json", re.I)
 HARMLESS = frozenset({"cd", "pushd", "popd", "pwd", "echo", "printf"})  # rule 2 only, without a redirection
 PLAIN_READ = re.compile(r"[|&;$`<>]")
 HOME_ARG = re.compile(r"(?:~|\$HOME|\$\{HOME\})(?:/\.claude)?(?:/\*?)?")
@@ -231,6 +233,16 @@ def _mentions_home(text: str) -> bool:
     return any(m in text for m in ("~", "$HOME", "${HOME}", ".claude", home, os.path.realpath(home)))
 
 
+def _read_only(name: str, args: list[str]) -> bool:
+    if name not in READ_ONLY:
+        return False
+    if name == "find":
+        return not any(FIND_WRITES.fullmatch(a) for a in args)
+    if name == "rg":  # --pre runs a program on every file
+        return not any(a == "--pre" or a.startswith("--pre=") for a in args)
+    return True
+
+
 def self_protect_hit(command: str, config: Path, cwd: str) -> bool:
     if "--write-runner" in command and "ccgm-machine-id" in command:
         return True
@@ -242,7 +254,7 @@ def self_protect_hit(command: str, config: Path, cwd: str) -> bool:
             return True
         words = segment_words(segments[0])
         normal = command_words(["$" if w.value is None else w.value for w in words]) if words else None
-        return not (normal and normal[1] and normal[1][0].rsplit("/", 1)[-1] in READ_ONLY)
+        return not (normal and normal[1] and normal[1][0].rsplit("/", 1)[-1] in RULE1_READ)
     if not LEXER:
         return False
     segments, coarse_only, ambiguous = policy_segments(command)
@@ -254,7 +266,7 @@ def self_protect_hit(command: str, config: Path, cwd: str) -> bool:
                 return True
             continue
         name = normal[1][0].rsplit("/", 1)[-1] if normal[1] else ""
-        if not name or name in READ_ONLY or (name in HARMLESS and not re.search(r"[<>]", segment)):
+        if not name or _read_only(name, normal[1][1:]) or (name in HARMLESS and not re.search(r"[<>]", segment)):
             continue
         if _takes_protected_dir(normal[1], config, cwd):
             return True
@@ -266,8 +278,8 @@ def load_runner(path: Path) -> tuple[str, str | None]:
     try:
         text = path.read_text()
     except FileNotFoundError:
-        return "off", None
-    except OSError:
+        return ("bad", None) if path.is_symlink() else ("off", None)  # a dangling link is a file
+    except (OSError, ValueError):  # ValueError covers UnicodeDecodeError
         return "bad", None
     try:
         runner = json.loads(text).get("runner_uuid")
@@ -298,13 +310,14 @@ def decide(command: str, *, uuid_provider=machine_uuid, config_path: Path | None
     if not command:
         return None
     path = config_path or CONFIG.expanduser()
-    if self_protect_hit(command, path, cwd or os.getcwd()):
-        return (f"live-testing gate: this command changes {path} or runs `ccgm-machine-id --write-runner`. "
-                "An agent must not edit the gate. Ask the operator to do it in their own terminal.")
-    if not table_hit(command):
-        return None
     state, runner = load_runner(path)
-    if state == "off":
+    if state == "off":  # no config: the gate is off, self-protection included
+        return None
+    if self_protect_hit(command, path, cwd or os.getcwd()):
+        return (f"live-testing gate: this command names {path}, your home directory or ~/.claude, "
+                "or runs `ccgm-machine-id --write-runner`, and an agent must not edit the gate. "
+                "Use a read-only program, or ask the operator to do it in their own terminal.")
+    if not table_hit(command):
         return None
     if state == "bad":
         return (f"live-testing gate: {path} cannot be read or has no runner_uuid, so this "
