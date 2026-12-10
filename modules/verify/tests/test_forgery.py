@@ -79,6 +79,42 @@ class LaunchRecordTests(ForgeryCase):
         self.assertEqual(r.rc, 1, r.text)
         self.assertTrue(any("ancestor" in p for p in d["problems"]), d)
 
+    def test_forged_spec_path_fails_with_spec(self):
+        self.make_repo()
+        self.write("specs/dup.json", self.spec.read_text())
+        self.base = self.commit("duplicate spec")
+        self.launch()
+        weak = self.good_spec()
+        weak["criteria"][1]["verify"]["cmd"] = "true"
+        self.write(f"specs/{UNIT}.json", json.dumps(weak))  # unprotected once spec_path moves
+        self.build_impl()
+        path = self.run_dir() / "launch.json"
+        rec = json.loads(path.read_text())
+        rec["spec_path"] = "specs/dup.json"
+        path.write_text(json.dumps(rec))
+        self.criteria("run", self.repo / "specs" / "dup.json")
+        r, d = self.check("--base", self.base, "--spec", f"specs/{UNIT}.json")
+        self.assertEqual(r.rc, 1, r.text)
+        self.assertFalse(d["ok"])
+
+    def test_green_branch_verifies_with_base_and_spec(self):
+        self.full_green()
+        r, d = self.check("--base", self.base, "--spec", f"specs/{UNIT}.json")
+        self.assertEqual(r.rc, 0, r.text)
+
+    def test_run_folder_copied_to_another_unit_fails(self):
+        self.full_green()
+        other = self.run_dir("U-2")
+        shutil.copytree(self.run_dir(), other)
+        rc = json.loads((other / "receipt.json").read_text())
+        rc["unit"] = "U-2"
+        (other / "receipt.json").write_text(json.dumps(rc))
+        rec = json.loads((other / "launch.json").read_text())
+        rec["unit"] = "U-2"
+        (other / "launch.json").write_text(json.dumps(rec))
+        r = self.receipt_cli("--unit", "U-2")
+        self.assertNotEqual(r.rc, 0, r.text)
+
     def test_malformed_launch_record_exits_2_without_traceback(self):
         self.full_green()
         (self.run_dir() / "launch.json").write_text("{}")
@@ -128,7 +164,8 @@ class RunInputTests(ForgeryCase):
 
     def test_p3_test_runner_override_env_is_cleared_and_recorded(self):
         spec = self.good_spec()
-        spec["criteria"][0]["verify"]["cmd"] = 'test -z "$PYTEST_ADDOPTS$NODE_OPTIONS$UNITTEST_X"'
+        spec["criteria"][0]["verify"]["cmd"] = (
+            'test "$PYTEST_ADDOPTS" = "-p no:cacheprovider" && test -z "$NODE_OPTIONS$UNITTEST_X"')
         self.make_repo(spec)
         self.launch()
         self.build_impl()
@@ -166,13 +203,53 @@ class UntrackedFileTests(ForgeryCase):
         self.shadow()
         self.assertEqual(self.criteria("run", self.spec).rc, 2)
 
-    def test_untracked_dependency_and_cache_dirs_are_allowed(self):
+    def test_untracked_bytecode_and_pycache_are_removed_before_running(self):
         self.make_repo()
         self.launch()
-        self.write(".gitignore", "node_modules/\n__pycache__/\n")
+        self.write(".gitignore", "__pycache__/\n*.pyc\n")
+        self.build_impl()
+        planted = ["src/__pycache__/x.cpython-314.pyc", "x/__pycache__/evil.py", "unittest.pyc"]
+        for rel in planted:
+            self.write(rel, "x")
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 0, r.text)
+        for rel in planted:
+            self.assertFalse((self.repo / rel).exists(), rel)
+
+    def test_untracked_dependency_dir_is_refused(self):
+        self.make_repo()
+        self.launch()
+        self.write(".gitignore", "node_modules/\n")
         self.build_impl()
         self.write("node_modules/pkg/index.js", "module.exports = 1\n")
-        self.write("src/__pycache__/x.cpython-314.pyc", "x")
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertIn("node_modules", r.text)
+
+    def test_safe_name_below_the_top_level_is_refused(self):
+        self.make_repo()
+        self.launch()
+        self.write(".gitignore", "dist/\n")
+        self.build_impl()
+        self.write("x/dist/evil.py", "x")
+        self.assertEqual(self.criteria("run", self.spec).rc, 2)
+
+    def test_top_level_build_output_is_allowed(self):
+        self.make_repo()
+        self.launch()
+        self.write(".gitignore", "dist/\n")
+        self.build_impl()
+        self.write("dist/app.js", "x")
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 0, r.text)
+
+    def test_python_children_write_no_bytecode_and_no_pytest_cache(self):
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = (
+            'test "$PYTHONDONTWRITEBYTECODE" = 1 && test "$PYTEST_ADDOPTS" = "-p no:cacheprovider"')
+        self.make_repo(spec)
+        self.launch()
+        self.build_impl()
         r = self.criteria("run", self.spec)
         self.assertEqual(r.rc, 0, r.text)
 
@@ -216,6 +293,44 @@ class WeakeningTests(ForgeryCase):
         self.write("pyproject.toml", '[project]\nname = "x"\n\n[tool.pytest.ini_options]\naddopts = "-k ok"\n')
         self.build_impl()
         self.assert_weakened()
+
+    def test_more_runner_config_files_are_weakening(self):
+        for name in (".pytest.ini", "pytest.toml", ".pytest.toml", ".mocharc.yml",
+                     "vitest.workspace.ts", "pkg/sub/conftest.py", "pkg/pytest.ini"):
+            with self.subTest(name):
+                self.write(name, "x = 1\n")
+                self.commit(f"add {name}")
+                self.assert_weakened()
+                self.git("rm", "-q", name)
+                self.commit(f"drop {name}")
+
+    def test_pyproject_dotted_pytest_key_is_weakening(self):
+        self.write("pyproject.toml", '[project]\nname = "x"\n')
+        self.commit("pyproject")
+        shutil.rmtree(self.run_dir())
+        self.launch()
+        self.write("pyproject.toml", 'tool.pytest.ini_options.addopts = "-k ok"\n\n[project]\nname = "x"\n')
+        self.build_impl()
+        self.assert_weakened()
+
+    def test_package_json_jest_key_is_weakening(self):
+        self.write("package.json", json.dumps({"name": "x"}))
+        self.commit("package.json")
+        shutil.rmtree(self.run_dir())
+        self.launch()
+        self.write("package.json", json.dumps({"name": "x", "jest": {"testPathIgnorePatterns": ["."]}}))
+        self.build_impl()
+        self.assert_weakened()
+
+    def test_package_json_change_outside_jest_is_fine(self):
+        self.write("package.json", json.dumps({"name": "x"}))
+        self.commit("package.json")
+        shutil.rmtree(self.run_dir())
+        self.launch()
+        self.write("package.json", json.dumps({"name": "x", "version": "2.0.0"}))
+        self.build_impl()
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 0, r.text)
 
     def test_pyproject_change_outside_pytest_is_fine(self):
         self.write("pyproject.toml", '[project]\nname = "x"\nversion = "2"\n')

@@ -16,7 +16,7 @@ Run the criteria and return the receipt path. Nothing else.
 
 ## Steps
 
-1. In the worktree, run `ccgm-verify-criteria run <spec>`. It exits 2 on uncommitted changes or on untracked files outside dependency and cache directories. If it does, report BLOCKED and name the files. Do not commit or delete them yourself.
+1. In the worktree, run `ccgm-verify-criteria run <spec>`. It exits 2 on uncommitted changes, or on untracked files other than root build output (dependency dirs such as `node_modules` included). If it does, report BLOCKED and name the files. Do not commit or delete them yourself.
 2. Read the last line of its output: `receipt: <path>`.
 
 ## Limits

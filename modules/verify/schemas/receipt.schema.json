@@ -53,6 +53,20 @@
       },
       "description": "Test-runner override variables removed from the command environment."
     },
+    "env_set": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      },
+      "description": "Variables run set for every command after clearing."
+    },
+    "removed_untracked": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "Untracked bytecode and pytest-cache paths deleted before running."
+    },
     "commands": {
       "type": "array",
       "items": {

@@ -12,10 +12,10 @@ test author     tests + commit     ── ccgm-verify-criteria red-proof --base 
 orchestrator    launch record      ── ccgm-verify-criteria launch <spec> --unit <id>
 builder         source commits
 verifier        receipt            ── ccgm-verify-criteria run <spec>
-merge gate      exit 0 or reject   ── ccgm-verify-receipt --unit <id> --base <commit>
+merge gate      exit 0 or reject   ── ccgm-verify-receipt --unit <id> --base <commit> --spec <path>
 ```
 
-The orchestrator keeps the test-author commit it launched from and passes it as `--base` at merge time. That value is the one anchor the builder cannot write.
+The orchestrator keeps the test-author commit and the spec path it launched with, and passes them as `--base` and `--spec` at merge time. Those values are the only anchors the builder cannot write.
 
 ## Commands
 
@@ -26,7 +26,7 @@ The orchestrator keeps the test-author commit it launched from and passes it as 
 | `ccgm-verify-criteria red-proof <spec> --base <sha> [--json] [--timeout S]` | Runs each `verify` in a temporary worktree at the base commit and labels it `red`, `green` or `unrunnable` (exit 126 or 127, or a timeout). Fails only if one is `green`, that is, already passes. |
 | `ccgm-verify-criteria run <spec> [--timeout S]` | The only receipt writer. Runs the commands of the launched spec copy, never the current spec file; an edited spec only changes the recorded hash. Writes each command's output to a log whose first line records the criterion, command, exit, timeout flag and cleared environment. Records the protected-path diff and any weakened tests. |
 | `ccgm-verify-criteria baseline [--write-baseline] [--check NAME=CMD] [--json]` | The behaviour of `ccgm-verify-baseline`: record failing checks once, then gate on new failures only. |
-| `ccgm-verify-receipt --unit <id> [--base <sha>] [--json]` | Exit 0 only when every check in "What the checker trusts" holds. |
+| `ccgm-verify-receipt --unit <id> [--base <sha>] [--spec <path>] [--json]` | Exit 0 only when every check in "What the checker trusts" holds. |
 
 Exit codes: 0 ok, 1 a check failed, 2 usage or setup error.
 
@@ -41,9 +41,13 @@ A criterion passes when its command exits with `expect_exit`. A `kind: negative`
 `run` exits 2 and writes no receipt in either of these cases:
 
 - **Uncommitted changes.** Anything `git status --porcelain` lists.
-- **Untracked files outside dependency and cache directories.** This includes files hidden by `.gitignore`, `.git/info/exclude` or a global excludes file. Such a file, for example a root `unittest/__main__.py` that shadows the standard library, could change a result without a trace in git. The accepted directories are `node_modules`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`, `.nox`, `.next`, `.turbo`, `.gradle`, `target`, `dist`, `build`, `coverage` and `.coverage-data`. Anything else untracked must be committed or removed.
+- **Untracked files outside a few build-output directories at the repo root.** This includes files hidden by `.gitignore`, `.git/info/exclude` or a global excludes file. Such a file, for example a root `unittest/__main__.py` that shadows the standard library, could change a result without a trace in git. Only these top-level directories are accepted: `dist`, `build`, `target`, `coverage`, `.next`, `.turbo`, `.mypy_cache` and `.ruff_cache`. The same names deeper in the tree (`x/dist/`) are refused.
 
-`run` also removes test-runner override variables from the commands' environment: `PYTEST_*`, `UNITTEST_*`, `JEST_*`, `VITEST_*`, `MOCHA_*`, `NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONINSPECT` and `PYTHONWARNINGS`. It records the names it removed in `env_cleared`. A spec that needs one of them sets it inside its own command, where the protected spec covers it.
+Dependency directories, such as `node_modules`, `.venv` and `.tox`, are refused too. They can hold code a test imports, and nothing in git records their contents. So `run` cannot yet verify a project whose tests need installed dependencies inside the repo. That is a known limit.
+
+Before that check, `run` deletes untracked bytecode: every `__pycache__` directory, every `.pyc` file and the root `.pytest_cache`. It lists what it deleted in `removed_untracked`.
+
+`run` also removes test-runner override variables from the commands' environment: `PYTEST_*`, `UNITTEST_*`, `JEST_*`, `VITEST_*`, `MOCHA_*`, `NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONINSPECT` and `PYTHONWARNINGS`. It records their names in `env_cleared`. It then sets `PYTHONDONTWRITEBYTECODE=1` and `PYTEST_ADDOPTS=-p no:cacheprovider`, recorded in `env_set`, so no run leaves bytecode or a pytest cache behind. A spec that needs one of the cleared variables sets it inside its own command, where the protected spec covers it.
 
 ## Test weakening
 
@@ -51,7 +55,10 @@ A criterion passes when its command exits with `expect_exit`. A `kind: negative`
 
 - a deleted test file;
 - an added skip, only or xfail form in a test file: `@pytest.mark.skip`, `pytestmark = pytest.mark.skip`, `@unittest.skip*`, `raise SkipTest`, `pytest.importorskip`, `self.skipTest`, a `skip` imported and then used as a decorator, `it.only`, `describe.skip`, `xit`, `t.Skip`, `#[ignore]`, and bats `skip`;
-- any change to `conftest.py`, `pytest.ini`, `setup.cfg`, `tox.ini`, `jest.config.*` or `vitest.config.*`, or to the `[tool.pytest]` tables of `pyproject.toml`. A file the spec protects is reported in the protected diff instead.
+- any change, in any directory, to `conftest.py`, `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `setup.cfg`, `tox.ini`, `jest.config.*`, `vitest.config.*`, `vitest.workspace.*` or `.mocharc*`;
+- a change to `tool.pytest` in a `pyproject.toml`, or to the `jest` key of a `package.json`. Both are compared as parsed data, so a dotted key or an inline table counts. A file that fails to parse counts as changed.
+
+A file the spec protects is reported in the protected diff instead.
 
 A flagged change turns every `pass` into `fail`.
 
@@ -59,7 +66,9 @@ A flagged change turns every `pass` into `fail`.
 
 `ccgm-verify-receipt` reads only `base_sha`, `spec_sha256` and `spec_path` from `launch.json`. It takes the criteria and protected paths from `spec.json`, which must hash to `spec_sha256`. It fails unless all of the following hold:
 
+- The launch record and the spec copy name the unit being checked.
 - `--base`, when given, resolves to the launch base.
+- `--spec`, when given, equals the launch `spec_path`.
 - The spec at the launch base hashes to `spec_sha256`.
 - The base is an ancestor of HEAD.
 - The receipt's `unit`, `base_sha`, `head_sha` and `spec_sha256` match the launch record and HEAD.
@@ -69,7 +78,7 @@ A flagged change turns every `pass` into `fail`.
 
 Known limits:
 
-- **Without `--base`, the run folder is the only anchor.** A builder who deletes the run folder and relaunches after weakening a test, or who rewrites `launch.json`'s `base_sha`, passes the check. With `--base`, both fail.
+- **Without `--base` and `--spec`, the run folder is the only anchor.** A builder can delete the run folder and relaunch after weakening a test, or rewrite `launch.json`'s `base_sha`. A builder can also point `spec_path` at an identical copy of the spec, which leaves the real spec unprotected. All three pass the check without the flags and fail with them.
 - **The whole run folder can be forged.** Same-user code can write a log with a forged header and record its hash in the receipt. Hashing makes that deliberate rather than accidental. Only an out-of-band record, such as the orchestrator keeping the receipt's sha256, would close it.
 - **Code under test can patch the test framework,** for example a committed shadow of `unittest` or a monkeypatched assertion. Such changes show in the diff, and a reviewer has to catch them.
 - **The weakening scan reads lines of text.** It does not catch a loosened assertion or an early `return`.

@@ -21,12 +21,12 @@ committed. It holds:
 Trust: the protected paths and the commands come from the hashed spec copy,
 never from launch.json's other fields or the current spec file. The checker
 re-derives every criterion result from the log headers and recomputes the
-protected diff and test weakening from git. `ccgm-verify-receipt --base`
-pins the base to a value the orchestrator holds.
+protected diff and test weakening from git. `ccgm-verify-receipt --base` and
+`--spec` pin the base and the spec path to values the orchestrator holds.
 
 Limit: this is tamper evidence, not a sandbox. The builder runs as the same
 user as the runner and can rewrite the whole run folder consistently; only
-the orchestrator's --base sits outside its reach.
+the orchestrator's --base and --spec sit outside its reach.
 """
 import argparse
 import datetime
@@ -54,12 +54,16 @@ LOG_HEADER = "ccgm-verify-log "
 CLEARED_ENV = {"NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONSTARTUP",
                "PYTHONINSPECT", "PYTHONWARNINGS"}
 CLEARED_ENV_PREFIXES = ("PYTEST_", "UNITTEST_", "JEST_", "VITEST_", "MOCHA_")
+# Set after clearing: no bytecode or pytest cache, so no run leaves files a
+# later run would load.
+FORCED_ENV = {"PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": "-p no:cacheprovider"}
 
-# Untracked paths `run` accepts: installed dependencies and caches. Anything
-# else untracked (even if ignored) could change a result without a trace in git.
-SAFE_UNTRACKED_DIRS = {"node_modules", ".venv", "venv", "__pycache__", ".pytest_cache",
-                       ".mypy_cache", ".ruff_cache", ".tox", ".nox", ".next", ".turbo",
-                       ".gradle", "target", "dist", "build", "coverage", ".coverage-data"}
+# Untracked top-level dirs `run` accepts: build output and lint caches that no
+# test runner loads code from. Matched only as the first path component.
+# Dependency dirs (node_modules, .venv, .tox) are refused: they can hold code
+# a test imports, and nothing in git records what is in them.
+SAFE_UNTRACKED_TOP = {"dist", "build", "target", "coverage", ".next", ".turbo",
+                      ".mypy_cache", ".ruff_cache"}
 
 
 class Usage(Exception):
@@ -227,7 +231,7 @@ def effective_protected(spec, rel):
 
 
 # --- launch record --------------------------------------------------------------
-def load_launch(folder):
+def load_launch(folder, unit):
     """Return (launch, spec copy, protected paths). Raises Usage when unusable.
 
     Only base_sha, spec_sha256 and spec_path are read from launch.json. The
@@ -253,6 +257,8 @@ def load_launch(folder):
         raise Usage("spec copy is not valid JSON")
     if lint_errors(spec):
         raise Usage("spec copy fails lint")
+    if spec["unit"] != unit or launch.get("unit") != unit:
+        raise Usage(f"run folder for {unit} holds a launch of unit {spec['unit']!r}")
     return launch, spec, effective_protected(spec, path)
 
 
@@ -266,11 +272,14 @@ def protected_diff(root, base, head, patterns):
 
 TEST_DIRS = {"test", "tests", "__tests__", "spec"}
 TEST_NAME = re.compile(r"^(test_.*|test-.*|.*_test\.[^.]+|.*\.(test|spec)\.[^.]+|conftest\.py)$")
-# Runner configuration that can select, deselect or skip tests. Any change
-# counts as weakening unless the spec protects the file (then the protected
-# diff reports it instead). pyproject.toml counts only for its pytest section.
+# Runner configuration that can select, deselect or skip tests, matched by
+# file name in any directory (pytest reads nested conftest.py files). Any
+# change counts as weakening unless the spec protects the file; the protected
+# diff then reports it instead. pyproject.toml counts only for tool.pytest,
+# package.json only for its "jest" key.
 RUNNER_CONFIG = re.compile(
-    r"^(conftest\.py|pytest\.ini|setup\.cfg|tox\.ini|(jest|vitest)\.config\.[^/]+)$")
+    r"^(conftest\.py|\.?pytest\.(ini|toml)|setup\.cfg|tox\.ini"
+    r"|(jest|vitest)\.config\.[^/]+|vitest\.workspace\.[^/]+|\.mocharc(\.[^/]+)?)$")
 # Markers that turn a test off or flip its meaning. Heuristic, line-based.
 WEAKENING = re.compile(
     r"\b(unittest|pytest\.mark)\.(skip\w*|xfail|expectedFailure)\b"
@@ -293,19 +302,37 @@ def is_test_file(path):
     return bool(TEST_DIRS.intersection(parts[:-1])) or bool(TEST_NAME.match(parts[-1]))
 
 
-def pytest_section(root, rev, path):
-    """The [tool.pytest...] tables of a pyproject.toml at rev, as text."""
+def _show(root, rev, path):
     p = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=root, capture_output=True)
-    if p.returncode != 0:
-        return ""
-    out, inside = [], False
-    for line in p.stdout.decode("utf-8", errors="replace").splitlines():
-        stripped = line.strip()
-        if stripped.startswith("["):
-            inside = stripped.lstrip("[").startswith("tool.pytest")
-        if inside:
-            out.append(stripped)
-    return "\n".join(out)
+    return p.stdout if p.returncode == 0 else None
+
+
+def config_changed(root, base, head, path, read):
+    """True when read() of the file differs between base and head.
+
+    read(bytes) returns the runner-relevant part. A file that fails to parse
+    on either side counts as changed when its bytes differ (fail closed)."""
+    before, after = _show(root, base, path), _show(root, head, path)
+    if before == after:
+        return False
+    try:
+        return read(before) != read(after)
+    except Exception:
+        return True
+
+
+def pyproject_pytest(data):
+    if data is None:
+        return None
+    import tomllib  # Python 3.11+; an ImportError counts as changed
+    return tomllib.loads(data.decode("utf-8")).get("tool", {}).get("pytest")
+
+
+def package_jest(data):
+    if data is None:
+        return None
+    doc = json.loads(data)
+    return doc.get("jest") if isinstance(doc, dict) else doc
 
 
 def weakening(root, base, head, protected=()):
@@ -322,9 +349,11 @@ def weakening(root, base, head, protected=()):
             if RUNNER_CONFIG.match(name):
                 found.append(f"changed test-runner config: {path}")
                 continue
-            if name == "pyproject.toml" and \
-                    pytest_section(root, base, path) != pytest_section(root, head, path):
-                found.append(f"changed pytest config in {path}")
+            if name == "pyproject.toml" and config_changed(root, base, head, path, pyproject_pytest):
+                found.append(f"changed tool.pytest config in {path}")
+                continue
+            if name == "package.json" and config_changed(root, base, head, path, package_jest):
+                found.append(f"changed jest config in {path}")
                 continue
         if not is_test_file(path):
             continue
@@ -345,36 +374,71 @@ def weakening(root, base, head, protected=()):
     return found
 
 
-def unsafe_untracked(root):
-    """Untracked paths, ignored or not, outside the dependency and cache dirs."""
-    def safe(path):
-        return bool(SAFE_UNTRACKED_DIRS.intersection(path.rstrip("/").split("/")))
+def is_cache_artifact(path):
+    parts = path.rstrip("/").split("/")
+    return "__pycache__" in parts or parts[-1].endswith(".pyc") or parts[0] == ".pytest_cache"
 
-    # --directory collapses a wholly untracked dir to one entry, so a large
-    # node_modules costs one line. A collapsed dir that is not itself safe is
-    # expanded, since it may hold only safe subdirs (src/__pycache__/).
+
+def _remove(root, path):
+    full = root / path.rstrip("/")
+    if full.is_symlink() or full.is_file():
+        full.unlink()
+    elif full.is_dir():
+        shutil.rmtree(full)
+    parent = full.parent
+    while parent != root and parent.name == "__pycache__":
+        try:
+            parent.rmdir()
+        except OSError:
+            break
+        parent = parent.parent
+
+
+def prepare_untracked(root):
+    """Delete untracked bytecode caches; return (removed, refused) paths.
+
+    Untracked means ignored or not, so .gitignore, .git/info/exclude and a
+    global excludes file hide nothing. Bytecode and the pytest cache are
+    deleted, since a planted .pyc or cache entry can change what runs. Other
+    untracked paths are accepted only under a SAFE_UNTRACKED_TOP dir at the
+    repo root; everything else is refused."""
+    # --directory collapses a wholly untracked dir to one entry; a collapsed
+    # dir that is not safe is expanded so each file inside is judged.
     out = git_raw("ls-files", "-z", "--others", "--directory", "--no-empty-directory", cwd=root)
-    bad = []
+    removed, refused = [], []
     for path in filter(None, out.split("\0")):
-        if safe(path):
+        if path.split("/")[0] in SAFE_UNTRACKED_TOP:
             continue
-        if path.endswith("/"):
-            inner = git_raw("ls-files", "-z", "--others", "--", f":(literal){path}", cwd=root)
-            bad.extend(p for p in filter(None, inner.split("\0")) if not safe(p))
-        else:
-            bad.append(path)
-    return bad
+        if is_cache_artifact(path):
+            _remove(root, path)
+            removed.append(path)
+            continue
+        if not path.endswith("/"):
+            refused.append(path)
+            continue
+        inner = git_raw("ls-files", "-z", "--others", "--", f":(literal){path}", cwd=root)
+        for item in filter(None, inner.split("\0")):
+            if is_cache_artifact(item):
+                _remove(root, item)
+                removed.append(item)
+            else:
+                refused.append(item)
+    return removed, refused
 
 
 # --- command execution ----------------------------------------------------------
 def child_env():
-    """The environment for criterion commands, and the names removed from it."""
+    """The environment for criterion commands, and the names cleared from it.
+
+    FORCED_ENV is set afterwards, so PYTEST_ADDOPTS always carries only
+    `-p no:cacheprovider`."""
     env, cleared = {}, []
     for k, v in os.environ.items():
         if k in CLEARED_ENV or k.startswith(CLEARED_ENV_PREFIXES):
             cleared.append(k)
         else:
             env[k] = v
+    env.update(FORCED_ENV)
     return env, sorted(cleared)
 
 
@@ -529,15 +593,18 @@ def cmd_run(args):
     raw, current = read_spec(args.spec)
     unit = current.get("unit") if isinstance(current, dict) else None
     folder = run_dir(unit)
-    launch, spec, protected = load_launch(folder)
+    launch, spec, protected = load_launch(folder, unit)
     if args.timeout <= 0:
         raise Usage("--timeout must be positive")
     if git("status", "--porcelain", cwd=root):
         raise Usage("working tree has uncommitted changes; commit them so the receipt names what ran")
-    stray = unsafe_untracked(root)
+    removed, stray = prepare_untracked(root)
+    for path in removed:
+        print(f"removed untracked cache: {path}")
     if stray:
-        raise Usage("untracked files outside dependency and cache dirs could change the result "
-                    "without a trace in git; commit or remove them: " + ", ".join(stray[:10]))
+        raise Usage("untracked files could change the result without a trace in git; commit or "
+                    "remove them (dependency dirs such as node_modules are refused too): "
+                    + ", ".join(stray[:10]))
 
     base, head = launch["base_sha"], head_sha(root)
     env, cleared = child_env()
@@ -594,6 +661,8 @@ def cmd_run(args):
         "protected_paths_diff": changed,
         "weakening": weak,
         "env_cleared": cleared,
+        "env_set": FORCED_ENV,
+        "removed_untracked": removed,
         "commands": commands,
         "criteria": results,
         "judges": [],
@@ -621,10 +690,10 @@ def cmd_run(args):
 
 
 # --- receipt check (the ccgm-verify-receipt entry point) ------------------------
-def receipt_problems(unit, expected_base=None):
+def receipt_problems(unit, expected_base=None, expected_spec=None):
     folder = run_dir(unit)
     root = repo_root()
-    launch, spec, protected = load_launch(folder)
+    launch, spec, protected = load_launch(folder, unit)
     try:
         receipt = json.loads((folder / "receipt.json").read_text())
     except (OSError, ValueError):
@@ -639,6 +708,12 @@ def receipt_problems(unit, expected_base=None):
                    cwd=root, check=False)
         if want != base:
             problems.append(f"launch base {base} is not the expected base {expected_base}")
+    if expected_spec is not None:
+        # A path that exists is resolved against the repo; otherwise it is
+        # taken as already repo-relative.
+        rel = spec_rel(expected_spec, root) if os.path.exists(expected_spec) else expected_spec
+        if rel != launch["spec_path"]:
+            problems.append(f"launch spec_path {launch['spec_path']} is not the expected spec {rel}")
     shown = subprocess.run(["git", "show", f"{base}:{launch['spec_path']}"], cwd=root,
                            capture_output=True)
     if shown.returncode != 0 or sha256_bytes(shown.stdout) != launch["spec_sha256"]:
@@ -707,10 +782,12 @@ def receipt_main(argv=None):
     ap.add_argument("--unit", required=True)
     ap.add_argument("--base", help="the test-author commit the orchestrator recorded; "
                                    "must equal the launch base")
+    ap.add_argument("--spec", help="the criteria file the orchestrator launched, repo-relative "
+                                   "or a path inside the repo; must equal the launch spec_path")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
     try:
-        problems = receipt_problems(args.unit, args.base)
+        problems = receipt_problems(args.unit, args.base, args.spec)
     except Usage as e:
         print(f"ccgm-verify-receipt: {e}", file=sys.stderr)
         if args.json:
