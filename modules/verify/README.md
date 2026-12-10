@@ -66,10 +66,10 @@ A listed lockfile is parsed at base and HEAD, and its change must pass three rul
 
 Entries that are not registry packages are held still:
 
-- **npm names.** A package's name is the part of its key after the last `node_modules/`. A different `name` field is an npm alias, which makes the file unreadable.
+- **npm names.** A package's name is the part of its key after the last `node_modules/`. A different `name` field is an npm alias, which makes the file unreadable. Every `node_modules/` segment, yarn entry name and dependency name must follow npm's name grammar: an optional `@scope/`, lowercase, no backslash, no leading `.` or `_`.
 - **Links and workspaces.** npm `link` entries, npm keys outside `node_modules/`, and uv editable or virtual workspace members must match the base lockfile exactly.
-- **The project entry.** npm's root `""` entry and uv's `"."` entry may change only in their dependency fields, and only for allowed names.
-- **yarn v1 reader.** Lines split on `\n` only, with one trailing `\r` removed. A file is unreadable if it holds another control character or line separator, an indented `#` line, or a repeated key in one entry.
+- **The project entry.** npm's root `""` entry and uv's `"."` entry may change only in their dependency records, and only for allowed names. Records are read where the format puts them: npm's four dependency maps, key by key, and uv's dependency lists and `metadata.requires-dist` and `requires-dev`. Each record is compared field by field. Anything else in the entry must not change.
+- **yarn v1 reader.** Lines split on `\n` only, with one trailing `\r` removed. A file is unreadable if it holds another control character or line separator, or an indented `#` line. An entry key, after one trailing `:` is stripped and quotes removed, must be one of `version`, `resolved`, `integrity`, `dependencies`, `optionalDependencies`, `peerDependencies`, `dependenciesMeta`, `uid`, `languageName`, `linkType` or `checksum`. No key may repeat in one entry.
 
 The parsed formats are npm lockfile versions 2 and 3, yarn v1, `uv.lock` and `poetry.lock`. They use the standard library and a small yarn v1 reader. Any other lockfile, `pnpm-lock.yaml` included, has no parser here, so a change to it is weakening even when listed. So is a listed file that fails to parse. Lint warns when `allowed_lockfiles` lists one of those.
 

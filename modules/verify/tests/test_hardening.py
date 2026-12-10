@@ -942,8 +942,8 @@ class LockfileTests(LockfileCase):
                 validate(spec_with(allowed_lockfiles=bad), load_schema("criteria.schema.json"))
 
 
-class LockfileIdentityTests(LockfileCase):
-    """Security review of #1261: package identity, the yarn reader, project entries."""
+class LockfileRawCase(LockfileCase):
+    """Builders that edit a generated lockfile before the HEAD commit."""
 
     def npm_raw(self, mutate, base_extra=None):
         manifest = lambda deps: json.dumps({"name": "x", "dependencies": deps}) + "\n"
@@ -962,6 +962,30 @@ class LockfileIdentityTests(LockfileCase):
                             "package-lock.json": json.dumps(after, indent=2) + "\n"},
                            allowed_dependencies={"package.json": ["left-pad"]},
                            allowed_lockfiles=["package-lock.json"])
+
+    def yarn_raw(self, edit):
+        base = {"jest": ("29.7.0", {})}
+        after = yarn_lock({**base, "left-pad": ("1.3.0", {})})
+        manifest = lambda deps: json.dumps({"name": "x", "dependencies": deps}) + "\n"
+        return self.change({"package.json": manifest({}), "yarn.lock": yarn_lock(base)},
+                           {"package.json": manifest({"left-pad": "^1.3.0"}),
+                            "yarn.lock": edit(after)},
+                           allowed_dependencies={"package.json": ["left-pad"]},
+                           allowed_lockfiles=["yarn.lock"])
+
+    def uv_raw(self, extra_after="", project_version="0.1.0"):
+        py = lambda deps: '[project]\nname = "x"\ndependencies = ' + json.dumps(deps) + "\n"
+        base = {"pytest": ("8.3.0", [])}
+        after = uv_lock({**base, "requests": ("2.32.0", [])}, ["requests"])
+        after = after.replace('version = "0.1.0"', f'version = "{project_version}"', 1) + extra_after
+        return self.change({"pyproject.toml": py([]), "uv.lock": uv_lock(base)},
+                           {"pyproject.toml": py(["requests>=2"]), "uv.lock": after},
+                           allowed_dependencies={"pyproject.toml": ["requests"]},
+                           allowed_lockfiles=["uv.lock"])
+
+
+class LockfileIdentityTests(LockfileRawCase):
+    """Security review of #1261: package identity, the yarn reader, project entries."""
 
     def test_npm_control_passes(self):
         self.assert_passes(self.npm_raw(lambda p: None))
@@ -989,16 +1013,6 @@ class LockfileIdentityTests(LockfileCase):
             with self.subTest(name):
                 self.assert_lockfile_weakened(self.npm_raw(fn, ws), "package-lock.json")
 
-    def yarn_raw(self, edit):
-        base = {"jest": ("29.7.0", {})}
-        after = yarn_lock({**base, "left-pad": ("1.3.0", {})})
-        manifest = lambda deps: json.dumps({"name": "x", "dependencies": deps}) + "\n"
-        return self.change({"package.json": manifest({}), "yarn.lock": yarn_lock(base)},
-                           {"package.json": manifest({"left-pad": "^1.3.0"}),
-                            "yarn.lock": edit(after)},
-                           allowed_dependencies={"package.json": ["left-pad"]},
-                           allowed_lockfiles=["yarn.lock"])
-
     def test_yarn_crlf_control_passes(self):
         self.assert_passes(self.yarn_raw(lambda t: t.replace("\n", "\r\n")))
 
@@ -1018,16 +1032,6 @@ class LockfileIdentityTests(LockfileCase):
         # The evil line comes first; the registry line after it wins if keys can repeat.
         self.assert_lockfile_weakened(self.yarn_raw(edit), "yarn.lock")
 
-    def uv_raw(self, extra_after="", project_version="0.1.0"):
-        py = lambda deps: '[project]\nname = "x"\ndependencies = ' + json.dumps(deps) + "\n"
-        base = {"pytest": ("8.3.0", [])}
-        after = uv_lock({**base, "requests": ("2.32.0", [])}, ["requests"])
-        after = after.replace('version = "0.1.0"', f'version = "{project_version}"', 1) + extra_after
-        return self.change({"pyproject.toml": py([]), "uv.lock": uv_lock(base)},
-                           {"pyproject.toml": py(["requests>=2"]), "uv.lock": after},
-                           allowed_dependencies={"pyproject.toml": ["requests"]},
-                           allowed_lockfiles=["uv.lock"])
-
     def test_uv_control_passes(self):
         self.assert_passes(self.uv_raw())
 
@@ -1038,3 +1042,74 @@ class LockfileIdentityTests(LockfileCase):
             self.assert_lockfile_weakened(self.uv_raw(extra_after=member), "uv.lock")
         with self.subTest("project version changed"):
             self.assert_lockfile_weakened(self.uv_raw(project_version="0.2.0"), "uv.lock")
+
+
+class LockfileGrammarTests(LockfileRawCase):
+    """Second security review of #1261: yarn keys, npm name grammar, dependency records."""
+
+    def test_yarn_unknown_key_is_weakening(self):
+        edit = lambda t: t.replace('  version "1.3.0"\n', '  version "1.3.0"\n  registry "x"\n')
+        self.assert_lockfile_weakened(self.yarn_raw(edit), "yarn.lock")
+
+    def test_yarn_key_repeated_after_normalizing_is_weakening(self):
+        for evil in ('"resolved" "https://evil.example/x.tgz"', 'resolved: "https://evil.example/x.tgz"'):
+            with self.subTest(evil):
+                edit = lambda t, evil=evil: t.replace(
+                    '  version "1.3.0"\n', f'  version "1.3.0"\n  {evil}\n')
+                self.assert_lockfile_weakened(self.yarn_raw(edit), "yarn.lock")
+
+    def test_yarn_known_keys_control_passes(self):
+        edit = lambda t: t.replace('  version "1.3.0"\n', '  "version" "1.3.0"\n  uid ""\n')
+        self.assert_passes(self.yarn_raw(edit))
+
+    def test_npm_names_must_follow_the_npm_grammar(self):
+        for bad in ("Tiny", "..", "a\\b", ".hidden", "@scope/../x", "@Scope/x"):
+            with self.subTest(bad):
+                def add(p, bad=bad):
+                    p["node_modules/left-pad"]["dependencies"] = {bad: "^1.0.0"}
+                    p[f"node_modules/{bad}"] = {
+                        "version": "1.0.0", "resolved": f"{NPM}/tiny/-/tiny-1.0.0.tgz",
+                        "integrity": "sha512-t"}
+                self.assert_lockfile_weakened(self.npm_raw(add), "package-lock.json")
+
+    def test_npm_grammar_control_passes(self):
+        def add(p):
+            p["node_modules/left-pad"]["dependencies"] = {"@scope/tiny.js": "^1.0.0"}
+            p["node_modules/@scope/tiny.js"] = {
+                "version": "1.0.0", "resolved": f"{NPM}/@scope/tiny.js/-/tiny.js-1.0.0.tgz",
+                "integrity": "sha512-t"}
+        self.assert_passes(self.npm_raw(add))
+
+    def test_yarn_names_must_follow_the_npm_grammar(self):
+        for bad in ("Tiny", ".hidden"):
+            with self.subTest(bad):
+                def edit(t, bad=bad):
+                    t = t.replace('  integrity sha512-left-pad1.3.0\n',
+                                  f'  integrity sha512-left-pad1.3.0\n  dependencies:\n    {bad} "^1"\n')
+                    return t + (f'"{bad}@^1":\n  version "1.0.0"\n'
+                                f'  resolved "{YARN}/tiny/-/tiny-1.0.0.tgz"\n  integrity sha512-t\n')
+                self.assert_lockfile_weakened(self.yarn_raw(edit), "yarn.lock")
+
+    def test_npm_root_dependency_maps_are_read_by_key(self):
+        def disguise(p):
+            p[""]["dependencies"]["jest"] = {"name": "left-pad"}
+        self.assert_lockfile_weakened(self.npm_raw(disguise), "package-lock.json")
+
+    def test_uv_records_only_where_the_schema_puts_them(self):
+        def raw(extra):
+            py = lambda deps: '[project]\nname = "x"\ndependencies = ' + json.dumps(deps) + "\n"
+            base = {"pytest": ("8.3.0", [])}
+            after = uv_lock({**base, "requests": ("2.32.0", [])}, ["requests"]).replace(
+                'source = { virtual = "." }\n', 'source = { virtual = "." }\n' + extra, 1)
+            return self.change({"pyproject.toml": py([]), "uv.lock": uv_lock(base)},
+                               {"pyproject.toml": py(["requests>=2"]), "uv.lock": after},
+                               allowed_dependencies={"pyproject.toml": ["requests"]},
+                               allowed_lockfiles=["uv.lock"])
+        with self.subTest("control: requires-dist record"):
+            self.assert_passes(raw('metadata = { requires-dist = [{ name = "requests", specifier = ">=2" }] }\n'))
+        with self.subTest("record outside the schema"):
+            self.assert_lockfile_weakened(raw('metadata = { evil = { name = "requests", x = 1 } }\n'),
+                                          "uv.lock")
+        with self.subTest("unallowed record"):
+            self.assert_lockfile_weakened(
+                raw('metadata = { requires-dist = [{ name = "pytest-xdist" }] }\n'), "uv.lock")

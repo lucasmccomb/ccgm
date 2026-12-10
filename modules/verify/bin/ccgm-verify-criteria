@@ -795,6 +795,31 @@ class LockfileError(ValueError):
     """The lockfile cannot be read, or pins something the rules never allow."""
 
 
+# npm's package-name grammar: optional @scope/, then a name; lowercase and
+# URL-safe, never starting with . or _, so "", ".", "..", a backslash or an
+# uppercase letter never match.
+NPM_NAME = re.compile(r"^(?:@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$")
+
+
+def npm_name(name, where):
+    if not (isinstance(name, str) and NPM_NAME.match(name)):
+        raise LockfileError(f"{where}: {name!r} is not a valid npm package name")
+    return name
+
+
+def npm_dep_map(value, where):
+    """An npm dependency map, {name: range string}; anything else is unreadable."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise LockfileError(f"{where} is not a map")
+    for name, spec in value.items():
+        npm_name(name, where)
+        if not isinstance(spec, str):
+            raise LockfileError(f"{where}: {name} has a non-string range")
+    return value
+
+
 class LockedPackages:
     """What a lockfile pins, in the shape lockfile_change_problem() compares.
 
@@ -830,10 +855,13 @@ def npm_packages(data):
             raise LockfileError(f"{key or 'root'} is not a table")
         if "node_modules/" not in key:
             if key == "":
+                npm_root_records(entry)  # unreadable unless every map is a name -> range map
                 out.roots[""] = entry
             else:
                 out.fixed[key] = canonical(entry)  # a workspace folder
             continue
+        for segment in key.split("node_modules/")[1:]:
+            npm_name(segment[:-1] if segment.endswith("/") else segment, key)
         name = key.rsplit("node_modules/", 1)[1]
         if "name" in entry and entry["name"] != name:
             raise LockfileError(f"{key} is an alias for {entry['name']}")
@@ -847,7 +875,7 @@ def npm_packages(data):
             canonical([entry.get("version"), resolved, entry.get("integrity")]))
         deps = out.graph.setdefault(name, set())
         for table in ("dependencies", "optionalDependencies", "peerDependencies"):
-            deps.update((entry.get(table) or {}).keys())
+            deps.update(npm_dep_map(entry.get(table), f"{key} {table}"))
     return out
 
 
@@ -858,7 +886,26 @@ def _yarn_unquote(text):
 
 # Characters that end a line for some readers but not for yarn's own: a yarn v1
 # file holding one could read differently here and at install time.
-YARN_BAD_CHARS = re.compile("[\x00-\x08\x0a-\x1f\x7f\x85  ]")
+YARN_BAD_CHARS = re.compile(r"[\x00-\x08\x0a-\x1f\x7f\x85\u2028\u2029]")
+# Keys an entry may hold, after one trailing ":" is stripped and quotes removed.
+YARN_KEYS = {"version", "resolved", "integrity", "dependencies", "optionalDependencies", "uid",
+             "languageName", "linkType", "checksum", "peerDependencies", "dependenciesMeta"}
+YARN_BLOCKS = {"dependencies", "optionalDependencies", "peerDependencies", "dependenciesMeta"}
+YARN_GRAPH_BLOCKS = {"dependencies", "optionalDependencies"}
+
+
+def yarn_key(token):
+    """A yarn key as yarn reads it: one trailing ':' removed, then JSON-unquoted."""
+    if token.endswith(":"):
+        token = token[:-1]
+    if token.startswith('"'):
+        try:
+            token = json.loads(token)
+        except ValueError:
+            raise LockfileError(f"bad quoted key: {token}")
+    if not isinstance(token, str):
+        raise LockfileError(f"bad key: {token!r}")
+    return token
 
 
 def yarn_packages(data):
@@ -906,30 +953,35 @@ def yarn_packages(data):
                 at = spec.rfind("@")
                 if at <= 0:
                     raise LockfileError(f"unexpected entry: {spec}")
-                names.add(spec[:at])
+                names.add(npm_name(spec[:at], "yarn.lock entry"))
             if len(names) != 1:
                 raise LockfileError(f"one entry names two packages: {body}")
             name, fields, block, blocks = names.pop(), {}, None, {}
             out.graph.setdefault(name, set())
         elif name is None:
             raise LockfileError(f"field outside an entry: {body}")
-        elif indent == 2 and body.endswith(":"):
-            block = body[:-1]
-            if block not in ("dependencies", "optionalDependencies") or block in blocks:
-                raise LockfileError(f"unexpected or repeated block in {name}: {block}")
-            blocks[block] = set()
         elif indent == 2:
-            block = None
-            key, _, value = body.partition(" ")
+            token, _, value = body.partition(" ")
+            key = yarn_key(token)
+            if key not in YARN_KEYS:
+                raise LockfileError(f"unknown key in {name}: {key}")
             if key in fields or key in blocks:
                 raise LockfileError(f"repeated key in {name}: {key}")
-            fields[key] = _yarn_unquote(value)
+            if not value.strip():
+                if key not in YARN_BLOCKS:
+                    raise LockfileError(f"{key} in {name} has no value")
+                block = key
+                blocks[block] = set()
+            else:
+                block = None
+                fields[key] = _yarn_unquote(value)
         elif indent == 4 and block:
-            dep = _yarn_unquote(body.partition(" ")[0])
+            dep = npm_name(yarn_key(body.partition(" ")[0]), f"{name} {block}")
             if dep in blocks[block]:
                 raise LockfileError(f"repeated dependency in {name}: {dep}")
             blocks[block].add(dep)
-            out.graph[name].add(dep)
+            if block in YARN_GRAPH_BLOCKS:
+                out.graph[name].add(dep)
         else:
             raise LockfileError(f"unexpected line: {body}")
     close()
@@ -955,6 +1007,7 @@ def uv_packages(data):
             deps.update(py_name(d["name"]) for d in lst if isinstance(d, dict) and "name" in d)
         if set(source) & {"editable", "virtual"}:
             if source in ({"editable": "."}, {"virtual": "."}):
+                uv_root_records(e)  # unreadable unless every record sits where uv puts one
                 out.roots[name] = e
             else:
                 out.fixed[f"{name} {canonical(source)}"] = canonical(e)  # a workspace member
@@ -1004,39 +1057,88 @@ def allowed_names(allowed, kind):
     return names
 
 
-ROOT_DEP_FIELDS = {"npm": NPM_DEP_TABLES,
-                   "uv": ("dependencies", "optional-dependencies", "dev-dependencies", "metadata")}
+def npm_root_records(entry):
+    """{(table, name): range} from the npm root entry's four dependency maps."""
+    return {(t, n): v for t in NPM_DEP_TABLES
+            for n, v in npm_dep_map(entry.get(t), f"root {t}").items()}
 
 
-def dep_items(value, path=()):
-    """(path..., dependency name) -> canonical value, for every dependency a
-    project entry's dependency fields name, however they nest."""
-    if isinstance(value, dict) and isinstance(value.get("name"), str):
-        yield (*path, value["name"]), canonical(value)
-    elif isinstance(value, dict):
-        for k, v in value.items():
-            if isinstance(v, (dict, list)):
-                yield from dep_items(v, (*path, k))
-            else:
-                yield (*path, k), canonical(v)
-    elif isinstance(value, list):
-        for v in value:
-            if isinstance(v, (dict, list)):
-                yield from dep_items(v, path)
-            else:
-                yield (*path, str(v)), canonical(v)
+def uv_record_list(value, where):
+    """{name: record} from a list whose elements uv's schema says are records."""
+    if value is None:
+        return {}
+    if not isinstance(value, list):
+        raise LockfileError(f"{where} is not a list")
+    out = {}
+    for rec in value:
+        if not (isinstance(rec, dict) and isinstance(rec.get("name"), str)):
+            raise LockfileError(f"{where} holds something that is not a dependency record")
+        key = py_name(rec["name"])
+        if key in out:
+            raise LockfileError(f"{where} names {key} twice")
+        out[key] = rec
+    return out
 
 
-def root_change_problem(old, new, fields, roots, norm):
-    """Why the project's own entry changed in a way the rules do not allow."""
-    rest = lambda e: {k: v for k, v in e.items() if k not in fields}
+def uv_group_lists(value, where):
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise LockfileError(f"{where} is not a table")
+    return {(g, n): r for g, lst in value.items()
+            for n, r in uv_record_list(lst, f"{where}.{g}").items()}
+
+
+def uv_root_records(entry):
+    """{(field, group, name): record} from the places uv's schema puts dependency
+    records: dependencies, optional-dependencies, dev-dependencies, and
+    metadata.requires-dist and metadata.requires-dev."""
+    meta = entry.get("metadata") or {}
+    if not isinstance(meta, dict):
+        raise LockfileError("project metadata is not a table")
+    out = {("dependencies", "", n): r
+           for n, r in uv_record_list(entry.get("dependencies"), "dependencies").items()}
+    for field in ("optional-dependencies", "dev-dependencies"):
+        out.update({(field, g, n): r
+                    for (g, n), r in uv_group_lists(entry.get(field), field).items()})
+    out.update({("requires-dist", "", n): r
+                for n, r in uv_record_list(meta.get("requires-dist"), "requires-dist").items()})
+    out.update({("requires-dev", g, n): r
+                for (g, n), r in uv_group_lists(meta.get("requires-dev"), "requires-dev").items()})
+    return out
+
+
+def uv_root_rest(entry):
+    """The project entry with every record location removed; it must not change."""
+    rest = {k: v for k, v in entry.items()
+            if k not in ("dependencies", "optional-dependencies", "dev-dependencies", "metadata")}
+    meta = entry.get("metadata") or {}
+    rest["metadata"] = ({k: v for k, v in meta.items() if k not in ("requires-dist", "requires-dev")}
+                        if isinstance(meta, dict) else meta)
+    return rest
+
+
+# Per format: where the project entry's dependency records live, what else it
+# holds, and how a record key names its dependency.
+ROOT_SCHEMAS = {
+    "npm": (npm_root_records, lambda e: {k: v for k, v in e.items() if k not in NPM_DEP_TABLES}),
+    "uv": (uv_root_records, uv_root_rest),
+}
+
+
+def root_change_problem(old, new, kind, roots):
+    """Why the project's own entry changed in a way the rules do not allow.
+
+    Outside its dependency records the entry must not change. Records are
+    compared field by field, and every added, removed or changed record must
+    name an allowed dependency."""
+    records, rest = ROOT_SCHEMAS[kind]
     if rest(old) != rest(new):
         return "changes a field of the project entry"
-    pick = lambda e: {k: e[k] for k in fields if k in e}
-    for item in set(dep_items(pick(old))) ^ set(dep_items(pick(new))):
-        name = norm(item[0][-1])
-        if name not in roots:
-            return f"the project entry changes dependency {name}"
+    old_r, new_r = records(old), records(new)
+    for key in set(old_r) | set(new_r):
+        if canonical(old_r.get(key)) != canonical(new_r.get(key)) and key[-1] not in roots:
+            return f"the project entry changes dependency {key[-1]}"
     return None
 
 
@@ -1068,9 +1170,11 @@ def lockfile_change_problem(root, base, head, path, allowed):
         return f"adds, removes or changes a link or workspace entry: {', '.join(changed[:5])}"
     if set(old.roots) != set(new.roots):
         return "adds or removes a project entry"
-    norm = (lambda n: n) if kind in ("npm", "yarn") else py_name
     for key, entry in new.roots.items():
-        why = root_change_problem(old.roots[key], entry, ROOT_DEP_FIELDS[kind], roots, norm)
+        try:
+            why = root_change_problem(old.roots[key], entry, kind, roots)
+        except LockfileError as e:
+            return f"cannot be read ({e})"
         if why:
             return why
     reachable, todo = set(), [n for n in roots if n in graph]
