@@ -115,6 +115,34 @@ class LaunchRecordTests(ForgeryCase):
         r = self.receipt_cli("--unit", "U-2")
         self.assertNotEqual(r.rc, 0, r.text)
 
+    def test_spec_flag_is_compared_lexically_not_through_symlinks(self):
+        self.full_green()
+        (self.repo.parent / "alias").symlink_to(self.repo / "specs")
+        r, d = self.check("--spec", str(self.repo.parent / "alias" / f"{UNIT}.json"))
+        self.assertEqual(r.rc, 1, r.text)
+        r, d = self.check("--spec", f"./specs/x/../{UNIT}.json")
+        self.assertEqual(r.rc, 0, r.text)
+
+    def test_launch_refuses_a_spec_committed_as_a_symlink(self):
+        self.make_repo()
+        self.git("mv", f"specs/{UNIT}.json", "specs/real.json")
+        (self.repo / "specs" / f"{UNIT}.json").symlink_to("real.json")
+        self.commit("spec behind a symlink")
+        r = self.criteria("launch", self.spec, "--unit", UNIT)
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertFalse((self.run_dir() / "launch.json").exists())
+
+    def test_spec_replaced_by_a_symlink_at_head_fails(self):
+        self.make_repo()
+        self.launch()
+        self.git("mv", f"specs/{UNIT}.json", "specs/real.json")
+        (self.repo / "specs" / f"{UNIT}.json").symlink_to("real.json")
+        self.build_impl()
+        self.criteria("run", self.spec)
+        r, d = self.check()
+        self.assertEqual(r.rc, 1, r.text)
+        self.assertTrue(any("regular file" in p for p in d["problems"]), d)
+
     def test_malformed_launch_record_exits_2_without_traceback(self):
         self.full_green()
         (self.run_dir() / "launch.json").write_text("{}")
@@ -234,14 +262,18 @@ class UntrackedFileTests(ForgeryCase):
         self.write("x/dist/evil.py", "x")
         self.assertEqual(self.criteria("run", self.spec).rc, 2)
 
-    def test_top_level_build_output_is_allowed(self):
-        self.make_repo()
-        self.launch()
-        self.write(".gitignore", "dist/\n")
-        self.build_impl()
-        self.write("dist/app.js", "x")
-        r = self.criteria("run", self.spec)
-        self.assertEqual(r.rc, 0, r.text)
+    def test_ignored_build_output_is_refused(self):
+        for name in ("dist/app.js", "build/x.o", "coverage/lcov.info", ".mypy_cache/x.json"):
+            with self.subTest(name):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                self.make_repo()
+                self.launch()
+                self.write(".gitignore", name.split("/")[0] + "/\n")
+                self.build_impl()
+                self.write(name, "x")
+                r = self.criteria("run", self.spec)
+                self.assertEqual(r.rc, 2, r.text)
 
     def test_python_children_write_no_bytecode_and_no_pytest_cache(self):
         spec = self.good_spec()
@@ -322,18 +354,56 @@ class WeakeningTests(ForgeryCase):
         self.build_impl()
         self.assert_weakened()
 
-    def test_package_json_change_outside_jest_is_fine(self):
+    def test_any_package_json_change_is_weakening(self):
         self.write("package.json", json.dumps({"name": "x"}))
         self.commit("package.json")
         shutil.rmtree(self.run_dir())
         self.launch()
         self.write("package.json", json.dumps({"name": "x", "version": "2.0.0"}))
         self.build_impl()
-        r = self.criteria("run", self.spec)
-        self.assertEqual(r.rc, 0, r.text)
+        self.assert_weakened()
 
-    def test_pyproject_change_outside_pytest_is_fine(self):
+    def test_runner_config_listed_in_protected_paths_is_reported_as_protected(self):
+        spec = self.good_spec()
+        spec["protected_paths"].append("pytest.ini")
+        shutil.rmtree(self.tmp / "repo")
+        shutil.rmtree(self.run_dir())
+        self.make_repo(spec)
+        self.launch()
+        self.write("pytest.ini", "[pytest]\n")
+        self.build_impl()
+        self.criteria("run", self.spec)
+        rc = self.receipt()
+        self.assertEqual(rc["protected_paths_diff"], ["pytest.ini"])
+        self.assertEqual(rc["weakening"], [])
+
+    def test_any_pyproject_change_is_weakening(self):
         self.write("pyproject.toml", '[project]\nname = "x"\nversion = "2"\n')
+        self.build_impl()
+        self.assert_weakened()
+
+    def test_whole_file_runner_config_names_are_weakening(self):
+        for name in ("webpack.config.js", "pkg/vite.config.ts", "karma.conf.js", "ava.config.cjs",
+                     ".mocharc.json", "pkg/vitest.workspace.json", "pkg/package.json"):
+            with self.subTest(name):
+                self.write(name, "x\n")
+                self.commit(f"add {name}")
+                self.assert_weakened()
+                self.git("rm", "-q", name)
+                self.commit(f"drop {name}")
+
+    def test_ini_or_toml_with_pytest_config_is_weakening(self):
+        for name, body in (("pkg/custom.ini", "[pytest]\naddopts = -k ok\n"),
+                           ("cfg/tests.toml", '[pytest]\naddopts = ["-k", "ok"]\n')):
+            with self.subTest(name):
+                self.write(name, body)
+                self.commit(f"add {name}")
+                self.assert_weakened()
+                self.git("rm", "-q", name)
+                self.commit(f"drop {name}")
+
+    def test_ini_without_pytest_config_is_fine(self):
+        self.write("data/settings.ini", "[app]\nname = x\n")
         self.build_impl()
         r = self.criteria("run", self.spec)
         self.assertEqual(r.rc, 0, r.text)

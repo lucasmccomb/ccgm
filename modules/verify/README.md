@@ -41,9 +41,9 @@ A criterion passes when its command exits with `expect_exit`. A `kind: negative`
 `run` exits 2 and writes no receipt in either of these cases:
 
 - **Uncommitted changes.** Anything `git status --porcelain` lists.
-- **Untracked files outside a few build-output directories at the repo root.** This includes files hidden by `.gitignore`, `.git/info/exclude` or a global excludes file. Such a file, for example a root `unittest/__main__.py` that shadows the standard library, could change a result without a trace in git. Only these top-level directories are accepted: `dist`, `build`, `target`, `coverage`, `.next`, `.turbo`, `.mypy_cache` and `.ruff_cache`. The same names deeper in the tree (`x/dist/`) are refused.
+- **Any untracked file, in any directory.** Ignored files count too, whether `.gitignore`, `.git/info/exclude` or a global excludes file hides them. Such a file, for example a root `unittest/__main__.py` that shadows the standard library, could change a result without a trace in git.
 
-Dependency directories, such as `node_modules`, `.venv` and `.tox`, are refused too. They can hold code a test imports, and nothing in git records their contents. So `run` cannot yet verify a project whose tests need installed dependencies inside the repo. That is a known limit.
+So `run` needs a clean tree: build output and installed dependencies (`dist/`, `node_modules/`, `.venv/` and the like) removed, and never committed. A project whose tests need installed dependencies inside the repo cannot use `run` yet. That is a known limit.
 
 Before that check, `run` deletes untracked bytecode: every `__pycache__` directory, every `.pyc` file and the root `.pytest_cache`. It lists what it deleted in `removed_untracked`.
 
@@ -55,8 +55,7 @@ Before that check, `run` deletes untracked bytecode: every `__pycache__` directo
 
 - a deleted test file;
 - an added skip, only or xfail form in a test file: `@pytest.mark.skip`, `pytestmark = pytest.mark.skip`, `@unittest.skip*`, `raise SkipTest`, `pytest.importorskip`, `self.skipTest`, a `skip` imported and then used as a decorator, `it.only`, `describe.skip`, `xit`, `t.Skip`, `#[ignore]`, and bats `skip`;
-- any change, in any directory, to `conftest.py`, `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, `setup.cfg`, `tox.ini`, `jest.config.*`, `vitest.config.*`, `vitest.workspace.*` or `.mocharc*`;
-- a change to `tool.pytest` in a `pyproject.toml`, or to the `jest` key of a `package.json`. Both are compared as parsed data, so a dotted key or an inline table counts. A file that fails to parse counts as changed.
+- any change, in any directory, to a file that can configure a test runner. That covers `package.json`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `conftest.py`, `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, and any `*.config.*`, `.mocharc*`, `vitest.workspace*`, `karma.*` or `karma-*`, or `ava.*` file. It also covers any other `.ini` or `.toml` file that holds a `[pytest]`, `[tool:pytest]` or `[tool.pytest...]` section at base or head. The whole file counts, not one key, so an unrelated `package.json` edit is flagged too. List the file in `protected_paths` if the builder must not change it.
 
 A file the spec protects is reported in the protected diff instead.
 

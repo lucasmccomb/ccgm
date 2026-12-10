@@ -58,14 +58,6 @@ CLEARED_ENV_PREFIXES = ("PYTEST_", "UNITTEST_", "JEST_", "VITEST_", "MOCHA_")
 # later run would load.
 FORCED_ENV = {"PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": "-p no:cacheprovider"}
 
-# Untracked top-level dirs `run` accepts: build output and lint caches that no
-# test runner loads code from. Matched only as the first path component.
-# Dependency dirs (node_modules, .venv, .tox) are refused: they can hold code
-# a test imports, and nothing in git records what is in them.
-SAFE_UNTRACKED_TOP = {"dist", "build", "target", "coverage", ".next", ".turbo",
-                      ".mypy_cache", ".ruff_cache"}
-
-
 class Usage(Exception):
     """Setup or usage error: exit 2."""
 
@@ -153,11 +145,21 @@ def read_spec(path):
 
 
 def spec_rel(path, root):
-    """The spec's path relative to the repo root, or None when outside it."""
-    try:
-        return Path(os.path.realpath(path)).relative_to(root).as_posix()
-    except ValueError:
+    """The spec's repo-relative path, normalized lexically, or None when outside.
+
+    No realpath: a symlink on the way stays visible, so a pin given through
+    one does not match, and a symlinked spec fails the regular-file check."""
+    rel = os.path.normpath(os.path.relpath(os.path.abspath(path), root))
+    if rel == ".." or rel.startswith("../") or os.path.isabs(rel):
         return None
+    return rel.replace(os.sep, "/")
+
+
+def is_regular_blob(root, rev, path):
+    """True when path at rev is a regular file (mode 100644 or 100755), not a symlink."""
+    out = git_raw("ls-tree", "-z", rev, "--", f":(literal){path}", cwd=root)
+    mode = out.split(" ", 1)[0] if out else ""
+    return mode in ("100644", "100755")
 
 
 def lint_errors(spec):
@@ -272,14 +274,18 @@ def protected_diff(root, base, head, patterns):
 
 TEST_DIRS = {"test", "tests", "__tests__", "spec"}
 TEST_NAME = re.compile(r"^(test_.*|test-.*|.*_test\.[^.]+|.*\.(test|spec)\.[^.]+|conftest\.py)$")
-# Runner configuration that can select, deselect or skip tests, matched by
-# file name in any directory (pytest reads nested conftest.py files). Any
-# change counts as weakening unless the spec protects the file; the protected
-# diff then reports it instead. pyproject.toml counts only for tool.pytest,
-# package.json only for its "jest" key.
+# Files that can configure a test runner. Any change between base and head,
+# in any directory, counts as weakening unless the spec protects the file;
+# the protected diff then reports it instead. Whole files, not keys: a
+# runner can read config from many places, so the check stays strict.
 RUNNER_CONFIG = re.compile(
-    r"^(conftest\.py|\.?pytest\.(ini|toml)|setup\.cfg|tox\.ini"
-    r"|(jest|vitest)\.config\.[^/]+|vitest\.workspace\.[^/]+|\.mocharc(\.[^/]+)?)$")
+    r"^(package\.json|pyproject\.toml|setup\.cfg|tox\.ini|conftest\.py|\.?pytest\.(ini|toml)"
+    r"|.*\.config\..*|\.mocharc.*|vitest\.workspace.*"
+    r"|karma([.-].*)?|ava(\.config)?\.[^.]+)$")
+# pytest reads pytest.ini and pytest.toml (dotted or not) even with no section,
+# so those match by name. Other .ini and .toml files count when they hold
+# pytest config at base or head.
+PYTEST_SECTION = re.compile(rb"^\s*\[(pytest|tool:pytest|tool\.pytest[^\]]*)\]", re.M)
 # Markers that turn a test off or flip its meaning. Heuristic, line-based.
 WEAKENING = re.compile(
     r"\b(unittest|pytest\.mark)\.(skip\w*|xfail|expectedFailure)\b"
@@ -304,35 +310,16 @@ def is_test_file(path):
 
 def _show(root, rev, path):
     p = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=root, capture_output=True)
-    return p.stdout if p.returncode == 0 else None
+    return p.stdout if p.returncode == 0 else b""
 
 
-def config_changed(root, base, head, path, read):
-    """True when read() of the file differs between base and head.
-
-    read(bytes) returns the runner-relevant part. A file that fails to parse
-    on either side counts as changed when its bytes differ (fail closed)."""
-    before, after = _show(root, base, path), _show(root, head, path)
-    if before == after:
-        return False
-    try:
-        return read(before) != read(after)
-    except Exception:
+def is_runner_config(root, base, head, path):
+    name = path.rsplit("/", 1)[-1]
+    if RUNNER_CONFIG.match(name):
         return True
-
-
-def pyproject_pytest(data):
-    if data is None:
-        return None
-    import tomllib  # Python 3.11+; an ImportError counts as changed
-    return tomllib.loads(data.decode("utf-8")).get("tool", {}).get("pytest")
-
-
-def package_jest(data):
-    if data is None:
-        return None
-    doc = json.loads(data)
-    return doc.get("jest") if isinstance(doc, dict) else doc
+    if name.endswith((".ini", ".toml")):
+        return any(PYTEST_SECTION.search(_show(root, rev, path)) for rev in (base, head))
+    return False
 
 
 def weakening(root, base, head, protected=()):
@@ -345,16 +332,9 @@ def weakening(root, base, head, protected=()):
         if not path:
             continue
         name = path.rsplit("/", 1)[-1]
-        if path not in protected:
-            if RUNNER_CONFIG.match(name):
-                found.append(f"changed test-runner config: {path}")
-                continue
-            if name == "pyproject.toml" and config_changed(root, base, head, path, pyproject_pytest):
-                found.append(f"changed tool.pytest config in {path}")
-                continue
-            if name == "package.json" and config_changed(root, base, head, path, package_jest):
-                found.append(f"changed jest config in {path}")
-                continue
+        if path not in protected and is_runner_config(root, base, head, path):
+            found.append(f"changed test-runner config: {path}")
+            continue
         if not is_test_file(path):
             continue
         if code.startswith("D"):
@@ -397,18 +377,16 @@ def _remove(root, path):
 def prepare_untracked(root):
     """Delete untracked bytecode caches; return (removed, refused) paths.
 
-    Untracked means ignored or not, so .gitignore, .git/info/exclude and a
-    global excludes file hide nothing. Bytecode and the pytest cache are
-    deleted, since a planted .pyc or cache entry can change what runs. Other
-    untracked paths are accepted only under a SAFE_UNTRACKED_TOP dir at the
-    repo root; everything else is refused."""
+    Untracked means ignored or not: .gitignore, .git/info/exclude and a global
+    excludes file hide nothing. Bytecode and the pytest cache are deleted,
+    since a planted .pyc can change what runs. Every other untracked path is
+    refused: build output and installed dependencies included, since any of
+    them can hold code a test loads and git records none of it."""
     # --directory collapses a wholly untracked dir to one entry; a collapsed
-    # dir that is not safe is expanded so each file inside is judged.
+    # dir that is not a cache is expanded so each file inside is judged.
     out = git_raw("ls-files", "-z", "--others", "--directory", "--no-empty-directory", cwd=root)
     removed, refused = [], []
     for path in filter(None, out.split("\0")):
-        if path.split("/")[0] in SAFE_UNTRACKED_TOP:
-            continue
         if is_cache_artifact(path):
             _remove(root, path)
             removed.append(path)
@@ -524,6 +502,8 @@ def cmd_launch(args):
     rel = spec_rel(args.spec, root)
     if rel is None:
         raise Usage("the spec must live inside the repo so it can be protected")
+    if not is_regular_blob(root, "HEAD", rel):
+        raise Usage(f"{rel} must be committed at HEAD as a regular file, not a symlink")
     committed = subprocess.run(["git", "show", f"HEAD:{rel}"], cwd=root, capture_output=True)
     if committed.returncode != 0 or committed.stdout != raw:
         raise Usage(f"{rel} must be committed unchanged at HEAD before launch")
@@ -602,8 +582,8 @@ def cmd_run(args):
     for path in removed:
         print(f"removed untracked cache: {path}")
     if stray:
-        raise Usage("untracked files could change the result without a trace in git; commit or "
-                    "remove them (dependency dirs such as node_modules are refused too): "
+        raise Usage("untracked files could change the result without a trace in git; `run` needs "
+                    "a tree with no untracked files, ignored ones and build output included: "
                     + ", ".join(stray[:10]))
 
     base, head = launch["base_sha"], head_sha(root)
@@ -709,15 +689,17 @@ def receipt_problems(unit, expected_base=None, expected_spec=None):
         if want != base:
             problems.append(f"launch base {base} is not the expected base {expected_base}")
     if expected_spec is not None:
-        # A path that exists is resolved against the repo; otherwise it is
-        # taken as already repo-relative.
-        rel = spec_rel(expected_spec, root) if os.path.exists(expected_spec) else expected_spec
+        # Relative to the current directory, normalized lexically.
+        rel = spec_rel(expected_spec, root)
         if rel != launch["spec_path"]:
             problems.append(f"launch spec_path {launch['spec_path']} is not the expected spec {rel}")
     shown = subprocess.run(["git", "show", f"{base}:{launch['spec_path']}"], cwd=root,
                            capture_output=True)
     if shown.returncode != 0 or sha256_bytes(shown.stdout) != launch["spec_sha256"]:
         problems.append(f"{launch['spec_path']} at the launch base does not match the launched spec")
+    for label, rev in (("launch base", base), ("HEAD", head)):
+        if not is_regular_blob(root, rev, launch["spec_path"]):
+            problems.append(f"{launch['spec_path']} is not a regular file at {label} (symlink or missing)")
     if not is_ancestor(root, base, head):
         return problems + [f"HEAD {head} is not a descendant (base is not an ancestor) of {base}"]
     if receipt.get("unit") != unit:
