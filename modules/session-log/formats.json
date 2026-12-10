@@ -1,0 +1,92 @@
+{
+  "_doc": "Event types each transcript format is known to contain. The readers index only the *_indexed lists; the rest are skipped. test_session_log_formats.py fails when a transcript shows a type missing here, so a format change surfaces as a test failure.",
+  "claude": {
+    "event_types": [
+      "agent-name",
+      "ai-title",
+      "api-request",
+      "api-request-blob",
+      "api-request-route",
+      "api-request-shape",
+      "artifact-autoreact-ledger",
+      "assistant",
+      "atis-latch",
+      "attachment",
+      "bridge-session",
+      "cost-state",
+      "custom-title",
+      "data-flow-records",
+      "denial-counts",
+      "derived-from",
+      "file-history-delta",
+      "file-history-snapshot",
+      "fork-context-ref",
+      "last-prompt",
+      "mode",
+      "permission-mode",
+      "pr-link",
+      "progress",
+      "queue-operation",
+      "relocated",
+      "session-owner",
+      "summary",
+      "system",
+      "tools-used",
+      "user"
+    ],
+    "indexed_types": [
+      "assistant",
+      "user"
+    ],
+    "content_block_types": [
+      "image",
+      "text",
+      "thinking",
+      "tool_addition",
+      "tool_removal",
+      "tool_result",
+      "tool_use"
+    ],
+    "indexed_block_types": [
+      "text",
+      "tool_result",
+      "tool_use"
+    ]
+  },
+  "codex": {
+    "event_types": [
+      "compacted",
+      "event_msg",
+      "inter_agent_communication_metadata",
+      "response_item",
+      "session_meta",
+      "token_usage_record",
+      "turn_context",
+      "world_state"
+    ],
+    "payload_types": [
+      "additional_tools",
+      "agent_message",
+      "custom_tool_call",
+      "custom_tool_call_output",
+      "function_call",
+      "function_call_output",
+      "local_shell_call",
+      "message",
+      "reasoning",
+      "web_search_call"
+    ],
+    "indexed_payload_types": [
+      "custom_tool_call",
+      "custom_tool_call_output",
+      "function_call",
+      "function_call_output",
+      "message"
+    ],
+    "history_columns": [
+      "session_id",
+      "text",
+      "ts"
+    ]
+  }
+}

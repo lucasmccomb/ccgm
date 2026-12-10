@@ -883,7 +883,7 @@
     },
     {
       "category": "workflow",
-      "description": "Cross-platform session historian agent. Searches prior Claude Code and Codex session transcripts for what was tried, what failed, and what was decided in earlier sessions on the same repo. Invoked by other skills (/compound, /xplan, /debug) to surface institutional knowledge a fresh session cannot see.",
+      "description": "Cross-platform session historian agent and the /recall command. Both read the session-log index (ccgm-log) of prior Claude Code and Codex sessions to surface what was tried, what failed, and what was decided on the same repo, citing each finding as session:seq. Invoked by other skills (/compound, /xplan, /debug) to surface institutional knowledge a fresh session cannot see.",
       "name": "session-history",
       "source": "./session-history",
       "tags": [
@@ -907,6 +907,25 @@
         "session",
         "shutdown",
         "workflow"
+      ]
+    },
+    {
+      "category": "workflow",
+      "description": "Append-only, searchable index of every Claude Code and Codex session. ccgm-log ingests transcripts (subagents and tool output included), keeps gzip copies the harness cleanup cannot delete, redacts secrets on ingest and on output, and answers list, search, read and guarded read-only SQL with session:seq citations. purge, reredact and gc are the only ways stored text is removed.",
+      "keywords": [
+        "status:beta"
+      ],
+      "name": "session-log",
+      "source": "./session-log",
+      "tags": [
+        "claude-code",
+        "codex",
+        "fts5",
+        "history",
+        "memory",
+        "search",
+        "session",
+        "transcripts"
       ]
     },
     {

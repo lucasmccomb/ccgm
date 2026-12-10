@@ -113,6 +113,9 @@ cp checks/settings_drift.py ~/.claude/checks/settings_drift.py
 
 mkdir -p ~/.claude/evals
 cp evals/routing.json ~/.claude/evals/routing.json
+
+mkdir -p ~/.claude/checks
+cp checks/session_log.py ~/.claude/checks/session_log.py
 ```
 
 `ccgm-doctor` expects `doctor.py` to sit in `../lib/` relative to the executable. If you install it elsewhere, adjust `sys.path` accordingly or run via `python3 -m doctor` with the lib dir on your PYTHONPATH.

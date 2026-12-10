@@ -1,10 +1,14 @@
 {
   "name": "session-history",
   "displayName": "Session History",
-  "description": "Cross-platform session historian agent. Searches prior Claude Code and Codex session transcripts for what was tried, what failed, and what was decided in earlier sessions on the same repo. Invoked by other skills (/compound, /xplan, /debug) to surface institutional knowledge a fresh session cannot see.",
+  "description": "Cross-platform session historian agent and the /recall command. Both read the session-log index (ccgm-log) of prior Claude Code and Codex sessions to surface what was tried, what failed, and what was decided on the same repo, citing each finding as session:seq. Invoked by other skills (/compound, /xplan, /debug) to surface institutional knowledge a fresh session cannot see.",
   "category": "workflow",
-  "scope": ["global"],
-  "dependencies": [],
+  "scope": [
+    "global"
+  ],
+  "dependencies": [
+    "session-log"
+  ],
   "files": {
     "agents/session-historian.md": {
       "target": "agents/session-historian.md",
@@ -14,21 +18,6 @@
     "commands/recall.md": {
       "target": "commands/recall.md",
       "type": "command",
-      "template": false
-    },
-    "scripts/discover-sessions.sh": {
-      "target": "scripts/discover-sessions.sh",
-      "type": "script",
-      "template": false
-    },
-    "scripts/extract-metadata.py": {
-      "target": "scripts/extract-metadata.py",
-      "type": "script",
-      "template": false
-    },
-    "scripts/recall.py": {
-      "target": "scripts/recall.py",
-      "type": "script",
       "template": false
     },
     "scripts/repo_detect.py": {
@@ -42,6 +31,15 @@
       "template": false
     }
   },
-  "tags": ["session", "history", "retrieval", "agent", "recall", "cross-platform", "claude-code", "codex"],
+  "tags": [
+    "session",
+    "history",
+    "retrieval",
+    "agent",
+    "recall",
+    "cross-platform",
+    "claude-code",
+    "codex"
+  ],
   "configPrompts": []
 }

@@ -601,6 +601,18 @@ Pure file read of `~/.claude/dreaming/state/health.json`, with no network and no
 
 ---
 
+## Session log hooks
+
+### session-log-ingest.py
+
+**Type**: SessionEnd; SessionStart (`startup|resume|clear`)
+**Module**: session-log
+**Can block**: No (always exits 0)
+
+At SessionEnd it starts `ccgm-log ingest` in the background, so the session just closed is indexed and archived. At SessionStart, at most once a day (stamp file `session-log/daily.stamp`), it starts the daily job in the background: `ccgm-log ingest`, then `ccgm-log gc` at the default 365-day retention. The daily run also picks up Codex sessions, which have no SessionEnd hook. The hook never waits for the work.
+
+---
+
 ## Agent tracking library
 
 The hooks module also installs `lib/agent_tracking.py`, a Python module and CLI tool used by the tracking hooks.
