@@ -62,10 +62,13 @@ CLEARED_ENV = {"NODE_OPTIONS", "NODE_PATH", "PYTHONPATH", "PYTHONSTARTUP",
 CLEARED_ENV_PREFIXES = ("PYTEST_", "UNITTEST_", "JEST_", "VITEST_", "MOCHA_")
 # Set after clearing. PYTHONNOUSERSITE keeps a .pth file in the user's own site
 # directory from loading; PYTEST_DISABLE_PLUGIN_AUTOLOAD keeps an installed
-# plugin from loading unless a command names it with -p; the other two keep
-# runs from writing caches.
+# plugin from loading unless a command names it with -p; PYTHONSAFEPATH keeps
+# `python -m` and `python script.py` from putting the working directory or the
+# script's directory first on sys.path; the other two keep runs from writing
+# caches.
 FORCED_ENV = {"PYTHONDONTWRITEBYTECODE": "1", "PYTEST_ADDOPTS": "-p no:cacheprovider",
-              "PYTHONNOUSERSITE": "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1"}
+              "PYTHONNOUSERSITE": "1", "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+              "PYTHONSAFEPATH": "1"}
 
 class Usage(Exception):
     """Setup or usage error: exit 2."""
@@ -99,7 +102,7 @@ def run_dir(unit):
 GIT = ["git", "--no-replace-objects", "-c", "core.quotePath=false",
        "-c", "core.hooksPath=/dev/null", "-c", "core.attributesFile=/dev/null",
        "-c", "core.sparseCheckout=false", "-c", "core.sparseCheckoutCone=false",
-       "-c", "index.sparse=false"]
+       "-c", "index.sparse=false", "-c", "core.autocrlf=false", "-c", "core.eol=lf"]
 # Diffs ignore external diff programs, textconv drivers, color and binary
 # attributes (-diff, diff.<driver>.binary) from local config.
 DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--text"]
@@ -749,6 +752,30 @@ def dependency_change_ok(root, base, head, path, names):
     return True
 
 
+# Top-level module or package names a test runner imports by name. A file or
+# directory with one of these names at the repo root can stand in for the runner.
+RUNNER_MODULES = {"pytest", "_pytest", "pluggy", "unittest", "nose", "nose2", "jest", "mocha",
+                  "vitest", "ava", "karma", "jasmine"}
+MODULE_EXTS = {".py", ".pyc", ".js", ".mjs", ".cjs", ".ts"}
+
+
+def shadows_runner(path):
+    """True for a committed file that can replace a runner or run at its startup:
+    a root module or package named after a runner, sitecustomize/usercustomize,
+    a .pth file, anything under node_modules/, or a package-manager rc file."""
+    parts = path.lower().split("/")
+    base = parts[-1]
+    if "node_modules" in parts[:-1]:
+        return True
+    if (base in ("sitecustomize.py", "usercustomize.py", ".npmrc", ".pnpmfile.cjs")
+            or base.endswith(".pth") or base.startswith(".yarnrc")):
+        return True
+    if len(parts) > 1:
+        return parts[0] in RUNNER_MODULES
+    stem, ext = os.path.splitext(base)
+    return ext in MODULE_EXTS and stem in RUNNER_MODULES
+
+
 def weakening(root, base, head, protected=(), allowed=None):
     """Deleted test files, changed runner config, and added skip/only/xfail markers.
 
@@ -765,6 +792,12 @@ def weakening(root, base, head, protected=(), allowed=None):
         if not path:
             continue
         name = path.rsplit("/", 1)[-1]
+        if path not in protected and name.lower() == ".gitattributes":
+            found.append(f"changed git attributes: {path}")
+            continue
+        if path not in protected and not code.startswith("D") and shadows_runner(path):
+            found.append(f"added or changed a file that can shadow a test runner: {path}")
+            continue
         if (path not in protected and RUNNER_CONFIG.match(name)
                 and not (path.lower() in allowed
                          and dependency_change_ok(root, base, head, path, allowed[path.lower()]))):
@@ -815,6 +848,36 @@ def filter_drivers(root):
     return [line.split()[0] for line in (out or "").splitlines() if line.strip()]
 
 
+def checkout_mismatches(tree, rev):
+    """Paths whose checked-out bytes differ from the blob at rev.
+
+    git status and git diff compare after the clean conversion, so an ident or
+    working-tree-encoding attribute leaves them quiet; each blob is also
+    hashed from the raw file bytes."""
+    if git("status", "--porcelain=v1", "-z", "--ignored=no", cwd=tree, check=False) != "":
+        return ["git status reports changes"]
+    if git(*DIFF, "--quiet", rev, "--", cwd=tree, check=False) is None:
+        return ["git diff reports changes"]
+    algo = hashlib.sha256 if len(rev) == 64 else hashlib.sha1
+    bad = []
+    for entry in git_raw("ls-tree", "-r", "-z", rev, cwd=tree).split("\0"):
+        if not entry:
+            continue
+        meta, path = entry.split("\t", 1)
+        mode, kind, oid = meta.split()
+        if kind != "blob":
+            continue  # submodule commits have no bytes here
+        full = os.path.join(os.fsencode(str(tree)), os.fsencode(path))
+        try:
+            data = os.readlink(full) if mode == "120000" else Path(os.fsdecode(full)).read_bytes()
+        except OSError:
+            bad.append(path)
+            continue
+        if algo(b"blob %d\0" % len(data) + data).hexdigest() != oid:
+            bad.append(path)
+    return bad
+
+
 @contextlib.contextmanager
 def fresh_worktree(root, rev, label):
     """A detached worktree at rev in a temp dir, removed on exit.
@@ -839,6 +902,11 @@ def fresh_worktree(root, rev, label):
     try:
         git(*[w for o in off for w in o.split(" ", 1)],
             "worktree", "add", "--detach", "--quiet", str(tree), rev, cwd=root)
+        mismatched = checkout_mismatches(tree, rev)
+        if mismatched:
+            raise Usage(f"the fresh worktree does not match {rev[:12]}; an attribute such as "
+                        "eol, text, working-tree-encoding or ident changed the checked-out "
+                        "bytes: " + ", ".join(mismatched[:10]))
         yield tree
     finally:
         git("worktree", "remove", "--force", str(tree), cwd=root, check=False)

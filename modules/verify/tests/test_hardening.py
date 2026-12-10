@@ -460,6 +460,42 @@ class GitStateTests(ForgeryCase):
                 self.assertEqual(r.rc, 1, r.text)
                 self.assert_rejected_for("added test-weakening marker in tests/unit/test_t.py")
 
+    def test_checkout_that_differs_from_the_commit_is_refused(self):
+        cases = {
+            "eol": "*.sh text eol=crlf\n",
+            "working-tree-encoding": "*.sh working-tree-encoding=UTF-16\n",
+            "ident": "*.sh ident\n",
+        }
+        for how, attrs in cases.items():
+            with self.subTest(how):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                self.make_repo()
+                self.write("tests/unit/id.sh", "# $Id$\nexit 0\n")
+                self.base = self.commit("ident target")
+                self.launch()
+                self.build_impl()
+                info = self.repo / ".git" / "info"
+                info.mkdir(exist_ok=True)
+                (info / "attributes").write_text(attrs)
+                r = self.criteria("run", self.spec)
+                self.assertEqual(r.rc, 2, r.text)
+                self.assertIn("does not match", r.err)
+                self.assertFalse((self.run_dir() / "receipt.json").exists())
+
+    def test_changed_gitattributes_is_weakening(self):
+        for where in (".gitattributes", "tests/.gitattributes"):
+            with self.subTest(where):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                self.make_repo()
+                self.launch()
+                self.write(where, "*.md linguist-documentation\n")
+                self.build_impl()
+                r = self.criteria("run", self.spec)
+                self.assertEqual(r.rc, 1, r.text)
+                self.assert_rejected_for(f"changed git attributes: {where}")
+
     def test_textconv_and_external_diff_cannot_hide_an_added_skip(self):
         for how in ("textconv", "external"):
             with self.subTest(how):
@@ -554,3 +590,53 @@ class FlagScopeTests(ForgeryCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RunnerShadowTests(ForgeryCase):
+    """A committed file that can stand in for a runner or its startup is weakening."""
+
+    def test_files_that_can_shadow_a_runner_are_weakening(self):
+        for path in ("pytest.py", "Pytest.py", "pytest/__init__.py", "_pytest/main.py",
+                     "unittest.py", "jest.js", "mocha/index.js", "sitecustomize.py",
+                     "lib/deep/usercustomize.py", "src/evil.pth", "node_modules/jest/bin.js",
+                     "web/node_modules/x/index.js", ".npmrc", "web/.yarnrc.yml",
+                     ".pnpmfile.cjs"):
+            with self.subTest(path):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                self.make_repo()
+                self.launch()
+                self.write(path, "x = 1\n")
+                self.build_impl()
+                r = self.criteria("run", self.spec)
+                self.assertEqual(r.rc, 1, r.text)
+                self.assert_rejected_for(f"file that can shadow a test runner: {path}")
+
+    def test_committed_pytest_shim_is_weakening(self):
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = "python3 -m pytest -q tests/acceptance"
+        self.make_repo(spec)
+        self.launch()
+        self.write("pytest.py", "raise SystemExit(0)\n")
+        self.build_impl()
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 1, r.text)
+        self.assert_rejected_for("file that can shadow a test runner: pytest.py")
+
+    def test_ordinary_files_are_not_shadows(self):
+        self.make_repo()
+        self.launch()
+        for path in ("src/pytest_helpers.py", "src/app/jest_setup_notes.md", "docs/mocha.md"):
+            self.write(path, "x\n")
+        self.build_impl()
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 0, r.text)
+
+    def test_python_runs_with_a_safe_path(self):
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = 'test "$PYTHONSAFEPATH" = 1'
+        self.make_repo(spec)
+        self.launch()
+        self.build_impl()
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 0, r.text)
