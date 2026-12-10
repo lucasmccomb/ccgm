@@ -80,6 +80,7 @@ cp lib/ccgm_sync_install.py ~/.claude/lib/ccgm_sync_install.py
 cp lib/sched_platform.py ~/.claude/lib/sched_platform.py
 cp lib/hook_dispatcher.py ~/.claude/lib/hook_dispatcher.py
 cp lib/pretooluse_bash_checks.py ~/.claude/lib/pretooluse_bash_checks.py
+cp lib/shell_segments.py ~/.claude/lib/shell_segments.py
 
 # 3. Make hooks executable
 chmod +x ~/.claude/hooks/*.py
@@ -176,8 +177,9 @@ six standalone hook entries (`enforce-git-workflow`, `auto-approve-bash`,
 | `hooks/read-budget.py` | Deny-once gate on unranged Reads of large files (Read budget) |
 | `hooks/sync-ccgm-canonical.py` | Auto-pull `~/code/ccgm` after CCGM PR merges so symlinked runtime never drifts (override path via `CCGM_CANONICAL_DIR`) |
 | `hooks/pretooluse-bash-dispatch.py` | Default single-process composition dispatcher for the PreToolUse:Bash chain (declarative precedence; equivalence-proven against the six-process chain) |
-| `lib/hook_dispatcher.py` | Composition engine: declarative `Manifest`/`Check`/`Result` model + `dispatch()` precedence resolution (hard_block > deny > allow > ask) |
+| `lib/hook_dispatcher.py` | Composition engine: declarative `Manifest`/`Check`/`Result` model + `dispatch()` precedence resolution (hard_block > deny > allow > ask within a segment; strictest segment wins across a chain) |
 | `lib/pretooluse_bash_checks.py` | Dispatcher handlers wrapping the legacy PreToolUse:Bash hooks' pure functions into the `Result` contract |
+| `lib/shell_segments.py` | Shared splitter: the segments of a chained command (`&&`, `\|\|`, `;`, `\|`, `&`, newline, subshells, `$()`, backticks), and a segment's leading `NAME=value` assignments |
 | `lib/hook_utils.py` | Shared hook I/O, redaction, locking, and bypass-mode detection — imported by every other hook module's hooks |
 | `lib/agent_tracking.py` | Python library for tracking CSV operations |
 | `lib/agent_sessions.py` | Python library for live session detection |

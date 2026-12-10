@@ -26,6 +26,11 @@ ALLOWS:
 - Merge commits and --amend without -m skip validation
 - ALLOW_MAIN_COMMIT=1 env var for emergencies
 - Not in a git repo → allow all
+
+Every rule runs on every segment of a chained command (lib/shell_segments.py):
+`echo hi && git commit ...` is checked like `git commit ...`. An escape hatch
+counts only from the environment or as a leading assignment of the segment it
+governs (`ALLOW_GIT_STASH=1 git stash`), never from text elsewhere in the chain.
 """
 
 from __future__ import annotations
@@ -37,10 +42,14 @@ import shlex
 import stat
 import subprocess
 import sys
+from pathlib import Path
 from typing import NamedTuple
 
 sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
+# Fallback for a checkout run in place: the module's own lib directory.
+sys.path.append(str(Path(__file__).resolve().parent.parent / "lib"))
 import hook_utils  # noqa: E402
+from shell_segments import split_segments  # noqa: E402
 
 # ─── Protected branches ──────────────────────────────────────────────
 # Any branch matching one of these names (case-insensitive) is blocked
@@ -94,12 +103,12 @@ except (FileNotFoundError, json.JSONDecodeError, TypeError):
     pass
 
 
-def is_direct_to_main_repo() -> bool:
+def is_direct_to_main_repo(cwd: str | None = None) -> bool:
     """Check if the current repo is allowlisted for direct-to-main workflow."""
     try:
         result = subprocess.run(
             ["git", "remote", "get-url", "origin"],
-            capture_output=True, text=True, timeout=2,
+            capture_output=True, text=True, timeout=2, cwd=cwd,
         )
         if result.returncode == 0:
             remote = result.stdout.strip()
@@ -114,7 +123,7 @@ def is_protected_branch(branch: str) -> bool:
     return branch.lower() in PROTECTED_BRANCHES_SET
 
 
-def get_current_branch() -> str | None:
+def get_current_branch(cwd: str | None = None) -> str | None:
     """Get current git branch. Returns None if not in a git repo."""
     try:
         result = subprocess.run(
@@ -122,6 +131,7 @@ def get_current_branch() -> str | None:
             capture_output=True,
             text=True,
             timeout=2,
+            cwd=cwd,
         )
         if result.returncode == 0:
             return result.stdout.strip()
@@ -156,18 +166,6 @@ def extract_commit_message(command: str) -> str | None:
             return match.group(1)
 
     return None
-
-
-def is_commit_command(command: str) -> bool:
-    """Check if this is a git commit command."""
-    # Match: git commit, git commit -m, git commit --amend, etc.
-    # But NOT: git commit-graph, git commit-tree
-    return bool(re.match(r"git\s+commit(\s|$)", command))
-
-
-def is_push_command(command: str) -> bool:
-    """Check if this is a git push command."""
-    return bool(re.match(r"(SKIP_CHECKS=\S+\s+)?git\s+push(\s|$)", command))
 
 
 def is_merge_commit(command: str) -> bool:
@@ -220,10 +218,10 @@ def deny(reason: str) -> None:
     hook_utils.hard_block(reason)
 
 
-def check_commit(command: str, branch: str) -> None:
-    """Validate git commit commands against workflow rules."""
+def check_commit(command: str, branch: str, cwd: str | None = None) -> None:
+    """Validate one git commit segment against workflow rules."""
     # Direct-to-main repos skip all checks
-    if is_direct_to_main_repo():
+    if is_direct_to_main_repo(cwd):
         return
 
     # Emergency bypass
@@ -267,10 +265,10 @@ def check_commit(command: str, branch: str) -> None:
         )
 
 
-def check_push(command: str, branch: str) -> None:
-    """Validate git push commands against workflow rules."""
+def check_push(command: str, branch: str, cwd: str | None = None) -> None:
+    """Validate one git push segment against workflow rules."""
     # Direct-to-main repos skip all checks
-    if is_direct_to_main_repo():
+    if is_direct_to_main_repo(cwd):
         return
 
     # Emergency bypass
@@ -289,6 +287,8 @@ def check_push(command: str, branch: str) -> None:
     # the protected branch or an explicit different branch.
     # Allow: git push origin feature-branch (explicitly pushing a different branch)
     parts = command.split()
+    if "push" in parts:
+        parts = parts[parts.index("push") + 1:]  # skip assignments, git -C <path>
 
     # Find the refspec (what's being pushed)
     # git push origin branch-name -> pushing branch-name
@@ -308,8 +308,6 @@ def check_push(command: str, branch: str) -> None:
                 skip_next = False  # -u takes no argument by itself
             continue
         if part.startswith("-"):
-            continue
-        if part in ("git", "push"):
             continue
         # Skip env var prefix like SKIP_CHECKS=1
         if "=" in part:
@@ -348,9 +346,11 @@ def check_push(command: str, branch: str) -> None:
 # tracked modifications, untracked files, or commits no remote has. On a
 # clean tree they pass, so `git fetch && git reset --hard origin/main` works.
 # Every git error fails open (allow), matching the rest of this hook.
-# Escape hatch: ALLOW_DESTRUCTIVE_GIT=1 (env or inline on the command).
+# `reset --hard` is also blocked when HEAD holds commits no remote has: the
+# reset would drop them even on a clean tree.
+# Escape hatch: ALLOW_DESTRUCTIVE_GIT=1 (env, or a leading assignment of the
+# segment).
 _DESTRUCTIVE_HATCH = "ALLOW_DESTRUCTIVE_GIT"
-_SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
 
 
 def _git_out(args: list[str], cwd: str | None) -> str | None:
@@ -483,6 +483,12 @@ def _destructive_reason(sub: str, args: list[str], repo: str | None) -> str | No
     if sub == "reset" and "--hard" in flags:
         if _tracked_changes([], repo):
             return "the working tree has uncommitted changes to tracked files"
+        branch = _git_out(["symbolic-ref", "--quiet", "--short", "HEAD"], repo)
+        if branch and branch.strip() and _unpushed_branches([branch.strip()], repo):
+            return (
+                f"HEAD ('{branch.strip()}') holds commits no remote-tracking ref "
+                "contains and no squash merge absorbed"
+            )
     elif sub == "checkout" and ("--" in args or positional == ["."]):
         paths = args[args.index("--") + 1:] if "--" in args else positional
         if _tracked_changes(paths, repo):
@@ -538,8 +544,8 @@ def check_destructive_git(command: str, cwd: str | None) -> None:
     """Hard-block destructive git commands that would lose unsaved work."""
     if os.environ.get(_DESTRUCTIVE_HATCH) == "1":
         return
-    for segment in _SEGMENT_SPLIT.split(command):
-        parsed = _parse_git_segment(segment.strip(), cwd)
+    for segment in split_segments(command):
+        parsed = _parse_git_segment(segment, cwd)
         if not parsed:
             continue
         sub, args, repo, hatch = parsed
@@ -551,7 +557,7 @@ def check_destructive_git(command: str, cwd: str | None) -> None:
             continue  # fail open
         if reason:
             deny(
-                f"Blocked: `{segment.strip()}` would destroy unsaved work: {reason}.\n"
+                f"Blocked: `{segment}` would destroy unsaved work: {reason}.\n"
                 "Commit (a WIP commit is fine) or push it first.\n\n"
                 f"If you really mean it: {_DESTRUCTIVE_HATCH}=1 <command>"
             )
@@ -562,7 +568,7 @@ def check_destructive_git(command: str, cwd: str | None) -> None:
 # Commits", systematic-debugging Phase 4) enforced here. A check that cannot
 # decide (git error, unparseable command, unreadable file) allows, matching
 # the fail-open behavior of the destructive-git guard above.
-# Escape hatches, each as an env var or an inline prefix on the command:
+# Escape hatches, each as an env var or a leading assignment of the segment:
 _STASH_HATCH = "ALLOW_GIT_STASH"
 _ATTRIBUTION_HATCH = "ALLOW_AI_ATTRIBUTION"
 _DEBUG_TAG_HATCH = "ALLOW_DEBUG_TAG"
@@ -592,79 +598,6 @@ _DEBUG_TAG_RE = re.compile(r"\[DEBUG-[0-9a-fA-F]{4}\]")
 # debugging rule's own markdown. The deny message names both.
 _DEBUG_TAG_EXEMPT_PREFIXES = ("modules/hooks/tests/",)
 _DEBUG_TAG_EXEMPT_MD_PREFIX = "modules/systematic-debugging/"
-_HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1")
-
-
-def _split_segments(command: str) -> list[str]:
-    """Split on unquoted `&&`, `||`, `;`, `|`, `&` and newlines.
-
-    Unlike `_SEGMENT_SPLIT` this keeps quoted text (a multi-line -m message)
-    and heredoc bodies inside their segment. Approximate by design: a `"`
-    inside a `$(...)` inside double quotes can end the quote early. A
-    misparse only merges or splits segments, and the checks then fail open.
-    """
-    segs: list[str] = []
-    cur: list[str] = []
-    heredocs: list[tuple[str, bool]] = []
-    quote = ""
-    i, n = 0, len(command)
-
-    def flush() -> None:
-        text = "".join(cur).strip()
-        if text:
-            segs.append(text)
-        cur.clear()
-
-    while i < n:
-        c = command[i]
-        if quote:
-            cur.append(c)
-            if c == "\\" and quote == '"' and i + 1 < n:
-                cur.append(command[i + 1])
-                i += 2
-                continue
-            if c == quote:
-                quote = ""
-            i += 1
-            continue
-        if c == "\\" and i + 1 < n:
-            cur.append(command[i:i + 2])
-            i += 2
-            continue
-        if c in "'\"":
-            quote = c
-            cur.append(c)
-            i += 1
-            continue
-        if command.startswith("<<", i) and not command.startswith("<<<", i):
-            m = _HEREDOC_RE.match(command, i)
-            if m:
-                heredocs.append((m.group(2), m.group(0).startswith("<<-")))
-                cur.append(m.group(0))
-                i = m.end()
-                continue
-        if c == "\n" and heredocs:
-            cur.append(c)
-            i += 1
-            for delim, strip in heredocs:
-                while i < n:
-                    j = command.find("\n", i)
-                    end = n if j == -1 else j
-                    line = command[i:end]
-                    cur.append(line + ("\n" if j != -1 else ""))
-                    i = end + 1 if j != -1 else n
-                    if (line.strip() if strip else line) == delim:
-                        break
-            heredocs = []
-            continue
-        if c in ";\n&|":
-            flush()
-            i += 2 if command.startswith(("&&", "||"), i) else 1
-            continue
-        cur.append(c)
-        i += 1
-    flush()
-    return segs
 
 
 def _stash_creates(args: list[str]) -> bool:
@@ -879,7 +812,7 @@ def _check_commit_segment(segment: str, cwd: str | None) -> None:
 
 def check_git_rules(command: str, cwd: str | None) -> None:
     """Hard-block stash creation, AI attribution and committed debug tags."""
-    for segment in _split_segments(command):
+    for segment in split_segments(command):
         try:
             if not _env_hatch(_STASH_HATCH):
                 _check_stash_segment(segment, cwd)
@@ -888,6 +821,38 @@ def check_git_rules(command: str, cwd: str | None) -> None:
             raise  # deny() exits 2
         except Exception:
             continue  # fail open
+
+
+_MAIN_HATCH = "ALLOW_MAIN_COMMIT"
+
+
+def check_branch_rules(command: str, cwd: str | None) -> None:
+    """Protected-branch and message rules for every commit and push segment."""
+    for segment in split_segments(command):
+        parsed = _parse_git_segment(segment, cwd, _MAIN_HATCH)
+        if not parsed or parsed[0] not in ("commit", "push"):
+            continue
+        sub, _, repo, hatch = parsed
+        if hatch:
+            print(
+                f"WARNING: inline {_MAIN_HATCH}=1 - skipping branch protections for `{segment}`",
+                file=sys.stderr,
+            )
+            continue
+        branch = get_current_branch(repo)
+        if not branch:
+            continue  # not in a git repo
+        if sub == "commit":
+            check_commit(segment, branch, repo)
+        else:
+            check_push(segment, branch, repo)
+
+
+def evaluate(command: str, cwd: str | None) -> None:
+    """Run every rule on every segment; a violation hard-blocks (exit 2)."""
+    check_destructive_git(command, cwd)
+    check_git_rules(command, cwd)
+    check_branch_rules(command, cwd)
 
 
 def main() -> None:
@@ -903,23 +868,7 @@ def main() -> None:
     if not command:
         sys.exit(0)
 
-    # Destructive git commands: blocked only when they would lose unsaved work
-    check_destructive_git(command, input_data.get("cwd"))
-    check_git_rules(command, input_data.get("cwd"))
-
-    # Only check git commit and git push commands
-    if not (is_commit_command(command) or is_push_command(command)):
-        sys.exit(0)
-
-    # Get current branch (None if not in git repo)
-    branch = get_current_branch()
-    if not branch:
-        sys.exit(0)  # Not in git repo, allow
-
-    if is_commit_command(command):
-        check_commit(command, branch)
-    elif is_push_command(command):
-        check_push(command, branch)
+    evaluate(command, input_data.get("cwd"))
 
     # No deny → exit silently, let other hooks handle allow/deny
     sys.exit(0)

@@ -19,13 +19,15 @@ settings.partial.json registers them for PreToolUse:Bash:
   check-careful.py               → force_push_main_check      (hard_block, bypass-safe)
                                    careful_check              (ask, NOT bypass-safe)
 
-Precedence inside the dispatcher (DECISION_RANK) reproduces the legacy chain:
-any hard_block beats deny beats allow beats ask. The destructive set is
-marked short_circuit so it is emitted the instant it fires — identical to
-auto-approve-bash.py running it ABOVE everything else.
+The dispatcher hands each handler ONE command segment (bash_segments), so
+every rule judges every segment of a chain. Within a segment DECISION_RANK
+applies (hard_block > deny > allow > ask); across segments the strictest
+verdict wins (hook_dispatcher.CHAIN_RANK), so one allowed segment never
+approves the chain (issue #1217).
 """
 from __future__ import annotations
 
+import functools
 import importlib.util
 import io
 import os
@@ -34,6 +36,7 @@ from contextlib import redirect_stderr
 
 sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 import hook_dispatcher as hd  # noqa: E402
+from shell_segments import split_segments  # noqa: E402
 
 # Where the legacy hook scripts live. Defaults to the installed location but
 # is overridable (CCGM_HOOKS_DIR) so the test suite can point at the in-repo
@@ -43,12 +46,14 @@ _HOOKS_DIR = os.environ.get(
 )
 
 
+@functools.lru_cache(maxsize=None)
 def _load_hook(module_name: str, filename: str):
     """Import a legacy hook script by path under ~/.claude/hooks.
 
     The hooks are not on the import path (they are executable scripts), so we
     load them explicitly. Each is side-effect-free at import time (logic lives
-    under `def main()` guarded by `if __name__ == '__main__'`).
+    under `def main()` guarded by `if __name__ == '__main__'`), so one load
+    per process serves every segment.
     """
     path = os.path.join(_HOOKS_DIR, filename)
     spec = importlib.util.spec_from_file_location(module_name, path)
@@ -63,40 +68,34 @@ def _command(data: dict) -> str:
     return data.get("tool_input", {}).get("command", "") or ""
 
 
+def bash_segments(data: dict) -> list:
+    """One envelope per segment of a Bash command (the manifest segmenter)."""
+    if data.get("tool_name", "") != "Bash":
+        return [data]
+    tool_input = data.get("tool_input") or {}
+    return [
+        {**data, "tool_input": {**tool_input, "command": segment}}
+        for segment in split_segments(_command(data))
+    ] or [data]
+
+
 # ─── enforce-git-workflow.py ─────────────────────────────────────────
 def git_workflow_check(data: dict) -> "hd.Result":
-    """Protected-branch + issue-number enforcement (bypass-proof).
+    """Protected-branch, issue-number, destructive-git, stash, attribution and
+    debug-tag rules (bypass-proof).
 
-    The legacy hook calls hook_utils.hard_block() directly inside
-    check_commit/check_push. We capture that exit-2 by running its main() in a
-    controlled way: instead, call the underlying validators and translate a
-    hard_block into a HARD_BLOCK Result. To avoid re-implementing the parsing,
-    we reuse the module's own predicates and let it raise SystemExit(2), which
-    we convert to a Result so the dispatcher owns emission.
+    The legacy hook's validators call hook_utils.hard_block() (SystemExit 2)
+    on a violation, writing the reason to stderr. Run them with stderr
+    captured so the reason becomes a Result and the dispatcher owns emission.
     """
     egw = _load_hook("egw", "enforce-git-workflow.py")
     command = _command(data).strip()
     if data.get("tool_name", "") != "Bash" or not command:
         return hd.Result()
-    is_commit_or_push = egw.is_commit_command(command) or egw.is_push_command(command)
-    branch = egw.get_current_branch() if is_commit_or_push else None
-
-    # check_destructive_git / check_commit / check_push call
-    # hook_utils.hard_block() (→ SystemExit 2) on a violation, writing the
-    # reason to stderr. Run them with stderr captured so we can lift the reason
-    # into a Result rather than letting the process die here — the dispatcher
-    # decides when to exit.
     buf = io.StringIO()
     try:
         with redirect_stderr(buf):
-            egw.check_destructive_git(command, data.get("cwd"))
-            egw.check_git_rules(command, data.get("cwd"))
-            if not branch:
-                return hd.Result()
-            if egw.is_commit_command(command):
-                egw.check_commit(command, branch)
-            elif egw.is_push_command(command):
-                egw.check_push(command, branch)
+            egw.evaluate(command, data.get("cwd"))
     except SystemExit as exc:
         if exc.code == 2:
             return hd.Result(hd.HARD_BLOCK, buf.getvalue().rstrip("\n"))
@@ -142,7 +141,10 @@ def force_branch_delete_check(data: dict) -> "hd.Result":
 
 
 def smart_rules_check(data: dict) -> "hd.Result":
-    """git reset --hard smart-rule: allow remote-ref resets, hard-block others."""
+    """git reset --hard smart-rule: allow remote-ref resets, hard-block others.
+
+    The allow covers this segment only; the chain rule decides the rest.
+    """
     aab = _load_hook("aab", "auto-approve-bash.py")
     command = _command(data)
     if data.get("tool_name", "") != "Bash" or not command:

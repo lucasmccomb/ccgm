@@ -10,10 +10,14 @@ destroyed the moment main is hard-reset to origin. This gate fires BEFORE the
 first edit, so no work is ever produced on the default branch at all.
 
 Classification: bypass-retained. Denials use exit 2 (the semantics of
-hook_utils.hard_block(), inlined here so the hook is dependency-free and works
-under both the symlink install and the plugin projection). A JSON
-`permissionDecision: deny` does not survive bypass mode (GitHub issue #39344);
-exit 2 does.
+hook_utils.hard_block(), inlined here so the hook works under both the symlink
+install and the plugin projection). A JSON `permissionDecision: deny` does not
+survive bypass mode (GitHub issue #39344); exit 2 does.
+
+Bash commands are split by the shared splitter (hooks module,
+lib/shell_segments.py). Where that lib is absent (a plugin install without the
+hooks module) a coarse fallback splits on every operator and bracket, which
+only over-splits, and the inline escape hatch is not honored.
 
 BLOCKS while HEAD == the repo's default branch (whatever origin/HEAD says,
 falling back to origin/main, origin/master, then local main/master):
@@ -21,12 +25,15 @@ falling back to origin/main, origin/master, then local main/master):
     keyed on the TARGET FILE's repo (not the session cwd) — so edits to
     non-repo files (scratchpads, memory, ~/.claude state) never block
   - Bash commands containing a mutating git invocation — git commit / add /
-    stage / apply — scanning every &&/;/| segment and honoring `git -C <path>`
+    stage / apply — in any segment (&&, ||, ;, |, &, newline, subshell,
+    brace group, $(), backticks), honoring `git -C <path>`
 
 ALLOWS:
   - Any branch other than the default, including detached HEAD
-  - ALLOW_MAIN_COMMIT=1 in the environment, or inline on a Bash command
-    (escape hatch for intentional main-only ops, e.g. appcast version bumps)
+  - ALLOW_MAIN_COMMIT=1 in the environment, or as a leading assignment of
+    the same Bash segment (`ALLOW_MAIN_COMMIT=1 git commit ...`); text anywhere
+    else in the command does not count (escape hatch for intentional
+    main-only ops, e.g. appcast version bumps)
   - In-progress rebase / merge / cherry-pick / revert / bisect states
     (conflict resolution and `git add` during a merge must keep working)
   - Unborn HEAD (fresh `git init` before the first commit) so bootstrap works
@@ -61,6 +68,19 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
+sys.path.append(str(Path(__file__).resolve().parents[2] / "hooks" / "lib"))
+try:
+    from shell_segments import leading_assignments, split_segments
+except ImportError:  # plugin install without the hooks module
+    _FALLBACK_SPLIT = re.compile(r"&&|\|\||\$\(|[<>]\(|[;|&\n(){}`]")
+
+    def split_segments(command: str) -> list[str]:
+        return [p.strip() for p in _FALLBACK_SPLIT.split(command) if p.strip()]
+
+    def leading_assignments(segment: str) -> dict[str, str]:
+        return {}  # without the shared lexer, only the env hatch counts
 
 FILE_TOOLS = frozenset(
     {
@@ -102,11 +122,15 @@ _GIT_FLAGS_WITH_ARG = frozenset(
 # Tokens that may legitimately precede `git` in a segment.
 _COMMAND_WRAPPERS = frozenset({"sudo", "command", "env", "nice", "nohup", "time"})
 
-_SEGMENT_SPLIT = re.compile(r"&&|\|\||[;|\n]")
-
 
 def env_bypass() -> bool:
     return os.environ.get("ALLOW_MAIN_COMMIT", "").strip().lower() in _TRUTHY
+
+
+def inline_bypass(segment: str) -> bool:
+    """ALLOW_MAIN_COMMIT=1 as a leading assignment of this segment."""
+    value = leading_assignments(segment).get("ALLOW_MAIN_COMMIT", "")
+    return value.strip().lower() in _TRUTHY
 
 
 def hard_block(reason: str) -> None:
@@ -210,14 +234,14 @@ def deny(action: str, branch: str, repo_root: str) -> None:
         "\n"
         "Create a feature branch FIRST, then retry this exact operation:\n"
         "\n"
-        f"  git fetch origin && git checkout -b <type>/<short-desc> origin/{branch}\n"
+        f"  git fetch origin && git checkout -b {{issue#}}-{{short-desc}} origin/{branch}\n"
         "\n"
-        "  <type> is one of: feature | fix | chore | docs   "
-        "(e.g. feature/add-login-form)\n"
+        "  Branch format: {issue#}-{short-desc}   (e.g. 1217-add-login-form)\n"
         "\n"
         f"Escape hatch — ONLY for {branch}-only operations the user explicitly "
         "requested (e.g. appcast version bumps): set ALLOW_MAIN_COMMIT=1 "
-        "(inline for Bash: `ALLOW_MAIN_COMMIT=1 git ...`). In-progress "
+        "(inline for Bash, at the start of the same segment: "
+        "`ALLOW_MAIN_COMMIT=1 git ...`). In-progress "
         "rebase/merge/cherry-pick states are exempt automatically."
     )
 
@@ -303,13 +327,14 @@ def git_mutations(command: str) -> list[tuple[str, str | None]]:
     Returns [(subcommand, c_path_or_None), ...] — one entry per segment whose
     first program is `git` (after env-assignment/wrapper prefixes) invoking a
     mutating subcommand. `-C <path>` is captured so the check runs against the
-    repo git actually operates on. Splitting on separators inside quoted
-    strings can over-trigger; that errs toward safety and the escape hatch
-    covers intentional cases.
+    repo git actually operates on. A segment that carries ALLOW_MAIN_COMMIT=1
+    as a leading assignment is skipped.
     """
     found: list[tuple[str, str | None]] = []
-    for segment in _SEGMENT_SPLIT.split(command):
-        tokens = segment.strip().split()
+    for segment in split_segments(command):
+        if inline_bypass(segment):
+            continue
+        tokens = segment.split()
         i = 0
         while i < len(tokens) and (
             tokens[i] in _COMMAND_WRAPPERS
@@ -374,8 +399,6 @@ def main() -> None:
         command = tool_input.get("command", "") or ""
         if "git" not in command:
             sys.exit(0)
-        if "ALLOW_MAIN_COMMIT=1" in command:
-            sys.exit(0)  # inline escape hatch
         for subcommand, c_path in git_mutations(command):
             check_dir = cwd
             if c_path:
