@@ -16,6 +16,8 @@ import time
 import uuid
 from pathlib import Path
 
+from .redact import mask_query
+
 STATES = {
     "queued", "setup", "running", "checking", "landing",
     "landed", "failed", "interrupted", "refused",
@@ -133,7 +135,12 @@ class JobStore:
     @staticmethod
     def _to_dict(row):
         job = dict(row)
-        job["request"] = json.loads(job["request"])
+        request = json.loads(job["request"])
+        if request.get("route") is not None:
+            # Every reader (brief, API record, issue) loads through here, so
+            # rows queued before intake masked the route are masked too.
+            request["route"] = mask_query(request["route"])
+        job["request"] = request
         return job
 
     def create(self, app_id, request, land_mode=None, now=None):

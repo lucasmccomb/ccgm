@@ -556,8 +556,8 @@ class Pipeline:
         the draft PR that closes it. Returns (issue_url, pr_url)."""
         gh = _github(repo, self.gh_bin)
         gh.push_branch(branch)
-        # Masked again for jobs queued before intake masked the route.
-        issue_body = f"Route: {mask_query(request.get('route')) or '-'}\nBuild: {request.get('buildSha') or '-'}\n"
+        # The store masked the query at load; redact() catches secret-shaped path tokens.
+        issue_body = f"Route: {redact(request.get('route')) or '-'}\nBuild: {request.get('buildSha') or '-'}\n"
         issue_url = gh.create_issue(request["text"], issue_body)
         number = github.URL_RE.match(issue_url).group(3)
         lines = [f"Closes #{number}", "", f"Land mode: {landed.mode}"]

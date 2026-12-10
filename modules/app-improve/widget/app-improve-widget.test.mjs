@@ -233,7 +233,21 @@ test('safeRoute keeps repeated keys', () => {
   assert.equal(safeRoute('/s', '?tag=a&tag=b&flag'), '/s?tag=…&tag=…&flag=…');
 });
 
-test('safeRoute encodes keys that need it', () => {
-  assert.equal(safeRoute('/s', '?a%20b=1&x%26y=2&caf%C3%A9=3'), '/s?a%20b=…&x%26y=…&caf%C3%A9=…');
-  assert.equal(safeRoute('/s', '?a+b=1'), '/s?a%20b=…');
+test('safeRoute masks keys outside the safe key shape', () => {
+  assert.equal(safeRoute('/s', '?a%20b=1&x%26y=2&caf%C3%A9=3'), '/s?…=…&…=…&…=…');
+  assert.equal(safeRoute('/s', '?a+b=1'), '/s?…=…');
+});
+
+test('safeRoute keeps and encodes keys with brackets, dots and dashes', () => {
+  assert.equal(safeRoute('/s', '?filter[tag]=x&a.b-c_d=1'), '/s?filter%5Btag%5D=…&a.b-c_d=…');
+});
+
+test('safeRoute masks a token used as a key', () => {
+  const jwt = 'eyJhbGciOiJIUzI1NiJ9' + '.' + 'eyJzdWIiOiIxIn0' + '.' + 'c2lnbmF0dXJlc2ln';
+  assert.equal(safeRoute('/cb', '?' + jwt), '/cb?…=…');
+  assert.equal(safeRoute('/cb', '?' + 'k'.repeat(33) + '=1&' + 'k'.repeat(32) + '=2'), '/cb?…=…&' + 'k'.repeat(32) + '=…');
+});
+
+test('safeRoute keeps a normal key', () => {
+  assert.equal(safeRoute('/list', '?page=3'), '/list?page=…');
 });

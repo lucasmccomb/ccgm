@@ -34,14 +34,19 @@ export function capBytes(value, maxBytes) {
   return str.slice(0, read);
 }
 
-// The route to send: the pathname plus the query names, every value replaced
-// by `…`, no fragment. Query strings carry OAuth codes, magic-link tokens and
-// session ids, and the route ends up in a GitHub issue.
+// A query key kept as-is; any other key may itself be a token (`?eyJhbGciOi…`).
+const SAFE_QUERY_KEY = /^[A-Za-z0-9_.\-[\]]{1,32}$/;
+
+// The route to send: the pathname plus the safe query names, every value and
+// every other key replaced by `…`, no fragment. Query strings carry OAuth
+// codes, magic-link tokens and session ids, and the route ends up in a GitHub
+// issue. Same output as redact.py's mask_query().
 export function safeRoute(pathname, search) {
   const query = String(search ?? '').split('#')[0];
   const names = [...new URLSearchParams(query).keys()];
   if (names.length === 0) return pathname;
-  return `${pathname}?${names.map((k) => `${encodeURIComponent(k)}=…`).join('&')}`;
+  const shown = names.map((k) => (SAFE_QUERY_KEY.test(k) ? encodeURIComponent(k) : '…'));
+  return `${pathname}?${shown.map((k) => `${k}=…`).join('&')}`;
 }
 
 function base64DecodedLength(b64) {

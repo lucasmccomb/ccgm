@@ -324,6 +324,31 @@ def test_route_query_values_never_reach_the_issue_or_brief(make_app, start_daemo
     assert record["route"] == "/cb?code=…&session=…"
 
 
+def test_route_is_masked_where_a_stored_job_is_loaded(make_app, start_daemon, fake_gh, fake_claude):
+    """A job row written before intake masked the route still keeps its raw
+    query out of the brief, the API record and the issue."""
+    app = make_app()
+    d = start_daemon()
+    path_token = "ghp_" + "Z" * 36
+    key_token = "eyJhbGciOiJIUzI1NiJ9" + "." + "eyJzdWIiOiIxIn0" + "." + "c2lnbmF0dXJlc2ln"
+    raw_route = f"/reset/{path_token}?code=raw-oauth-value-789&{key_token}&page=2#frag"
+    with d.pipeline._wake:
+        job_id = d.store.create(app.id, {"text": "Make the button blue", "route": raw_route, "buildSha": "abc123"})
+        d.pipeline._wake.notify_all()
+    job = wait_done(d, job_id)
+    assert job["state"] == "landed", job["error"]
+    assert job["request"]["route"] == f"/reset/{path_token}?code=…&…=…&page=…"
+    brief = fake_claude.calls()[0]["brief"]
+    _, record, _ = call(d, "GET", f"/requests/{job_id}")
+    issue = fake_gh.calls()[0]["stdin"]
+    for secret in ("raw-oauth-value-789", key_token, "frag"):
+        assert secret not in brief
+        assert secret not in json.dumps(record)
+        assert secret not in issue
+    assert path_token not in issue
+    assert issue.startswith("Route: /reset/[REDACTED_GITHUB_TOKEN]?code=…&…=…&page=…\n")
+
+
 def test_dev_tree_happy_path_fast_forwards_checkout(make_app, start_daemon, fake_gh):
     app = make_app(land="dev-tree")
     d = start_daemon()
