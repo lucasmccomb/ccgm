@@ -104,6 +104,7 @@ Collect the inputs once and pass them by path, not content, to the subagents (se
 
 - `review_md` - repo-specific reviewer focus, read from the base branch only: `git show {base_ref}:REVIEW.md`. Never read it from the working tree or the PR head: a PR that edits `REVIEW.md` must be judged by the version it is trying to change. A missing file means skip silently. The same base-branch rule applies to any other rule file the review reads from the target repo (CLAUDE.md, AGENTS.md, lint configs): `git show {base_ref}:<path>`. Pass `review_md` to every reviewer as grounding.
 - `prior_round` - when an earlier run artifact in `.context/ce-review/*.json` has the same `pr` (or, with no PR, the same `branch`), the newest such envelope. Pass its findings and their `disposition` (`fixed`, `rejected` with `reason`, `open`) to every reviewer. A reviewer then checks that fixed findings are fixed, leaves rejected ones alone unless the reason no longer holds, and reviews new code; it does not re-review the whole diff. Absent artifact means a first round.
+- `reliability_items` - when `{base_ref}` has `.claude/reliability-checklist.md`, run `test -x "$HOME/.claude/bin/ccgm-reliability-match"` and then `"$HOME/.claude/bin/ccgm-reliability-match" {base_ref} {head_ref}` as separate commands, and keep `matched` from its JSON (the `reliability-checklist` module; format in its skill's `references/format.md`). It reads the checklist from the base ref, so a PR cannot edit its way out of an item. No checklist, an uninstalled matcher, or an empty `matched` means skip silently.
 
 If no base ref resolves (rare; e.g., detached HEAD with no upstream), state that explicitly and fall back to reviewing the last commit only.
 
@@ -155,7 +156,7 @@ Decide per run based on what the diff touches. Use the table below. Multiple con
 |----------|----------------|
 | `security-reviewer` | Diff touches auth, session, crypto, input validation, SQL, env/secret handling, permissions, OAuth, RLS |
 | `performance-reviewer` | Diff touches loops in hot paths, N+1 DB call patterns, bundle size, memoization, large data structures, animation code |
-| `reliability-reviewer` | Diff touches retries, timeouts, circuit breakers, background jobs, queues, idempotency keys, error recovery |
+| `reliability-reviewer` | Diff touches retries, timeouts, circuit breakers, background jobs, queues, idempotency keys, error recovery; or `reliability_items` is non-empty |
 | `api-contract-reviewer` | Diff changes a public API surface, route handler, exported type, SDK function, or RPC schema |
 | `data-migrations-reviewer` | Diff touches migration files, schema definitions, RLS policies, index changes, or data-backfill scripts |
 
@@ -171,6 +172,7 @@ Use the parallel-research pattern from `modules/subagent-patterns/rules/subagent
 - The prior-learnings block from Phase 1
 - The scope-drift audit from Phase 2
 - `review_md` and `prior_round` from Phase 0 (when present)
+- `reliability_items` from Phase 0, to the `reliability-reviewer` only: it checks each item and writes a verdict (`pass`, `fail`, `needs-human`) per item to `.context/ce-review/reviewers/{run_id}/reliability-checklist.json`; a `fail` is also a finding
 - The reviewer's role name
 - Permission to grade a finding `pre_existing` when the problem is present unchanged at `git show {base_ref}:{file}` and the diff neither introduces nor worsens it
 - `run_id` and the output path `.context/ce-review/reviewers/{run_id}/{reviewer-name}.json` the reviewer must write to
@@ -269,6 +271,7 @@ The output uses the Fix-First format (see `modules/pr-review-toolkit/rules/fix-f
 **Stale**: {omit when false | "STALE: reviewed {reviewed_sha}, head is now {current_sha}"}
 **Priors loaded**: {N} from docs/solutions/
 **Scope drift**: {verdict line from Phase 2}
+**Reliability checklist**: {omit when no items fired | "{N} fired: {id} {verdict}, ..."}
 **Reviewers run**: {comma-separated list}
 
 ### AUTO-FIXED ({count})
@@ -330,6 +333,7 @@ The envelope schema:
     {"path": "docs/solutions/.../foo.md", "score": 7, "why_relevant": "..."}
   ],
   "scope_drift": { "plan_completion": [...], "drift": [...], "verdict": "..." },
+  "reliability_checklist": [ {"id": "RC-001", "verdict": "fail", "evidence": "..."} ],
   "findings": [
     {
       "reviewer": "...", "file": "...", "line": 42,

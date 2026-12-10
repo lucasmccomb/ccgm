@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""ccgm-reliability-match: select the reliability-checklist items a diff triggers.
+
+Usage:
+    ccgm-reliability-match <base-ref> [<head-ref>]    (head defaults to HEAD)
+
+Reads .claude/reliability-checklist.md from <base-ref> with `git show`, never
+from the working tree: a PR that edits the checklist is judged by the version
+it is trying to change. Diffs `<base-ref>...<head-ref>` and matches each
+item's Trigger against the changed paths and the added/removed lines.
+Prints JSON on stdout. Matching is mechanical; the caller runs the checks.
+
+Exit codes: 0 ok (including "no checklist on base"), 2 usage or git failure.
+Format reference: skills/reliability-checklist/references/format.md
+"""
+
+import json
+import re
+import subprocess
+import sys
+
+CHECKLIST_PATH = ".claude/reliability-checklist.md"
+MAX_SAMPLES = 3  # evidence lines kept per matched item
+
+
+def git(*args):
+    return subprocess.run(
+        ["git", "-c", "core.quotepath=off", *args],
+        capture_output=True, text=True, errors="replace",
+    )
+
+
+def glob_to_regex(glob):
+    """`**/` spans directories, `*` and `?` stay inside one path segment."""
+    out, i = [], 0
+    while i < len(glob):
+        if glob.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif glob.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif glob[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif glob[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(glob[i]))
+            i += 1
+    return re.compile("^" + "".join(out) + "$")
+
+
+ITEM_RE = re.compile(r"^##\s+(\S+?):?\s+(.+?)\s*$")
+FIELD_RE = re.compile(r"^-\s+\*\*(Trigger|Check|Incidents):\*\*\s*(.*)$")
+SUB_RE = re.compile(r"^\s+-\s+(paths|added|removed|note):\s*(.*)$")
+SPAN_RE = re.compile(r"`([^`]+)`")
+
+
+def parse_checklist(text):
+    """Return a list of item dicts; malformed items carry an `error`."""
+    items, cur, field = [], None, None
+    for line in text.splitlines():
+        m = ITEM_RE.match(line)
+        if m:
+            cur = {"id": m.group(1), "title": m.group(2), "paths": [], "added": [],
+                   "removed": [], "note": "", "check": "", "incidents": ""}
+            items.append(cur)
+            field = None
+            continue
+        if cur is None:
+            continue
+        m = FIELD_RE.match(line)
+        if m:
+            field = m.group(1).lower()
+            if field != "trigger" and m.group(2):
+                cur[field] = m.group(2).strip()
+            continue
+        if field == "trigger":
+            m = SUB_RE.match(line)
+            if m:
+                kind, value = m.groups()
+                if kind == "note":
+                    cur["note"] = value.strip()
+                else:
+                    cur[kind].extend(SPAN_RE.findall(value))
+        elif field in ("check", "incidents") and line.strip():
+            cur[field] = (cur[field] + " " + line.strip()).strip()
+    for it in items:
+        compile_item(it)
+    return items
+
+
+def compile_item(it):
+    try:
+        it["_paths"] = [glob_to_regex(g) for g in it["paths"]]
+        it["_added"] = [re.compile(r) for r in it["added"]]
+        it["_removed"] = [re.compile(r) for r in it["removed"]]
+    except re.error as e:
+        it["error"] = f"invalid regex in trigger: {e}"
+        return
+    if not (it["paths"] or it["added"] or it["removed"]):
+        it["error"] = "trigger has no paths, added, or removed pattern in backticks"
+    if not it["check"]:
+        it["error"] = it.get("error") or "missing Check"
+
+
+def parse_diff(text):
+    """Return {path: {"added": [lines], "removed": [lines]}} from `git diff -U0`."""
+    files, cur = {}, None
+    for line in text.splitlines():
+        if line.startswith("diff --git "):
+            m = re.match(r"diff --git a/(.*) b/(.*)$", line)
+            cur = files.setdefault(m.group(2), {"added": [], "removed": []}) if m else None
+        elif cur is None or line.startswith(("+++", "---")):
+            continue
+        elif line.startswith("+"):
+            cur["added"].append(line[1:])
+        elif line.startswith("-"):
+            cur["removed"].append(line[1:])
+    return files
+
+
+def match_item(it, files):
+    """Return a list of reasons the item fires (empty when it does not)."""
+    scoped = {p: d for p, d in files.items()
+              if not it["_paths"] or any(r.match(p) for r in it["_paths"])}
+    if not scoped:
+        return []
+    if not (it["_added"] or it["_removed"]):
+        return [{"kind": "path", "file": p} for p in sorted(scoped)]
+    reasons = []
+    for p in sorted(scoped):
+        for kind, pats in (("added", it["_added"]), ("removed", it["_removed"])):
+            for pat in pats:
+                for ln in scoped[p][kind]:
+                    if pat.search(ln):
+                        reasons.append({"kind": kind, "file": p, "pattern": pat.pattern,
+                                        "line": ln.strip()[:200]})
+                        break
+    return reasons
+
+
+def run(base, head):
+    shown = git("show", f"{base}:{CHECKLIST_PATH}")
+    out = {"base": base, "head": head, "checklist_found": shown.returncode == 0,
+           "items_total": 0, "matched": [], "errors": []}
+    if shown.returncode != 0:
+        if git("rev-parse", "--verify", "--quiet", f"{base}^{{commit}}").returncode != 0:
+            return None, f"base ref {base!r} does not resolve"
+        return out, None
+    diff = git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", f"{base}...{head}")
+    if diff.returncode != 0:
+        return None, f"git diff {base}...{head} failed: {diff.stderr.strip()}"
+    files = parse_diff(diff.stdout)
+    files.pop(CHECKLIST_PATH, None)  # its own trigger text would match itself
+    items = parse_checklist(shown.stdout)
+    out["items_total"] = len(items)
+    for it in items:
+        if it.get("error"):
+            out["errors"].append({"id": it["id"], "error": it["error"]})
+            continue
+        reasons = match_item(it, files)
+        if reasons:
+            out["matched"].append({
+                "id": it["id"], "title": it["title"], "note": it["note"],
+                "check": it["check"], "incidents": it["incidents"],
+                "reasons": reasons[:MAX_SAMPLES],
+            })
+    return out, None
+
+
+def main(argv):
+    if len(argv) not in (2, 3) or argv[1] in ("-h", "--help"):
+        print(__doc__.split("\n\n")[1].strip(), file=sys.stderr)
+        return 2
+    result, err = run(argv[1], argv[2] if len(argv) == 3 else "HEAD")
+    if err:
+        print(f"ccgm-reliability-match: {err}", file=sys.stderr)
+        return 2
+    print(json.dumps(result, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

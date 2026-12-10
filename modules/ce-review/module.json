@@ -4,7 +4,7 @@
   "description": "Unified code-review orchestrator. Composes scope-drift, learnings-researcher, tiered reviewer personas (correctness, testing, maintainability, project-standards + conditional security, performance, reliability, api-contract, data-migrations), and an adversarial/red-team lens that runs AFTER the specialists with access to their findings. Confidence-gated autofix routing with safe_auto / gated_auto / manual / advisory classes. Modes - interactive / autofix / report-only / headless.",
   "category": "commands",
   "scope": ["global"],
-  "dependencies": ["compound-knowledge", "pr-review-toolkit", "subagent-patterns"],
+  "dependencies": ["compound-knowledge", "pr-review-toolkit", "subagent-patterns", "reliability-checklist"],
   "files": {
     "skills/ce-review/SKILL.md": {
       "target": "skills/ce-review/SKILL.md",

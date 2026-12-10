@@ -23,7 +23,7 @@ Modular configuration system for [Claude Code](https://docs.anthropic.com/en/doc
 
 ## What is CCGM?
 
-CCGM is a curated collection of <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
+CCGM is a curated collection of <!-- ccgm:generated module-count -->87<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
 
 Each module is self-contained with its own README, so you can also [copy individual files manually](#manual-installation) without the installer.
 
@@ -134,7 +134,7 @@ For a quick install with a preset:
 | **standard** | 16 modules | Most individual developers. The recommended starting point. |
 | **team** | 22 modules | Teams with shared repositories who want consistent practices across contributors. |
 | **cloud-agent** | 56 modules | Running CCGM on headless cloud VMs that dispatch parallel agents to work on GitHub issues. |
-| **full** | 82 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |
+| **full** | 83 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |
 <!-- /ccgm:generated readme-presets -->
 
 ### Other install options
@@ -193,7 +193,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **browser-automation** | patterns | `/browser-automation` | Rules for browser automation tool selection: Chrome extension, Playwright, and WebMCP. | - |
 | **capability-router** | commands | `/capabilities`, `/capability-map` | /capabilities - a decision map for CCGM's overlapping command/skill clusters. | - |
 | **ccgm-doctor** | workflow | - | Audit tool for Claude Code installs. | - |
-| **ce-review** | commands | `/ce-review` | Unified code-review orchestrator. | compound-knowledge, pr-review-toolkit, subagent-patterns |
+| **ce-review** | commands | `/ce-review` | Unified code-review orchestrator. | compound-knowledge, pr-review-toolkit, subagent-patterns, reliability-checklist |
 | **cloud-dispatch** | workflow | `/dispatch`, `/dispatch-status`, `/dispatch-stop`, `/vm-manage` | Delegate Claude Code agent work to Hetzner Cloud VMs. | - |
 | **cloudflare** | tech-specific | - | Cloudflare-specific rules: Pages vs Workers selection, API-first Git integration, Email Service, and token scopes. | - |
 | **code-quality** | patterns | - | Code standards, testing requirements, error handling patterns, security practices, build verification, and living documents maintenance. | - |
@@ -236,6 +236,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **pr-feedback** | workflow | `/resolve-pr-feedback` | Structured resolver for PR review comments. | skill-authoring, subagent-patterns |
 | **pr-review-toolkit** | commands | `/scope-drift` | Augments the external pr-review-toolkit plugin with scope-drift detection (compare stated intent to actual diff) and a Fix-First output format (AUTO-FIXED vs NEEDS INPUT). | - |
 | **relevance-injection** [BETA] | workflow | `/rules-scope` | Opt-in, backward-compatible relevance-scoped rule injection plus a tiered always-on safety core. | hooks |
+| **reliability-checklist** | workflow | `/reliability-checklist` | Diff-triggered, incident-backed checklist per repo. | - |
 | **remote-server** | workflow | `/onremote` | SSH access to a remote server. | - |
 | **research** | commands | `/research` | /research - multi-channel research using parallel agents with WebSearch, WebFetch, GitHub, and Reddit. | - |
 | **review-eval** | workflow | `/mine-misses`, `/review-eval` | Grade a code reviewer against known-bug changes. | - |
@@ -372,8 +373,8 @@ The `docs/` directory contains comprehensive documentation:
 |----------|-------------|
 | [Getting Started](docs/getting-started.md) | Installation walkthrough, first session, prerequisites |
 | [Install via Agent](docs/install-via-agent.md) | Per-preset paste-blocks and how to dry-run them safely |
-| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> modules |
-| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->110<!-- /ccgm:generated command-count --> slash commands and skills |
+| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->87<!-- /ccgm:generated module-count --> modules |
+| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->111<!-- /ccgm:generated command-count --> slash commands and skills |
 | [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->40<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
 | [Presets](docs/presets.md) | Preset breakdowns and recommendations |
 | [Installer](docs/installer.md) | How the installer works, updating, uninstalling |
