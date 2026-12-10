@@ -50,7 +50,7 @@ Libraries: fast-check (TypeScript), Hypothesis (Python), proptest (Rust). Use th
 Rules:
 - Let the library generate inputs. A hand-written list of "random" values repeats the author's bias.
 - Keep the shrunk failing input as a plain example test.
-- Fix the seed in CI output so a failure reproduces.
+- Print the seed on failure so it reproduces; do not pin one seed for every run.
 
 ## Differential Tests
 
