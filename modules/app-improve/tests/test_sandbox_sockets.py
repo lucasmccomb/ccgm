@@ -112,6 +112,39 @@ def test_sandbox_still_writes_in_worktree_but_not_elsewhere_in_state(layout, net
     assert not outside.exists()
 
 
+@real_sandbox
+@pytest.mark.parametrize("network", [False, True], ids=["checks", "setup"])
+def test_sandbox_resolves_worktree_path_but_cannot_list_state(layout, network):
+    """node resolves its main module with realpath, which lstat's every
+    folder above the worktree; that must work, while the state dir's other
+    entries stay hidden. Commands run at the worktree's real path (bwrap
+    binds only that path, so a symlinked state path does not exist inside)."""
+    wt = Path(os.path.realpath(layout["worktree"]))
+    state = wt.parent.parent
+    (wt / "main.py").write_text("print('ran')\n")
+    resolve = [PY, "-c", f"import os; print(os.path.realpath({str(wt / 'main.py')!r}))"]
+    res = checks.run_commands([resolve], wt, network=network, timeout=30)
+    assert res.ok, res.output
+    stat_parents = [PY, "-c", f"import os; os.lstat({str(state)!r}); os.lstat({str(state / 'worktrees')!r})"]
+    res = checks.run_commands([stat_parents], wt, network=network, timeout=30)
+    assert res.ok, res.output
+    # macOS denies the listing; bwrap shows an empty tmpfs holding only the
+    # bound worktree path. Either way the jobs folder is not visible.
+    listing = [PY, "-c", f"import os; print('ENTRIES', sorted(os.listdir({str(state)!r})))"]
+    res = checks.run_commands([listing], wt, network=network, timeout=30)
+    assert not res.ok or "'jobs'" not in res.output, res.output
+
+
+@real_sandbox
+def test_setup_runs_when_a_writable_cache_folder_is_missing(layout, tmp_path):
+    """Setup lists home cache folders as writable; most do not exist on a
+    given machine (Library/Caches on Linux), and that must not stop it."""
+    wt = layout["worktree"]
+    missing = tmp_path / "no-such-cache"
+    res = checks.run_commands([[PY, "-c", "print('ok')"]], wt, network=True, extra_write=[missing], timeout=30)
+    assert res.ok, res.output
+
+
 # --- shape (every platform) --------------------------------------------------
 
 @pytest.mark.parametrize("network", [False, True])
@@ -154,6 +187,17 @@ def test_bwrap_argv_hides_socket_dirs_before_binding_worktree(tmp_path, monkeypa
     assert all(argv.index(d) < first_bind for d in (real(run), real(var_run), real(tmp), real(state)))
     assert argv[first_bind + 1 : first_bind + 3] == [real(wt), real(wt)]
     assert argv[-3:] == ["--", "npm", "test"]
+
+
+def test_bwrap_binds_extra_write_folders_only_if_present(tmp_path):
+    """The worktree and tmpdir must exist (--bind); cache folders may not (--bind-try)."""
+    cache = tmp_path / "home" / "Library" / "Caches"
+    argv = checks.bwrap_argv("/b", ["npm", "ci"], tmp_path / "w", tmp_path / "t", tmp_path / "home",
+                             network=True, extra_write=[cache], state=tmp_path / "state")
+    binds = [(argv[i], argv[i + 1]) for i, a in enumerate(argv) if a.startswith("--bind")]
+    real = os.path.realpath
+    assert binds == [("--bind", real(tmp_path / "w")), ("--bind", real(tmp_path / "t")),
+                     ("--bind-try", real(cache))]
 
 
 def test_bwrap_binds_worktree_at_real_path_under_symlinked_state(tmp_path, monkeypatch):

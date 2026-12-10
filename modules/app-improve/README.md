@@ -167,4 +167,6 @@ The agent's Edit deny rules match case exactly. The risk gate ignores case, so a
 python3 -m pytest modules/app-improve/tests -q
 ```
 
+The end-to-end test, `bash tests/e2e/test-app-improve-e2e.sh` at the repo root, runs `init`, the real daemon, Vite and headless Chromium against the fixture apps in `tests/fixtures/app-improve/`, with a fake `claude` and a recording `gh`.
+
 Land and undo tests use real git in temp repos. Runner tests use a fake `claude` script. The `sandbox-exec` tests run on macOS only. CLI tests (`test_cli.py`) run the CLI from a temp copy of the module, with fake `launchctl`, `security` and `dscl` binaries, so they never touch launchd or the keychain.

@@ -379,6 +379,17 @@ def _real(path):
     return os.path.realpath(str(path))
 
 
+def _parents_within(path, top):
+    """Folders from `top` down to the parent of `path`, when `path` is inside `top`."""
+    if not _inside(path, top):
+        return []
+    out, cur = [], os.path.dirname(path)
+    while cur != top and _inside(cur, top):
+        out.append(cur)
+        cur = os.path.dirname(cur)
+    return [top] + out[::-1]
+
+
 def sbpl_profile(worktree, tmpdir, home, network, extra_write=(), state=None):
     """A sandbox-exec profile: no network (unless `network`), no connects to
     unix sockets ever (the daemon socket, docker.sock, ssh-agent), writes
@@ -408,7 +419,14 @@ def sbpl_profile(worktree, tmpdir, home, network, extra_write=(), state=None):
     lines.append("(deny network-outbound (remote unix-socket))")
     lines.append("(deny file-write*)")
     lines.append("(allow file-write* " + " ".join(f"(subpath {_q(p)})" for p in writable) + ' (subpath "/dev"))')
-    lines.append(f"(deny file-read* file-write* (subpath {_q(_real(state or state_dir()))}))")
+    real_state = _real(state or state_dir())
+    lines.append(f"(deny file-read* file-write* (subpath {_q(real_state)}))")
+    # realpath (node runs it on its main module) lstat's each folder above the
+    # worktree. Allow metadata reads of just those state-dir folders; listing
+    # them and reading anything else in them stays denied.
+    parents = _parents_within(_real(worktree), real_state)
+    if parents:
+        lines.append("(allow file-read-metadata " + " ".join(f"(literal {_q(p)})" for p in parents) + ")")
     lines.append(f"(allow file-read* file-write* (subpath {_q(_real(worktree))}))")
     home = _real(home)
     secrets = " ".join(f"(subpath {_q(os.path.join(home, s))})" for s in SECRET_PATHS)
@@ -465,8 +483,12 @@ def bwrap_argv(bwrap, argv, worktree, tmpdir, home, network, extra_write=(), sta
         out += ["--tmpfs", d]
     # Resolved paths: a worktree reached through a symlinked state dir is
     # bound at its real location, inside the tmpfs that hides the state dir.
-    for p in [_real(worktree), _real(tmpdir), *map(_real, extra_write)]:
+    for p in [_real(worktree), _real(tmpdir)]:
         out += ["--bind", p, p]
+    # Cache folders differ per OS (Library/Caches exists only on macOS);
+    # --bind-try skips one that is missing instead of failing the command.
+    for p in map(_real, extra_write):
+        out += ["--bind-try", p, p]
     for s in SECRET_PATHS:
         target = os.path.join(str(home), s)
         if os.path.isdir(target):
