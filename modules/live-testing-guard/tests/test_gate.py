@@ -352,11 +352,10 @@ class GateDecisionTest(TempDirCase):
     def test_read_only_programs_may_name_the_config_and_its_directory(self):
         c, d = str(self.config), str(self.claude)
         rows = [
-            f"cat {c}", f"head -n 1 {c}", f"tail {c}", f"less {c}", f"jq .runner_uuid {c}",
-            f"ls -l {c}", f"ls {d}", f"stat {c}", f"grep runner {c}", f"grep -r x {d}", f"rg runner {c}",
-            f"wc -c {c}", f"file {c}", f"diff {c} /tmp/x", f"test -f {c}", f"[ -f {c} ]",
+            f"cat {c}", f"head -n 1 {c}", f"tail {c}", f"ls -l {c}", f"ls {d}", f"stat {c}",
+            f"wc -c {c}", f"file {c}", f"test -f {c}", f"[ -f {c} ]",
             f"cat {d}/*", f"ls {d}/$X", f"cat ~/.claude/$X", "ccgm-machine-id", f"cd {d}",
-            "echo live-testing.json",
+            f"cat {c} || echo none", f"cat {c} && ls {d}",
         ]
         for command in rows:
             with self.subTest(command=command):
@@ -365,7 +364,9 @@ class GateDecisionTest(TempDirCase):
     def test_any_other_program_naming_the_config_or_its_directory_is_denied(self):
         c, d = str(self.config), str(self.claude)
         rows = [
-            f"sed -n p {c}", f"awk '{{print}}' {c}", f"git log -- {c}", f"cp {c} /tmp/backup.json",
+            f"less {c}", f"jq .runner_uuid {c}", f"grep runner {c}", f"grep -r x {d}", f"rg runner {c}",
+            f"rg --pre sh x {c}", f"rg --pre /tmp/x -z . {d}", f"diff {c} /tmp/x", "echo live-testing.json",
+            f"echo {c}", f"printf %s {c}", f"sed -n p {c}", f"awk '{{print}}' {c}", f"git log -- {c}", f"cp {c} /tmp/backup.json",
             f"cp -r {d} /tmp/backup", f"tar -cf /tmp/x.tar {d}", f"tar -xf /tmp/x.tar -C {d}",
             f"ln -s {c} /tmp/l", f"ln {c} /tmp/l", f"ln -s {d} /tmp/d", f"cp -s {c} /tmp/l",
             f"cp -l {c} /tmp/l", f"mv /tmp/x {c}", f"mv /tmp/x {d}", f"rsync {c} /tmp/x",
@@ -387,6 +388,60 @@ class GateDecisionTest(TempDirCase):
         for command in rows:
             with self.subTest(command=command):
                 self.assertIsNotNone(self.decide(command, RUNNER), command)
+
+    def test_read_only_exemption_ends_when_the_segment_is_piped(self):
+        c, d = str(self.config), str(self.claude)
+        rows = [
+            f"cat {c} | xargs rm", f"ls {d} | sh", f"head {c} | bash", f"stat {c} | wc -c",
+            f"cat {c} | tee /tmp/x", f"wc -c {c} | cat", f"file {d} | head",
+        ]
+        for command in rows:
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command, RUNNER), command)
+        self.assertIsNone(self.decide(f"cat {c}", RUNNER))
+
+    def test_commands_fed_to_an_interpreter_that_mention_the_config_area_are_denied(self):
+        d = str(self.claude)
+        rows = [
+            f"echo rm {d}/live-testing.json | sh",
+            f"echo ~/.claude/live-t* | xargs rm",
+            f"ls {d}/x | xargs rm",
+            f"printf '%s\\n' {d}/y | parallel rm",
+            f"echo x | bash -s {d}",
+            f"cat /tmp/x | python3 - {d}",
+            f"echo 'rm {d}/y' | zsh",
+            f"echo y | env sh -s {d}",
+            f"python3 - {d} <<EOF\nimport os\nEOF",
+            f"sh <<< 'rm {d}/y'",
+            f"sh < /tmp/script {d}",
+            f"eval 'x' {d}",
+            f"source {d}/hook.sh",
+            f". {d}/hook.sh",
+            "echo live-testing | sh",
+            "echo x | node - live-testing",
+            "echo x | perl - ~/.claude",
+        ]
+        for command in rows:
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command, RUNNER), command)
+        wt = self.claude / "worktrees" / "e4"
+        wt.mkdir(parents=True)
+        for command in (f"cd {wt} && bash tests/x.sh", "echo x | sh", "echo x | python3 -c 'pass'",
+                        f"cd {wt} && python3 -m unittest t.py", "bash tests/x.sh | head"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, RUNNER), command)
+
+    def test_an_unresolvable_cd_target_makes_every_later_non_read_only_segment_denied(self):
+        rows = [
+            "cd $D && npm test", "cd $D && rm x", "cd $(pwd)/x && git status", "cd - && rm x",
+            "cd `echo x` && touch y", "pushd $D && make", "cd $D; ls; git add x", "cd ~/*/ && rm x",
+        ]
+        for command in rows:
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command, RUNNER), command)
+        for command in ("cd $D && ls", "cd $D && cat x && wc -c y", "cd $D", "cd /tmp && npm test"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, RUNNER), command)
 
     def test_dot_claude_paths_that_cannot_reach_the_config_stay_allowed(self):
         wt = self.claude / "worktrees" / "e4"

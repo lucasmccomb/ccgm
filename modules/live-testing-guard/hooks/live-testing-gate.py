@@ -28,24 +28,28 @@ each script fully matches OSASCRIPT_ALLOWED (`return` with a literal, or
 `display notification` with literal strings). A script from a file or stdin,
 and any `-l`, `-s` or `-i`, is denied.
 
-Config self-protection is an allowlist. A segment is denied when any argument
-resolves to live-testing.json (symlinks, `..`, `~`, `$HOME` and matching
-globs included) or to a directory above it, up to the home directory, unless
-the program is in READ_ONLY. A redirection to the config is always denied.
-A segment that mentions `.claude` (or runs in that directory after a `cd`)
-and has an argument the hook cannot resolve (`$`, a backtick, an unquoted
-glob) is denied unless the program is read-only. When an earlier segment sets
-a variable or makes a link (`ln`, `cp -s`, `cp -l`), a later path-changing
-program with an unresolvable argument is denied. `ccgm-machine-id
---write-runner` is denied. All of it applies on every machine, and whether or
-not the config exists. An unreadable segment that mentions live-testing.json
-is denied. The bring-up runs `--write-runner` outside a Claude Bash call.
-Writes through the Edit or Write tools are out of scope for this hook.
+Config self-protection narrows what an agent does by accident; it is not a
+sandbox. A segment is denied when any argument resolves to live-testing.json
+(symlinks, `..`, `~`, `$HOME` and matching globs included) or to a directory
+above it, up to the home directory, unless the program is in READ_ONLY and the
+command has no pipe. A redirection to the config is always denied. A segment
+that mentions `.claude` and has an unresolvable argument (`$`, a backtick, an
+unquoted glob) is denied. A `cd` or `pushd` whose target cannot be resolved
+makes the directory unknown, and every later segment that is not read-only is
+denied. An interpreter, shell, `xargs`, `parallel`, `eval` or `source` that is
+fed by a pipe or a redirection, in a command that mentions `.claude` or
+`live-testing`, is denied. When an earlier segment sets a variable or makes a
+link, a later path-changing program with an unresolvable argument is denied.
+`ccgm-machine-id --write-runner` is denied. An unreadable segment that
+mentions live-testing.json is denied. The bring-up runs `--write-runner`
+outside a Claude Bash call.
 
-Ceiling: a GUI app whose process name starts with a lowercase letter and is
-not in GUI_LOWER passes the table. A file name assembled at run time, in a
-segment that never mentions `.claude`, passes the self-protection. Widen the
-tables when a real case slips through.
+Ceiling: this gate stops accidental live testing. It is not a sandbox.
+Bash parsing cannot fully stop an agent from deleting its own config (a file
+name built at run time, a program that reads a script from elsewhere), and
+writes through the Edit and Write tools are not covered. A GUI app whose
+process name starts with a lowercase letter and is not in GUI_LOWER passes the
+deny table. Widen the tables when a real case slips through.
 """
 from __future__ import annotations
 
@@ -85,10 +89,13 @@ MUT_ALL = frozenset({
     "touch", "shred", "sponge", "patch", "ed", "ex", "vi", "vim", "nano", "emacs", "xattr",
 })
 MUT_DEST = frozenset({"cp", "install", "rsync", "ditto"})
-READ_ONLY = frozenset({
-    "cat", "head", "tail", "less", "jq", "ls", "stat", "grep", "rg", "wc", "file", "diff", "test", "[",
-    "echo", "printf", "pwd",
-})
+READ_ONLY = frozenset({"cat", "head", "tail", "wc", "stat", "ls", "file", "test", "["})
+# Programs that run what they are given. Fed by a pipe or a redirection, or by
+# nature for the last five, they can act on the config out of the hook's sight.
+RUNNERS = re.compile(r"(python|perl|ruby|php|node|nodejs|awk|gawk|sh|bash|zsh|dash|ksh|env)[0-9.]*")
+PAYLOAD_RUNNERS = frozenset({"xargs", "parallel", "eval", "source", "."})
+AREA = re.compile(r"\.claude|live-testing")
+PIPE = re.compile(r"(?<!\|)\|(?!\|)")
 SETTERS = frozenset({"export", "declare", "typeset", "readonly", "local", "for", "select", "read",
                      "mapfile", "readarray", "alias"})
 REDIRECT = re.compile(r"^(?:\d*|&)(?:>>|>\||>)(.*)$", re.S)
@@ -245,11 +252,25 @@ def _changes_paths(name: str, args: list[str]) -> bool:
             or (name in ("sed", "perl") and any(re.fullmatch(r"-[A-Za-z]*i.*|--in-place.*", a) for a in args)))
 
 
+def _fed(command: str, segment: str, first: str, name: str) -> bool:
+    """True when the segment runs what it is fed: a payload runner, or an
+    interpreter or shell that is a pipe target or reads a redirection."""
+    names = {first.rsplit("/", 1)[-1], name}
+    if names & PAYLOAD_RUNNERS:
+        return True
+    if not any(RUNNERS.fullmatch(n) for n in names):
+        return False
+    before = command[:max(command.find(segment), 0)].rstrip()
+    return (before.endswith("|") and not before.endswith("||")) or bool(re.search(r"<<|<(?!\()", segment))
+
+
 class _Walk:
     """State carried along the segments of one command."""
 
-    def __init__(self, config: Path, cwd: str) -> None:
-        self.config, self.cwd = config, cwd
+    def __init__(self, config: Path, cwd: str, command: str) -> None:
+        self.config, self.cwd, self.command = config, cwd, command
+        self.piped = bool(PIPE.search(command))  # no read-only exemption in a pipeline
+        self.area = bool(AREA.search(command))
         self.indirection = False  # a link or a variable was set earlier
         self.cwd_unknown = False
 
@@ -287,20 +308,22 @@ def _self_protect_segment(segment: str, walk: _Walk) -> bool:
     items = [(v, texts[base + 1 + i], words[base + 1 + i].quoted) for i, v in enumerate(args)]
     # cwd tracking: `cd X` moves the directory later segments resolve against.
     if name in ("cd", "pushd"):
-        target = next(((v, t, q) for v, t, q in items if not v.startswith("-")), None)
+        target = next(((v, t, q) for v, t, q in items if v == "-" or not v.startswith("-")), None)
         if target is None:
             walk.cwd = os.path.expanduser("~")
-        elif _unresolvable(*target):
-            walk.cwd_unknown = walk.cwd_unknown or ".claude" in segment
+        elif _unresolvable(*target) or target[0] == "-":
+            walk.cwd_unknown = True
         else:
             walk.cwd = os.path.realpath(os.path.join(cwd, _expand(target[0])))
         return False
     setter = bool(assignments) or name in SETTERS or _links(name, args)
-    if name in READ_ONLY:
+    if name in READ_ONLY and not walk.piped:
         walk.indirection = walk.indirection or setter
         return False
+    if walk.cwd_unknown or (walk.area and _fed(walk.command, segment, values[0], name)):
+        return True
     mention = _config_mention(segment)
-    sensitive = (".claude" in segment or walk.cwd_unknown
+    sensitive = (".claude" in segment
                  or os.path.realpath(walk.cwd) == os.path.dirname(os.path.realpath(config)))
     hit = mention
     changes = _changes_paths(name, args)
@@ -313,8 +336,6 @@ def _self_protect_segment(segment: str, walk: _Walk) -> bool:
             hit = True
         if unresolved and changes and walk.indirection:  # a link or variable may point at the config
             hit = True
-    if walk.cwd_unknown and changes and any(not v.startswith("-") for v, _, _ in items):
-        hit = True
     walk.indirection = walk.indirection or setter
     return hit
 
@@ -325,7 +346,7 @@ def self_protect_hit(command: str, config: Path, cwd: str) -> bool:
     segments, coarse_only, ambiguous = policy_segments(command)
     if ambiguous and _config_mention(command):
         return True
-    walk = _Walk(config, cwd)
+    walk = _Walk(config, cwd, command)
     return any([_self_protect_segment(s, walk) for s in segments + coarse_only])
 
 
