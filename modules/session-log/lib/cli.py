@@ -266,10 +266,13 @@ def cmd_list(args):
     if args.json:
         print(json.dumps({"notice": store.NOTICE, "sessions": sessions}))
         return 0
-    lines = [_defang(f"{s['started_at'] or '-'}  {s['harness']:<6} {s['project'] or '-'}"
-                     f"  {s['id']}  ({s['event_count']} events)  {s['title']}")
-             for s in sessions]
-    print("\n".join(lines) if lines else "no sessions")
+    if not sessions:
+        print("no sessions")
+        return 0
+    # Titles are transcript text: one wrapped block, escaped by the helper.
+    lines = [f"{s['started_at'] or '-'}  {s['harness']:<6} {s['project'] or '-'}"
+             f"  {s['id']}  ({s['event_count']} events)  {s['title']}" for s in sessions]
+    print(_wrap({"role": "list", "trust": "authored"}, "\n".join(lines), _nonce()))
     return 0
 
 

@@ -59,6 +59,14 @@ class WrapperEscape(IngestBase):
                            check=True).stdout
         self.assert_wrapped(out, 1)
 
+    def test_list_output(self):
+        # Titles are the first user message: the payload's opening markers,
+        # mixed case ("</SESSION-LOG >") and spaced ("< / session-log >").
+        out = self.env.run("sessions", "list", check=True).stdout
+        self.assertIn("&lt;/SESSION-LOG &gt;", out)
+        self.assertIn("&lt; / session-log", out)
+        self.assert_wrapped(out, 1, whole_body=False)
+
     def test_nonce_differs_between_responses(self):
         a = self.env.run("sessions", "read", S1, check=True).stdout
         b = self.env.run("sessions", "read", S1, check=True).stdout
