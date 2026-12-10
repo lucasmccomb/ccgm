@@ -24,6 +24,8 @@ Hooks are registered in `settings.json` under the `hooks` key. Each hook specifi
 
 `update.sh --prune` merges the registrations each installed module declares, then prunes stale ones. Known gap: a hand-added registration of a CCGM script, with different arguments, at the same event and matcher a module declares, is replaced by the module's. Workaround: call the script through a wrapper script, or use a different matcher. Removing a CCGM hook registration by hand does not last: the next `update.sh --prune` adds it back. No global switch exists (there is no `CCGM_DISABLE_HOOKS`). Use the hook's own switch where it has one, such as `CCGM_ASK_CONTEXT_OFF=1` for ask-context, or reinstall without the module.
 
+`update.sh --prune` also retires modules removed from the repo, when run from the checkout that wrote the manifest. It deletes their symlinks and unchanged copies, un-merges their settings, and drops them from the manifest. A file you changed stays; the module stays in the manifest, and the drift check lists it as "remove by hand" until you delete the file. Without `--prune`, the drift check lists retired modules that are still installed.
+
 ## Installed hooks
 
 <!-- ccgm:generated hooks-table -->
