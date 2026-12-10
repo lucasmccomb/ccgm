@@ -957,6 +957,9 @@ COMMENT_PAGE_LIMIT = 20
 TARGETS = ("checklist", "review-md")
 TRIGGER_KEYS = ("paths", "added", "removed")
 PR_ID_RE = re.compile(r"^pr-(\d+)$")
+# Only these commenters are trusted as maintainers. Anyone else can write text that reaches the clustering
+# and disproof prompts, so their comments are dropped unless the caller opts in.
+TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
 
 
 def is_bot(user):
@@ -964,9 +967,11 @@ def is_bot(user):
     return user.get("type") == "Bot" or (user.get("login") or "").endswith("[bot]")
 
 
-def fetch_review_comments(slug, since, until):
-    """Human inline review comments created in the window. Bots and empty bodies are dropped."""
-    out, page = [], 1
+def fetch_review_comments(slug, since, until, include_outside=False):
+    """Human inline review comments created in the window, as (comments, outside_dropped). Bots and empty
+    bodies are dropped. Comments whose author_association is not in TRUSTED_ASSOCIATIONS (including a missing
+    one) are dropped and counted, unless include_outside is true."""
+    out, outside, page = [], 0, 1
     while True:
         rows = gh_json("api", f"repos/{slug}/pulls/comments?per_page={COMMENT_PAGE}&page={page}"
                               f"&since={since}T00:00:00Z&sort=created&direction=asc")
@@ -976,23 +981,27 @@ def fetch_review_comments(slug, since, until):
             if (not m or is_bot(c.get("user")) or not (c.get("body") or "").strip()
                     or day < since or (until and day > until)):
                 continue
+            if not include_outside and c.get("author_association") not in TRUSTED_ASSOCIATIONS:
+                outside += 1
+                continue
             out.append({"pr": int(m.group(1)), "author": login(c.get("user")), "path": c.get("path"),
                         "body": c["body"].strip(), "created_at": c.get("created_at"), "url": c.get("html_url"),
                         "association": c.get("author_association"), "reply": c.get("in_reply_to_id") is not None})
         if len(rows) < COMMENT_PAGE:
-            return out
+            return out, outside
         page += 1
         if page > COMMENT_PAGE_LIMIT:
             raise EvalError(f"review comments hit the {COMMENT_PAGE_LIMIT}-page limit; narrow the window")
 
 
-def build_candidates(slug, since, until, outcomes, comments):
+def build_candidates(slug, since, until, outcomes, comments, outside_dropped=0, include_outside=False):
     counts = {}
     for c in comments:
         counts[str(c["pr"])] = counts.get(str(c["pr"]), 0) + 1
     incident = sorted({p["number"] for p in outcomes["reverted_prs"] + outcomes["rejected_prs"]})
     return {"repo": slug, "since": since, "until": until, "reverted_prs": outcomes["reverted_prs"],
             "rejected_prs": outcomes["rejected_prs"], "review_comments": comments, "incident_prs": incident,
+            "outside_comments_dropped": outside_dropped, "include_outside_comments": include_outside,
             "commented_prs": counts, "known_prs": sorted(set(incident) | {int(k) for k in counts})}
 
 
@@ -1002,39 +1011,54 @@ def cmd_collect(a):
     closed = fetch_closed_unmerged(a.repo, a.since, a.until)
     commits = git_commits_since(Path(a.git).resolve(), a.since)
     o = build_outcomes(a.repo, a.since, a.until, merged, commits, closed)
-    c = build_candidates(a.repo, a.since, a.until, o, fetch_review_comments(a.repo, a.since, a.until))
+    comments, outside = fetch_review_comments(a.repo, a.since, a.until, a.include_outside_comments)
+    c = build_candidates(a.repo, a.since, a.until, o, comments, outside, a.include_outside_comments)
     write_json(Path(a.work) / "candidates.json", c)
     print(f"{len(c['reverted_prs'])} reverted, {len(c['rejected_prs'])} rejected, "
-          f"{len(c['review_comments'])} human review comments on {len(c['commented_prs'])} PRs; "
-          f"{Path(a.work) / 'candidates.json'}")
+          f"{len(c['review_comments'])} maintainer review comments on {len(c['commented_prs'])} PRs; "
+          f"{outside} outside comment(s) dropped; {Path(a.work) / 'candidates.json'}")
     return 0
 
 
+def one_line(value):
+    """True for text that renders on one line and holds no backtick. The checklist parser splits text with
+    str.splitlines(), which breaks on more than \\n (\\r, \\x0b, \\x0c, \\x1c to \\x1e, \\x85, \\u2028, \\u2029),
+    so this uses the same call; a backtick would open or close a pattern span."""
+    return isinstance(value, str) and len(value.splitlines()) == 1 and "`" not in value
+
+
+def field_problem(name, value):
+    if not one_line(value) or not value.strip():
+        return f"{name} must be one line, non-empty, without backticks"
+    return None
+
+
 def pattern_problem(p):
-    """The first reason a pattern is not identifiable from a diff, or None."""
+    """The first reason a pattern is not identifiable from a diff or cannot be rendered, or None."""
     if not ID_RE.match(str(p.get("id", ""))):
         return f"id {p.get('id')!r} must match {ID_RE.pattern}"
     if p.get("target") not in TARGETS:
         return f"target must be one of {list(TARGETS)}"
-    if not str(p.get("title", "")).strip():
-        return "title is empty"
+    if (bad := field_problem("title", p.get("title"))):
+        return bad
     if p["target"] == "review-md":
-        line = str(p.get("review_line", "")).strip()
-        return None if line and "\n" not in line else "review_line must be one non-empty line"
+        return field_problem("review_line", p.get("review_line"))
     trig = p.get("trigger")
     if not isinstance(trig, dict) or not any(trig.get(k) for k in TRIGGER_KEYS):
         return "trigger needs at least one of paths, added, removed (a diff must show it)"
     for k in TRIGGER_KEYS:
         for v in trig.get(k) or []:
-            if not isinstance(v, str) or not v or "`" in v or "\n" in v:
-                return f"trigger {k} entry {v!r} is empty, has a backtick or a newline"
+            if (bad := field_problem(f"trigger {k} entry", v)):
+                return bad
             if k != "paths":
                 try:
                     re.compile(v)
                 except re.error as e:
                     return f"trigger {k} regex {v!r} does not compile: {e}"
-    if not str(p.get("check", "")).strip():
-        return "check is empty"
+    if (bad := field_problem("check", p.get("check"))):
+        return bad
+    if "note" in trig and (bad := field_problem("note", trig["note"])):
+        return bad
     return None
 
 
@@ -1251,9 +1275,57 @@ def render_checklist_item(p):
     return "\n".join(L)
 
 
+ITEM_RE = re.compile(r"^##\s+(\S+?):?\s+(.+?)\s*$")
+FIELD_RE = re.compile(r"^-\s+\*\*(Trigger|Check|Incidents):\*\*\s*(.*)$")
+SUB_RE = re.compile(r"^\s+-\s+(paths|added|removed|note):\s*(.*)$")
+SPAN_RE = re.compile(r"`([^`]+)`")
+
+
+def parse_checklist_item(text):
+    """Read one item the way the reliability-checklist matcher does (same regexes and line splitting)."""
+    item, field = None, None
+    for line in text.splitlines():
+        m = ITEM_RE.match(line)
+        if m:
+            item = {"id": m.group(1), "title": m.group(2), "paths": [], "added": [], "removed": [], "note": "",
+                    "check": "", "incidents": ""}
+            field = None
+            continue
+        if item is None:
+            continue
+        m = FIELD_RE.match(line)
+        if m:
+            field = m.group(1).lower()
+            if field != "trigger" and m.group(2):
+                item[field] = m.group(2).strip()
+        elif field == "trigger":
+            m = SUB_RE.match(line)
+            if m:
+                kind, value = m.groups()
+                if kind == "note":
+                    item["note"] = value.strip()
+                else:
+                    item[kind].extend(SPAN_RE.findall(value))
+        elif field in ("check", "incidents") and line.strip():
+            item[field] = (item[field] + " " + line.strip()).strip()
+    return item
+
+
+def expected_item(p):
+    t = p["trigger"]
+    return {"id": "RC-NEW", "title": p["title"].strip(), "paths": t.get("paths") or [],
+            "added": t.get("added") or [], "removed": t.get("removed") or [],
+            "note": (t.get("note") or "").strip(), "check": p["check"].strip(),
+            "incidents": ", ".join(f"#{n}" for n in p["prs"])}
+
+
 def render_proposal(p, evidence):
     if p["target"] == "checklist":
         target, body = ".claude/reliability-checklist.md", render_checklist_item(p)
+        got, want = parse_checklist_item(body), expected_item(p)
+        if got is None or any(got[k] != v for k, v in want.items()):
+            raise EvalError(f"{p['id']}: the rendered item does not round trip through the checklist format "
+                            f"(wanted {want}, parsed {got})")
         how = "Append the item. Replace `RC-NEW` with the next free id in that file."
     else:
         target, body = "REVIEW.md", f"- {p['review_line'].strip()}"
@@ -1281,6 +1353,8 @@ def propose(work):
     proposed, dropped = [], []
     (w / "proposals").mkdir(parents=True, exist_ok=True)
     for p in patterns:
+        if (bad := pattern_problem(p)):
+            raise EvalError(f"{p.get('id')}: {bad}; fix survivors.json or rerun support")
         inc = p.get("incident_prs") or []
         missing = [n for n in inc if n not in replay]
         if missing:
@@ -1375,6 +1449,9 @@ def main(argv=None):
     m.add_argument("--since", required=True, help="YYYY-MM-DD")
     m.add_argument("--until", help="YYYY-MM-DD")
     m.add_argument("--git", default=".", help="local clone used to find revert commits (default: cwd)")
+    m.add_argument("--include-outside-comments", action="store_true",
+                   help="also keep review comments from authors who are not OWNER, MEMBER or COLLABORATOR "
+                        "(untrusted text; off by default)")
     m.add_argument("--work", required=True, help=w + "; writes candidates.json")
     m.set_defaults(fn=cmd_collect)
 

@@ -2,6 +2,7 @@
 import contextlib
 import io
 import json
+import re
 import shlex
 import sys
 import tempfile
@@ -13,10 +14,11 @@ from helpers import cli, load_cli
 M = load_cli()
 
 
-def comment(pr, login, body="needs a guard", utype="User", created="2026-02-03T10:00:00Z", reply=None, path="a.py"):
+def comment(pr, login, body="needs a guard", utype="User", created="2026-02-03T10:00:00Z", reply=None, path="a.py",
+            assoc="MEMBER"):
     return {"user": {"login": login, "type": utype}, "body": body, "created_at": created, "path": path,
             "pull_request_url": f"https://api.github.com/repos/o/r/pulls/{pr}", "html_url": f"u/{pr}",
-            "author_association": "MEMBER", "in_reply_to_id": reply}
+            "author_association": assoc, "in_reply_to_id": reply}
 
 
 class FakeGh:
@@ -35,9 +37,36 @@ class CommentFetchTests(unittest.TestCase):
     def tearDown(self):
         M.gh_json = self._orig
 
-    def fetch(self, pages, since="2026-01-01", until=None):
+    def fetch(self, pages, since="2026-01-01", until=None, include_outside=False):
+        return self.fetch_counted(pages, since, until, include_outside)[0]
+
+    def fetch_counted(self, pages, since="2026-01-01", until=None, include_outside=False):
         M.gh_json = FakeGh(pages)
-        return M.fetch_review_comments("o/r", since, until)
+        return M.fetch_review_comments("o/r", since, until, include_outside)
+
+    def test_outside_comments_are_dropped_by_default_and_counted(self):
+        rows = [comment(1, "owner", assoc="OWNER"), comment(1, "m", assoc="MEMBER"),
+                comment(1, "c", assoc="COLLABORATOR"), comment(2, "x", assoc="NONE"),
+                comment(2, "y", assoc="CONTRIBUTOR"), comment(2, "z", assoc="FIRST_TIME_CONTRIBUTOR")]
+        out, dropped = self.fetch_counted([rows])
+        self.assertEqual([c["author"] for c in out], ["owner", "m", "c"])
+        self.assertEqual(dropped, 3)
+
+    def test_a_missing_association_is_treated_as_outside(self):
+        row = comment(1, "x")
+        del row["author_association"]
+        out, dropped = self.fetch_counted([[row]])
+        self.assertEqual((out, dropped), ([], 1))
+
+    def test_the_opt_in_flag_keeps_outside_comments(self):
+        rows = [comment(1, "m", assoc="MEMBER"), comment(2, "x", assoc="NONE")]
+        out, dropped = self.fetch_counted([rows], include_outside=True)
+        self.assertEqual([(c["author"], c["association"]) for c in out], [("m", "MEMBER"), ("x", "NONE")])
+        self.assertEqual(dropped, 0)
+
+    def test_bot_and_empty_outside_comments_are_not_counted_as_dropped_outsiders(self):
+        out, dropped = self.fetch_counted([[comment(1, "ci[bot]", assoc="NONE"), comment(1, "x", body="", assoc="NONE")]])
+        self.assertEqual((out, dropped), ([], 0))
 
     def test_bots_are_dropped_by_type_and_by_login_suffix(self):
         out = self.fetch([[comment(1, "alice"), comment(1, "ci", utype="Bot"), comment(2, "x[bot]")]])
@@ -73,10 +102,49 @@ class CollectTests(unittest.TestCase):
         o = {"reverted_prs": [{"number": 7, "title": "t", "reverts": ["r"]}],
              "rejected_prs": [{"number": 9, "title": "n", "author": "d", "closed_by": "m"}]}
         comments = [{"pr": 7, "author": "a"}, {"pr": 7, "author": "b"}, {"pr": 3, "author": "a"}]
-        c = M.build_candidates("o/r", "2026-01-01", None, o, comments)
+        c = M.build_candidates("o/r", "2026-01-01", None, o, comments, 4, False)
+        self.assertEqual((c["outside_comments_dropped"], c["include_outside_comments"]), (4, False))
         self.assertEqual(c["incident_prs"], [7, 9])
         self.assertEqual(c["commented_prs"], {"3": 1, "7": 2})
         self.assertEqual(c["known_prs"], [3, 7, 9])
+
+
+class CollectCommandTests(unittest.TestCase):
+    def setUp(self):
+        self._orig = (M.fetch_merged, M.fetch_closed_unmerged, M.git_commits_since, M.fetch_review_comments)
+        self.addCleanup(lambda: (setattr(M, "fetch_merged", self._orig[0]),
+                                 setattr(M, "fetch_closed_unmerged", self._orig[1]),
+                                 setattr(M, "git_commits_since", self._orig[2]),
+                                 setattr(M, "fetch_review_comments", self._orig[3])))
+        M.fetch_merged = lambda *a: []
+        M.fetch_closed_unmerged = lambda *a: []
+        M.git_commits_since = lambda *a: []
+        self.seen = []
+
+        def fetch(slug, since, until, include_outside=False):
+            self.seen.append(include_outside)
+            return [{"pr": 2, "author": "m"}], 0 if include_outside else 3
+        M.fetch_review_comments = fetch
+
+    def collect(self, *extra):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = M.main(["collect", "--repo", "o/r", "--since", "2026-01-01", "--git", d.name, "--work", d.name,
+                           *extra])
+        return code, json.loads((Path(d.name) / "candidates.json").read_text()), out.getvalue()
+
+    def test_default_trusts_maintainers_only_and_reports_the_drop(self):
+        code, cand, out = self.collect()
+        self.assertEqual((code, self.seen), (0, [False]))
+        self.assertEqual((cand["outside_comments_dropped"], cand["include_outside_comments"]), (3, False))
+        self.assertIn("3 outside comment(s) dropped", out)
+
+    def test_flag_passes_through_and_is_recorded(self):
+        _, cand, _ = self.collect("--include-outside-comments")
+        self.assertEqual(self.seen, [True])
+        self.assertTrue(cand["include_outside_comments"])
 
 
 def pat(id_="p1", prs=(10, 11), target="checklist", **kw):
@@ -119,6 +187,30 @@ class SupportTests(unittest.TestCase):
             kept, dropped = M.support_gate([p])
             self.assertEqual(kept, [], bad)
             self.assertTrue(dropped, bad)
+
+    def test_title_check_and_note_reject_backticks_and_line_breaks(self):
+        bad_values = ["a`b", "a\nb", "a\rb", "a\u2028b", "a\x85b", "a\x0bb", "a\x1cb"]
+        for field in ("title", "check", "note"):
+            for bad in bad_values:
+                p = pat()
+                if field == "note":
+                    p["trigger"] = {**p["trigger"], "note": bad}
+                else:
+                    p[field] = bad
+                kept, dropped = M.support_gate([p])
+                self.assertEqual(kept, [], (field, bad))
+                self.assertIn(field, dropped[0]["reason"], (field, bad))
+                self.assertIn("one line", dropped[0]["reason"], (field, bad))
+
+    def test_review_line_and_trigger_entries_use_the_same_line_rule(self):
+        self.assertEqual(M.support_gate([pat(target="review-md", review_line="a\u2028b")])[0], [])
+        for key in ("paths", "added", "removed"):
+            p = pat()
+            p["trigger"] = {key: ["ok", "a\u2029b"]}
+            self.assertEqual(M.support_gate([p])[0], [], key)
+
+    def test_a_title_for_a_review_md_rule_is_checked_too(self):
+        self.assertEqual(M.support_gate([pat(target="review-md", title="a`b")])[0], [])
 
     def test_checklist_needs_a_check(self):
         self.assertEqual(M.support_gate([pat(check="")])[0], [])
@@ -481,6 +573,85 @@ class ProposeTests(unittest.TestCase):
         self.assertIn("```\n- Check retries are bounded.\n```", text)
         self.assertIn("REVIEW.md", text)
         self.assertEqual(res["proposed"][0]["target"], "review-md")
+
+
+def real_1298_parser():
+    """Load #1298's parse_checklist from its branch, or None when the ref is unavailable."""
+    import importlib.machinery
+    import importlib.util
+    import subprocess
+    src = subprocess.run(["git", "-C", str(Path(__file__).resolve().parent), "show",
+                          "origin/1216-reliability-checklist:modules/reliability-checklist/bin/ccgm-reliability-match"],
+                         capture_output=True, text=True)
+    if src.returncode != 0:
+        return None
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False) as f:
+        f.write(src.stdout)
+    spec = importlib.util.spec_from_file_location("rc_match", f.name)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.parse_checklist
+
+
+TRICKY = [
+    {"title": "Retry: no cap (see #12)", "check": "Is there a cap? **Name it**: yes or no.",
+     "trigger": {"paths": ["src/**", "lib/*.py", "a, b/**"], "added": ["while True|retry\\(", "x, y"],
+                 "removed": ["  leading space"], "note": "fires on loops: new or moved"}},
+    {"title": "Plain", "check": "Check it.", "trigger": {"added": ["foo"]}},
+    {"title": "  padded title  ", "check": "  padded check  ", "trigger": {"paths": ["*.md"], "note": " padded note "}},
+]
+
+
+class ProposalRoundTripTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.w = Path(self.tmp.name)
+
+    def expected(self, p):
+        t = p["trigger"]
+        return {"title": p["title"].strip(), "paths": t.get("paths", []), "added": t.get("added", []),
+                "removed": t.get("removed", []), "note": t.get("note", "").strip(), "check": p["check"].strip(),
+                "incidents": ", ".join(f"#{n}" for n in p["prs"])}
+
+    def test_every_emitted_item_parses_into_the_same_fields(self):
+        patterns = [pat(f"p{i}", (10, 11), **{k: v for k, v in c.items()}) for i, c in enumerate(TRICKY)]
+        for p in patterns:
+            p["incident_prs"] = []
+        (self.w / "survivors.json").write_text(json.dumps({"patterns": patterns}))
+        res = M.propose(self.w)
+        self.assertEqual(len(res["proposed"]), len(TRICKY))
+        real = real_1298_parser()
+        for p in patterns:
+            text = (self.w / "proposals" / f"{p['id']}.md").read_text()
+            item = re.search(r"```\n(## RC-NEW.*?)\n```", text, re.S).group(1)
+            for name, parse in (("mirror", M.parse_checklist_item), ("1298", real)):
+                if parse is None:
+                    continue
+                got = parse(item)
+                got = got[0] if isinstance(got, list) else got
+                for k, v in self.expected(p).items():
+                    self.assertEqual(got[k], v, (name, p["id"], k))
+                self.assertEqual(got["id"], "RC-NEW")
+                self.assertNotIn("error", got, name)
+
+    def test_propose_rejects_a_hand_edited_survivor_with_a_bad_field(self):
+        p = pat(incident_prs=[], title="two\nlines")
+        (self.w / "survivors.json").write_text(json.dumps({"patterns": [p]}))
+        with self.assertRaises(M.EvalError) as cm:
+            M.propose(self.w)
+        self.assertIn("title", str(cm.exception))
+        self.assertFalse((self.w / "proposals" / "p1.md").exists())
+
+    def test_a_render_that_does_not_round_trip_is_an_error(self):
+        p = pat(incident_prs=[])
+        (self.w / "survivors.json").write_text(json.dumps({"patterns": [p]}))
+        orig = M.parse_checklist_item
+        self.addCleanup(lambda: setattr(M, "parse_checklist_item", orig))
+        M.parse_checklist_item = lambda text: {**orig(text), "check": "tampered"}
+        with self.assertRaises(M.EvalError) as cm:
+            M.propose(self.w)
+        self.assertIn("round trip", str(cm.exception))
 
 
 class CliWiringTests(unittest.TestCase):
