@@ -24,16 +24,9 @@ def deny_list(settings):
     return settings[S.CC_PERMISSIONS][S.CC_DENY]
 
 
-def test_api_key_helper_reads_keychain_item(built):
-    helper = built[S.CC_API_KEY_HELPER]
-    assert "find-generic-password" in helper
-    assert "-s app-improve-anthropic" in helper
-    assert helper.endswith("-w")
-    assert helper.startswith("/usr/bin/security ")
-
-
-def test_no_key_in_env_block(built):
+def test_no_credential_in_settings(built):
     blob = json.dumps(built)
+    assert "apiKeyHelper" not in blob
     assert "ANTHROPIC_API_KEY" not in blob
     assert "sk-ant" not in blob
 
@@ -128,7 +121,8 @@ def test_write_settings_is_private_json(tmp_path, built):
 def test_spawn_argv_matches_d7a():
     argv = S.spawn_argv("/abs/claude", "/s/settings.json", "/s/brief.md", 2.5)
     assert argv == [
-        "/abs/claude", "-p", "--bare",
+        "/abs/claude", "-p", "--restricted",
+        "--tools", "Bash,Read,Edit,Write,Glob,Grep",
         "--settings", "/s/settings.json",
         "--setting-sources", "project",
         "--strict-mcp-config",
@@ -138,6 +132,17 @@ def test_spawn_argv_matches_d7a():
         "--max-budget-usd", "2.50",
         "--append-system-prompt-file", "/s/brief.md",
     ]
+
+
+def test_spawn_argv_never_uses_bare():
+    # --bare never reads the Claude login the agent signs in with.
+    assert "--bare" not in S.spawn_argv("/abs/claude", "/s", "/b", 1)
+
+
+def test_spawn_argv_adds_read_dirs_at_the_end():
+    argv = S.spawn_argv("/abs/claude", "/s", "/b", 1, read_dirs=["/state/jobs/j1/attachments"])
+    assert argv[-2:] == ["--add-dir", "/state/jobs/j1/attachments"]
+    assert "--add-dir" not in S.spawn_argv("/abs/claude", "/s", "/b", 1)
 
 
 def test_spawn_argv_budget_rounds_down():

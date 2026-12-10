@@ -232,7 +232,7 @@ make_repo npm-workspaces
 init_twice vite-app
 init_twice npm-workspaces
 
-# dev-tree is locked behind doctor (U0); the test commits the config itself.
+# enable-dev-tree needs a passing doctor (a real login); the test commits the config itself.
 python3 - "$WORK/vite-app/.app-improve.json" <<'EOF'
 import json, sys
 cfg = json.load(open(sys.argv[1]))

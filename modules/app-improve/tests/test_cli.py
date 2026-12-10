@@ -2,8 +2,8 @@
 
 The CLI runs as a subprocess from a temp copy of the module, with HOME,
 APP_IMPROVE_STATE_DIR and APP_IMPROVE_CONFIG_DIR pointed at temp dirs, so a
-test can remove a widget file without touching the module. launchctl and security are recording fakes; nothing touches launchd or the
-real keychain.
+test can remove a widget file without touching the module. launchctl and
+claude are recording fakes; nothing touches launchd or the real Claude login.
 """
 
 import http.server
@@ -29,7 +29,9 @@ from app_improve import config, queue
 PY = sys.executable
 MODULE = Path(__file__).resolve().parent.parent
 WIDGET_FILES = ("app-improve.vite.js", "app-improve-widget.js")
-KEY = "sk-ant-THIS-IS-THE-SECRET-KEY"
+# Account fields a real `claude auth status --json` prints; doctor must never echo them.
+ACCOUNT_EMAIL = "owner@example.invalid"
+TOKEN = "sk-ant-oat01-THIS-IS-THE-SECRET-TOKEN"
 
 darwin_only = pytest.mark.skipif(sys.platform != "darwin", reason="LaunchAgents are macOS only")
 
@@ -517,53 +519,141 @@ def test_undo_without_daemon_and_bad_id(mod, env, short_state):
 
 # --- doctor -----------------------------------------------------------------------
 
-def fake_tools(tmp_path, env, key_present=True, tools=("claude", "gh")):
+HELP_FLAGS = ("-p, --print --restricted --tools --settings --setting-sources --strict-mcp-config "
+              "--no-session-persistence --output-format --permission-mode --max-budget-usd "
+              "--append-system-prompt --add-dir")
+
+# Reads its behavior from claude-state.json next to itself: the agent's
+# environment is scrubbed, so an env var would not reach it.
+FAKE_CLAUDE = r'''#!{python}
+import json, os, sys
+here = os.path.dirname(os.path.abspath(__file__))
+st = json.load(open(os.path.join(here, "claude-state.json")))
+args = sys.argv[1:]
+with open(os.path.join(here, "claude-calls.jsonl"), "a") as fh:
+    fh.write(json.dumps({{"argv": args, "env": sorted(os.environ)}}) + "\n")
+if args[:2] == ["auth", "status"]:
+    print(json.dumps({{"loggedIn": st["logged_in"], "authMethod": "claude.ai" if st["logged_in"] else "none",
+                      "email": {email!r}, "orgName": "Example Org"}}))
+    sys.exit(0 if st["logged_in"] else 1)
+if args == ["--version"]:
+    print(st["version"] + " (Claude Code)")
+    sys.exit(0)
+if args == ["--help"]:
+    print(st["help"])
+    sys.exit(0)
+if "-p" in args:
+    sys.stdin.read()
+    print(json.dumps({{"type": "system", "subtype": "init", "apiKeySource": st.get("key_source", "none")}}))
+    print(json.dumps(st["live_result"]))
+    sys.exit(0)
+sys.exit(0)
+'''
+
+LIVE_OK = {"type": "result", "subtype": "success", "is_error": False, "total_cost_usd": 0.0123, "result": "OK"}
+
+
+def fake_tools(tmp_path, env, logged_in=True, tools=("claude", "gh"), version="2.1.325", help_text=HELP_FLAGS,
+               live_result=LIVE_OK, key_source="none"):
     fakebin = Path(env["PATH"].split(":")[0])
     for name in tools:
         p = fakebin / name
-        p.write_text("#!/bin/sh\nexit 0\n")
+        if name == "claude":
+            p.write_text(FAKE_CLAUDE.format(python=PY, email=ACCOUNT_EMAIL))
+        else:
+            p.write_text("#!/bin/sh\nexit 0\n")
         p.chmod(0o755)
-    sec = tmp_path / "security-fake"
-    log = tmp_path / "security-calls.txt"
-    missing = "" if key_present else 'echo "item not found" >&2; exit 44'
-    sec.write_text(
-        "#!/bin/sh\n"
-        f"echo \"$@\" >> '{log}'\n"
-        f"{missing}\n"
-        "echo 'keychain: \"/x/login.keychain-db\"'\n"
-        f"echo 'password: \"{KEY}\"'\n"
-        "exit 0\n")
-    sec.chmod(0o755)
-    env["APP_IMPROVE_SECURITY_BIN"] = str(sec)
+    (fakebin / "claude-state.json").write_text(json.dumps({
+        "logged_in": logged_in, "version": version, "help": help_text,
+        "live_result": live_result, "key_source": key_source}))
     home = Path(env["HOME"])
     (home / ".ssh").mkdir(exist_ok=True)
     (home / ".ssh" / "id_test").write_text("not a real key\n")
-    return log
+    log = fakebin / "claude-calls.jsonl"
+    return lambda: [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
+
+
+def assert_no_account_data(out):
+    assert ACCOUNT_EMAIL not in out and "Example Org" not in out and TOKEN not in out
 
 
 @pytest.mark.real_sandbox
 def test_doctor_passes(tmp_path, mod, env, short_state):
-    log = fake_tools(tmp_path, env)
+    calls = fake_tools(tmp_path, env)
+    env["ANTHROPIC_API_KEY"] = TOKEN  # the agent's environment drops it
     proc = run(mod, env, "doctor")
     out = proc.stdout + proc.stderr
     assert proc.returncode == 0, out
-    assert "FAIL" not in out
-    assert "skip U0" in out and "pending U0 (#1237)" in out
+    assert "FAIL" not in out and "skip" not in out
     assert "ok claude:" in out
-    assert KEY not in out
-    calls = log.read_text()
-    assert "find-generic-password" in calls and "app-improve-anthropic" in calls
-    assert "-w" not in calls.split() and "-g" not in calls.split()
+    assert "ok claude login: logged in (claude.ai) under the agent's environment" in out
+    assert "ok spawn line:" in out
+    assert "ok claude version: 2.1.325" in out
+    assert "ok agent timeout:" in out
+    assert "ok agent env: agent gets only CCGM_ADVISOR_AUTO, HOME, LANG, PATH, USER" in out
+    assert "keychain" not in out
+    assert_no_account_data(out)
+    argvs = [c["argv"] for c in calls()]
+    assert ["auth", "status", "--json"] in argvs
+    assert not any("-p" in a for a in argvs)  # no request and no spend without --live
+    assert all("ANTHROPIC_API_KEY" not in c["env"] for c in calls())
 
 
-def test_doctor_fails_without_claude_or_key(tmp_path, mod, env, short_state):
-    fake_tools(tmp_path, env, key_present=False, tools=("gh",))
+def test_doctor_fails_without_claude(tmp_path, mod, env, short_state):
+    fake_tools(tmp_path, env, tools=("gh",))
     proc = run(mod, env, "doctor")
     out = proc.stdout + proc.stderr
     assert proc.returncode != 0
     assert "FAIL claude:" in out
-    assert "FAIL keychain:" in out
-    assert KEY not in out
+    assert "FAIL agent checks: login and spawn-line checks not run" in out
+
+
+def test_doctor_fails_when_logged_out(tmp_path, mod, env, short_state):
+    fake_tools(tmp_path, env, logged_in=False)
+    proc = run(mod, env, "doctor")
+    out = proc.stdout + proc.stderr
+    assert proc.returncode != 0
+    assert "FAIL claude login: not logged in under the agent's environment" in out
+    assert_no_account_data(out)
+
+
+def test_doctor_fails_when_claude_lacks_a_spawn_flag(tmp_path, mod, env, short_state):
+    fake_tools(tmp_path, env, help_text=HELP_FLAGS.replace("--restricted ", ""))
+    proc = run(mod, env, "doctor")
+    assert proc.returncode != 0
+    assert "FAIL spawn line: installed claude does not list --restricted" in proc.stdout
+
+
+@pytest.mark.real_sandbox
+def test_doctor_warns_on_another_claude_version(tmp_path, mod, env, short_state):
+    fake_tools(tmp_path, env, version="9.9.9")
+    fake_dscl(tmp_path, env, {"owner": (501, "/bin/zsh", "/Users/owner")})
+    proc = run(mod, env, "doctor")
+    assert proc.returncode == 0, proc.stdout  # warn does not fail doctor
+    assert "warn claude version: 9.9.9 installed; the spawn line was confirmed on 2.1.325" in proc.stdout
+
+
+def test_doctor_live_sends_one_request_on_the_spawn_line(tmp_path, mod, env, short_state):
+    calls = fake_tools(tmp_path, env)
+    out = run(mod, env, "doctor", "--live").stdout
+    assert "ok live request: answered through the login (cost 0.0123 USD)" in out
+    live = [c["argv"] for c in calls() if "-p" in c["argv"]]
+    assert len(live) == 1
+    argv = live[0]
+    assert "--restricted" in argv and "--bare" not in argv
+    assert argv[argv.index("--max-budget-usd") + 1] == "0.25"
+
+
+@pytest.mark.parametrize("over, needle", [
+    ({"live_result": {"type": "result", "subtype": "success", "is_error": True, "total_cost_usd": 0,
+                      "result": "Not logged in · Please run /login"}}, "failed: Not logged in"),
+    ({"key_source": "ANTHROPIC_API_KEY"}, "answered with an API key (ANTHROPIC_API_KEY) instead of the login"),
+])
+def test_doctor_live_fails_without_the_login(tmp_path, mod, env, short_state, over, needle):
+    fake_tools(tmp_path, env, **over)
+    proc = run(mod, env, "doctor", "--live")
+    assert proc.returncode != 0
+    assert f"FAIL live request: {needle}" in proc.stdout
 
 
 def test_doctor_checks_registered_apps_and_perms(tmp_path, mod, env, short_state):
@@ -650,7 +740,7 @@ def test_doctor_warns_on_other_accounts_without_failing(tmp_path, mod, env, shor
 # --- enable-dev-tree ------------------------------------------------------------
 
 def test_enable_dev_tree_refuses_when_doctor_fails(tmp_path, mod, env, short_state):
-    fake_tools(tmp_path, env, key_present=False)
+    fake_tools(tmp_path, env, logged_in=False)
     repo = single_app(tmp_path)
     assert run(mod, env, "init", "--path", str(repo)).returncode == 0
     before = tree(repo)
@@ -661,29 +751,44 @@ def test_enable_dev_tree_refuses_when_doctor_fails(tmp_path, mod, env, short_sta
     assert tree(repo) == before
 
 
-@pytest.mark.real_sandbox
-def test_enable_dev_tree_stays_locked_while_u0_checks_skip(tmp_path, mod, env, short_state):
-    fake_tools(tmp_path, env)
-    fake_dscl(tmp_path, env, {"owner": (501, "/bin/zsh", "/Users/owner"),
-                              "guest": (502, "/bin/zsh", "/Users/guest")})
+def registered_app_on_github(tmp_path, mod, env):
     repo = single_app(tmp_path)
     assert run(mod, env, "init", "--path", str(repo)).returncode == 0
     git(repo, "add", "-A")
     git(repo, "commit", "-q", "-m", "app-improve")
     git(repo, "remote", "add", "origin", "git@github.com:example-owner/single-app.git")
+    return repo
 
+
+@pytest.mark.real_sandbox
+def test_enable_dev_tree_when_every_check_passes(tmp_path, mod, env, short_state):
+    fake_tools(tmp_path, env)
+    fake_dscl(tmp_path, env, {"owner": (501, "/bin/zsh", "/Users/owner")})
+    repo = registered_app_on_github(tmp_path, mod, env)
+    before = tree(repo)
+    proc = run(mod, env, "enable-dev-tree", "single-app")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert "doctor passes" in proc.stdout
+    assert '"land": "pr-review"  ->  "land": "dev-tree"' in proc.stdout
+    assert tree(repo) == before  # never writes the config itself
+
+
+@pytest.mark.real_sandbox
+@pytest.mark.skipif(sys.platform == "darwin", reason="the single-user check skips only off macOS")
+def test_enable_dev_tree_stays_locked_while_a_check_skips(tmp_path, mod, env, short_state):
+    fake_tools(tmp_path, env)
+    repo = registered_app_on_github(tmp_path, mod, env)
     doctor = run(mod, env, "doctor")
-    assert doctor.returncode == 0, doctor.stdout  # skip and warn do not fail doctor
-    assert "warn single-user machine" in doctor.stdout
+    assert doctor.returncode == 0, doctor.stdout  # skip does not fail doctor
+    assert "skip single-user machine" in doctor.stdout
 
     before = tree(repo)
     proc = run(mod, env, "enable-dev-tree", "single-app")
     out = proc.stdout + proc.stderr
     assert proc.returncode != 0
-    assert "U0 spike checks" in out
-    assert "pending U0 (#1237): run the spike with a Console API key first" in out
+    assert "dev-tree stays locked while doctor skips checks: single-user machine" in out
     assert '"land": "dev-tree"' not in proc.stdout
-    assert tree(repo) == before  # never writes the config itself
+    assert tree(repo) == before
 
 
 def test_enable_dev_tree_unknown_app(mod, env, short_state):

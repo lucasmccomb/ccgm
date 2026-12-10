@@ -6,7 +6,7 @@ never two of one app at once. Each job:
 
   setup:    record base sha and branch, read config at that sha (D6), create
             the worktree (D11), copy env files, run worktreeSetup sandboxed,
-            write the screenshot into the job's state dir
+            write the screenshot into the job's attachments folder
   running:  the agent, with the budget left on the job (D13)
   checking: sandboxed checks; on red, one more agent run with the output
   landing:  the daemon commits, computes risk, lands (D8, D10), then pushes
@@ -476,10 +476,16 @@ class Pipeline:
 
         brief_request = {k: request.get(k) for k in ("text", *FIELD_CAPS)}
         shot = self._screenshots.pop(job_id, None)
+        read_dirs = []
         if shot is not None:
-            shot_path = job_dir / "screenshot.png"
+            # The agent's file tools reach only the worktree and --add-dir
+            # folders, so the screenshot sits alone, away from settings and briefs.
+            attach_dir = job_dir / "attachments"
+            attach_dir.mkdir(mode=0o700, exist_ok=True)
+            shot_path = attach_dir / "screenshot.png"
             _write_private(shot_path, shot)
             brief_request["screenshotPath"] = str(shot_path)
+            read_dirs.append(attach_dir)
         claude_md = prompt.read_claude_md(repo, base_sha)
         settings_path = settings.write_settings(job_dir / "settings.json",
                                                 settings.build_settings(cfg, wt.path, self.home))
@@ -492,7 +498,8 @@ class Pipeline:
             _write_private(brief_path, prompt.build_brief(brief_request, claude_md, retry_output).encode())
             budget = self._job_budget(job_id, cfg["budgetUsd"])
             agent = runner.run_agent(self.store, job_id, budget_usd=budget, settings_path=settings_path,
-                                     brief_path=brief_path, cwd=wt.path, claude_bin=self.claude_bin,
+                                     brief_path=brief_path, cwd=wt.path, read_dirs=read_dirs,
+                                     claude_bin=self.claude_bin,
                                      timeout=self.agent_timeout, kill_grace=self.kill_grace)
             if self._stopping.is_set():
                 raise _Cancelled()

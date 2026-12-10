@@ -22,6 +22,6 @@ Set up app-improve in the current git repo. Init supports a Vite app at the repo
 
 - The files init wrote or changed, and the app id it registered.
 - The doctor result.
-- What is left for the user: commit `.app-improve.json`, the `app-improve/` folder and the Vite config change on the base branch; start the daemon with `app-improve install-agent`; store the API key as keychain item `app-improve-anthropic` if doctor flagged it.
+- What is left for the user: commit `.app-improve.json`, the `app-improve/` folder and the Vite config change on the base branch; start the daemon with `app-improve install-agent`; sign in to Claude Code with `claude` and `/login` if doctor reported `FAIL claude login`.
 
 Init never commits, pushes or starts anything, and it always sets `land` to `pr-review`. Do not commit for the user unless asked, and do not run `install-agent` on a machine where live testing is not allowed.
