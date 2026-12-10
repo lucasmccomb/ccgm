@@ -16,7 +16,7 @@ from pathlib import Path
 
 NAME = "session_log"
 TABLES = ("sessions", "events", "events_fts", "events_code_fts", "ingest_state", "access")
-TRIGGERS = ("events_no_update", "events_no_delete")
+TRIGGERS = ("events_no_update", "events_no_delete", "events_no_replace")
 STALE_DAYS = 3
 
 

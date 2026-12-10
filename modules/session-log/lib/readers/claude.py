@@ -98,7 +98,7 @@ def read(path: Path, start: int) -> dict:
                 name = str(b.get("name") or "")
                 if b.get("id"):
                     tool_names[b["id"]] = name
-                body = json.dumps(b.get("input"), ensure_ascii=False)
+                body = json.dumps(redact.redact_json_keys(b.get("input")), ensure_ascii=False)
                 events.append((uid, ts, "assistant", "tool_use", name or None, "authored",
                                f"{name} {body}".strip(), line_start))
             elif btype == "tool_result":

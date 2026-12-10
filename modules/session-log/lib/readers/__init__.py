@@ -2,7 +2,7 @@
 
     HARNESS: str
     discover(home: Path) -> list[(path, root)]      source files and their root
-    read(path, start, ctx) -> dict                  raw events from byte `start`
+    read(path, start) -> dict                       raw events from byte `start`
 
 `read` returns {"session": {...}, "events": [Event...], "end": int,
 "first_user_text": str | None}. `process_file` runs in worker processes: it
@@ -16,6 +16,7 @@ import hashlib
 from pathlib import Path
 
 import redact
+import slug
 import store
 from readers import claude, codex
 
@@ -66,11 +67,15 @@ def process_file(task: dict) -> dict:
         out["events"] = []
         out["archive"] = None
         return out
+    sess = out["session"]
+    sess["project"] = red.text(slug.session_project(sess["cwd"], sess.get("proj_dir")))
+    for key in ("cwd", "branch", "model"):
+        sess[key] = red.text(sess[key])
     events = []
     for ev in out["events"]:
         uid, ts, role, kind, tool, trust, text, offset = ev
         text = red.text(text)
-        events.append((uid, ts, role, kind, tool, trust, text,
+        events.append((uid, ts, role, kind, red.text(tool), trust, text,
                        store.code_tokens(text), offset))
     out["events"] = events
     out["archive"] = None

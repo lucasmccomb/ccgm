@@ -57,6 +57,28 @@ _miner = _import_miner()
 iter_jsonl = _miner._iter_jsonl  # the miner's tolerant line reader
 
 
+# Keys whose values are secrets whatever the value looks like. Tool inputs
+# are JSON, and the shared patterns expect `key=value`, so a quoted
+# `"password": "..."` slips past them.
+_SECRET_KEY = (r"passw(?:or)?d|secret|token|api[_-]?key|apikey|auth|credential"
+               r"|private[_-]?key")
+_SECRET_KEY_RE = re.compile(_SECRET_KEY, re.IGNORECASE)
+_JSON_KV_RE = re.compile(
+    r'("[^"\\\n]{0,80}(?:' + _SECRET_KEY + r')[^"\\\n]{0,80}"\s*:\s*)"(?:[^"\\\n]|\\.){4,}"',
+    re.IGNORECASE)
+JSON_KEY_MARK = "[REDACTED:json_key]"
+
+
+def redact_json_keys(obj):
+    """Replace every string value whose key names a secret, at any depth."""
+    if isinstance(obj, dict):
+        return {k: (JSON_KEY_MARK if isinstance(v, str) and v and _SECRET_KEY_RE.search(str(k))
+                    else redact_json_keys(v)) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [redact_json_keys(v) for v in obj]
+    return obj
+
+
 def builtin(text: str) -> str:
     if not text:
         return text
@@ -69,13 +91,11 @@ class Redactor:
     def __init__(self, patterns_path: Path):
         self.extras: list[tuple[str, re.Pattern[str]]] = []
         self.extras_bytes: list[tuple[bytes, re.Pattern[bytes]]] = []
-        self.raw_specs: list[tuple[str, str]] = []
         if patterns_path.is_file():
             data = json.loads(patterns_path.read_text())
             for i, spec in enumerate(data.get("patterns", [])):
                 name = str(spec.get("name") or f"extra{i}")
                 rx = spec["regex"]
-                self.raw_specs.append((name, rx))
                 self.extras.append((name, re.compile(rx)))
                 self.extras_bytes.append(
                     (f"[REDACTED:{name}]".encode(), re.compile(rx.encode())))
@@ -85,6 +105,8 @@ class Redactor:
         if not text:
             return text
         out = builtin(text)
+        if '"' in out:
+            out = _JSON_KV_RE.sub(r'\1"' + JSON_KEY_MARK + '"', out)
         for name, rx in self.extras:
             out = rx.sub(f"[REDACTED:{name}]", out)
         return out

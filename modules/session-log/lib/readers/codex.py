@@ -89,8 +89,13 @@ def read(path: Path, start: int) -> dict:
             if call_id:
                 tool_names[call_id] = name
             args = payload.get("arguments", payload.get("input"))
-            if not isinstance(args, str):
-                args = json.dumps(args, ensure_ascii=False)
+            if isinstance(args, str):
+                try:
+                    args = json.dumps(redact.redact_json_keys(json.loads(args)), ensure_ascii=False)
+                except ValueError:
+                    pass  # free-form input (custom tools): text redaction covers it
+            else:
+                args = json.dumps(redact.redact_json_keys(args), ensure_ascii=False)
             events.append((uid, ts, "assistant", "tool_use", name or None, "authored",
                            f"{name} {args}".strip(), line_start))
         elif ptype in OUTPUTS:

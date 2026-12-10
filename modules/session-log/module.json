@@ -44,6 +44,11 @@
       "type": "lib",
       "template": false
     },
+    "lib/slug.py": {
+      "target": "lib/session_log/slug.py",
+      "type": "lib",
+      "template": false
+    },
     "lib/readers/__init__.py": {
       "target": "lib/session_log/readers/__init__.py",
       "type": "lib",

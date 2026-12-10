@@ -1,5 +1,4 @@
 {
-  "cleanupPeriodDays": 365,
   "hooks": {
     "SessionEnd": [
       {

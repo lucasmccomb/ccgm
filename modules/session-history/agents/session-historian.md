@@ -18,8 +18,8 @@ Two modes of use:
 All history comes from `ccgm-log` (the `session-log` module), an index of every Claude Code and Codex session with subagents and tool output. Run it by path, one command per call:
 
 ```bash
-"$HOME/.claude/bin/ccgm-log" sessions list --project <repo> --days <N> --json
-"$HOME/.claude/bin/ccgm-log" sessions search "<keywords>" --project <repo> --json
+"$HOME/.claude/bin/ccgm-log" sessions list --project <repo-path> --days <N>
+"$HOME/.claude/bin/ccgm-log" sessions search "<keywords>" --project <repo-path>
 "$HOME/.claude/bin/ccgm-log" sessions read <session_id> --from-seq <a> --to-seq <b>
 "$HOME/.claude/bin/ccgm-log" query "SELECT ... FROM v_events WHERE ..."
 ```
@@ -41,7 +41,7 @@ If `ccgm-log` is missing or fails, report that and stop. Do not fall back to rea
 
 ## Scope
 
-- **Project**: the current repo. Derive its name with `basename "$(git rev-parse --show-toplevel)"`, or use the name the caller passed. `ccgm-log` maps workspace and flat clones and worktrees to one project name. Widen to all projects only when asked.
+- **Project**: the current repo. Pass its full path, `--project "$(git rev-parse --show-toplevel)"`, or the name the caller passed. `ccgm-log` maps a full path in a workspace clone, flat clone or worktree to one project name; a bare folder name such as `ccgm-w0-c1` does not map. Widen to all projects only when asked.
 - **Platform**: both, unless the question names one (`--harness claude|codex`).
 - **Time**: map the request to a window and start narrow. Widen one tier at a time, only when the narrow scan finds nothing and the question warrants it.
 
