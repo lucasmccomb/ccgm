@@ -130,6 +130,9 @@ run_mode() {
   grep -q "No drift detected" "$D/drift.log" \
     && fail "$mode: drift check must not say 'No drift detected'" || ok "$mode: drift check is not clean"
 
+  grep -q "1 file(s) kept, remove by hand" "$D/drift.log" \
+    && ok "$mode: drift before prune counts only files prune would keep" || fail "$mode: drift before prune says: $(grep -i retired "$D/drift.log" | sed 's/\x1b\[[0-9;]*m//g' | head -2 | tr '\n' ' ')"
+
   prune
   [ $? -eq 0 ] && ok "$mode: update.sh --prune exits 0" || { fail "$mode: update.sh --prune exits 0"; tail -8 "$D/prune.log"; }
   gone "$CL/rules/fx-gone.md" && ok "$mode: rules/fx-gone.md removed" || fail "$mode: rules/fx-gone.md remains"
@@ -252,6 +255,37 @@ drop_gone; prune
 grep -q "Cannot index" "$D/prune.log" && fail "F6: jq errors in prune output" || ok "F6: no jq errors"
 [ "$(grep -c "fileHashes" "$D/prune.log")" = "1" ] && ok "F6: one warning" || fail "F6: warnings: $(grep -c fileHashes "$D/prune.log")"
 gone "$CL/rules/fx-gone.md" && ok "F6: files still retire through git history" || fail "F6: file remains"
+
+echo "=== N2: manifest with no mergedFiles falls back to git history ==="
+new_case n2 copy
+jq 'del(.fileHashes) | del(.mergedFiles)' "$M" > "$M.t" && mv "$M.t" "$M"
+drop_gone; prune
+[ "$(jq '[.hooks[]?[]?.hooks[]?.command | select(contains("fx-g.py"))] | length' "$CL/settings.json")" = "0" ] \
+  && ok "N2: fx-gone registration removed without a merge record" || fail "N2: registration of the deleted hook remains"
+[ "$(jq '[.hooks[]?[]?.hooks[]?.command | select(contains("fx-a.py"))] | length' "$CL/settings.json")" = "1" ] \
+  && ok "N2: fx-guard registration kept" || fail "N2: fx-guard registration lost"
+
+echo "=== N1: un-merge keeps entries a surviving module still supplies ==="
+new_case n1 copy
+jq '.permissions.allow=["Bash(ls:*)","Bash(only-gone:*)"]' "$ROOT/modules/fx-gone/settings.partial.json" > "$D/t" && mv "$D/t" "$ROOT/modules/fx-gone/settings.partial.json"
+jq '.permissions.allow=["Bash(ls:*)"]' "$ROOT/modules/fx-guard/settings.partial.json" > "$D/t" && mv "$D/t" "$ROOT/modules/fx-guard/settings.partial.json"
+g -C "$ROOT" add -A >/dev/null; g -C "$ROOT" commit -q -m perms; g -C "$ROOT" push -q origin main
+rm -rf "$CL"; mkdir -p "$CL"
+mini_root_install "$ROOT" >"$D/re.log" 2>&1
+drop_gone; prune
+[ "$(jq -c '.permissions.allow' "$CL/settings.json")" = '["Bash(ls:*)"]' ] \
+  && ok "N1: shared permission stays, retired-only permission goes" || fail "N1: allow is $(jq -c '.permissions.allow' "$CL/settings.json")"
+
+echo "=== N4: a module git history cannot see is reported ==="
+new_case n4 copy
+drop_gone
+SH="$D/shallow"; g clone -q --depth 1 "file://$D/origin.git" "$SH"
+jq --arg r "$SH" '.ccgmRoot=$r' "$M" > "$M.t" && mv "$M.t" "$M"
+prune "$SH"; drift "$SH"
+grep -q "fx-gone not found in git history; nothing retired" "$D/prune.log" \
+  && ok "N4: prune reports the module" || fail "N4: prune is silent about the unknown module"
+grep -q "fx-gone not found in git history; nothing retired" "$D/drift.log" && ! grep -q "No drift detected" "$D/drift.log" \
+  && ok "N4: drift reports it and is not clean" || fail "N4: drift says clean or is silent"
 
 echo ""
 echo "==================================="

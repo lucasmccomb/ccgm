@@ -116,15 +116,12 @@ _check_installed_drift() {
   fi
 
   # --- Check 4: Retired modules (installed, but removed from the repo) ---
-  local retired_mod f
+  local retired_mod
   if retire_root_ok "$manifest" "$CCGM_ROOT"; then
     local kept_n
     while IFS= read -r retired_mod; do
       [ -z "$retired_mod" ] && continue
-      kept_n=0
-      while IFS= read -r f; do
-        { [ -e "$f" ] || [ -L "$f" ]; } && kept_n=$((kept_n + 1))
-      done < <(retired_module_files "${HOME}/.claude" "$manifest" "$CCGM_ROOT" "$retired_mod")
+      kept_n=$(retired_module_kept_count "${HOME}/.claude" "$manifest" "$CCGM_ROOT" "$retired_mod")
       if [ "$kept_n" -gt 0 ]; then
         ui_warn "Retired module $retired_mod: $kept_n file(s) kept, remove by hand"
       else
@@ -132,6 +129,11 @@ _check_installed_drift() {
       fi
       drift_count=$((drift_count + 1))
     done < <(list_retired_modules "$manifest" "$CCGM_ROOT")
+    while IFS= read -r retired_mod; do
+      [ -z "$retired_mod" ] && continue
+      ui_warn "Removed module $retired_mod not found in git history; nothing retired"
+      drift_count=$((drift_count + 1))
+    done < <(list_unknown_modules "$manifest" "$CCGM_ROOT")
   fi
 
   # --- Report ---

@@ -56,6 +56,18 @@ list_retired_modules() {
   return 0
 }
 
+# --- Print the manifest's modules that modules/ lacks and git history cannot show ---
+# Nothing says what these installed, so nothing is retired; callers report them.
+list_unknown_modules() {
+  local manifest="$1" root="$2" mod
+  while IFS= read -r mod; do
+    [ -n "$mod" ] || continue
+    [ -d "${root}/modules/${mod}" ] && continue
+    _retire_history_json "$root" "$mod" >/dev/null 2>&1 || printf '%s\n' "$mod"
+  done < <(jq -r '.modules[]?' "$manifest" 2>/dev/null)
+  return 0
+}
+
 # --- The module's last module.json from git history ---
 _retire_history_json() {
   local root="$1" mod="$2" sha
@@ -78,6 +90,42 @@ _retire_blob_ids() {
 _retire_history_files() {
   _retire_history_json "$1" "$2" \
     | jq -r '.files // {} | to_entries[] | "\(.key)|\(.value.target)|\(.value.merge // false)"'
+}
+
+# --- Would retirement remove this installed file? ---
+# Usage: _retire_file_is_ours "$manifest" "$root" "$mod" "$src" "$f"
+# A missing file counts as ours (nothing to keep). A symlink is ours when it
+# points into the checkout. A copy is ours when its bytes match the recorded
+# hash or, with none recorded, some version of the source in git history.
+_retire_file_is_ours() {
+  local manifest="$1" root="$2" mod="$3" src="$4" f="$5" hash id ids
+  if [ -L "$f" ]; then
+    _link_into_root "$f" "$root"; return
+  fi
+  [ -f "$f" ] || return 0
+  hash=$(jq -r --arg f "$f" '(.fileHashes | objects)[$f] // empty' "$manifest" 2>/dev/null)
+  if [ -n "$hash" ]; then
+    [ "$hash" = "$(ccgm_sha256 "$f")" ]; return
+  fi
+  id=$(git hash-object -- "$f" 2>/dev/null)
+  [ -n "$id" ] || return 1
+  while IFS= read -r ids; do
+    [ "$ids" = "$id" ] && return 0
+  done < <(_retire_blob_ids "$root" "$mod" "$src")
+  return 1
+}
+
+# --- Count the retired module's installed files that retirement would keep ---
+# Usage: retired_module_kept_count "$claude_dir" "$manifest" "$ccgm_root" "$mod"
+retired_module_kept_count() {
+  local claude_dir="$1" manifest="$2" root="$3" mod="$4" src target merge f n=0
+  while IFS='|' read -r src target merge; do
+    [ "$merge" = "true" ] && continue
+    f="${claude_dir}/${target}"
+    jq -e --arg f "$f" '(.files // []) | index($f) != null' "$manifest" >/dev/null 2>&1 || continue
+    _retire_file_is_ours "$manifest" "$root" "$mod" "$src" "$f" || n=$((n + 1))
+  done < <(_retire_history_files "$root" "$mod")
+  printf '%s\n' "$n"
 }
 
 # --- Absolute install paths of a retired module that the manifest lists ---
@@ -163,16 +211,23 @@ _retire_rmdir_parents() {
 # history is missing, or a surviving module's file list cannot be read.
 retire_modules() {
   local claude_dir="$1" manifest="$2" root="$3"
-  local retired=() surviving=() mod
+  local retired=() unknown=() mod
   while IFS= read -r mod; do
     [ -n "$mod" ] && retired+=("$mod")
   done < <(list_retired_modules "$manifest" "$root")
-  [ ${#retired[@]} -gt 0 ] || return 0
+  while IFS= read -r mod; do
+    [ -n "$mod" ] && unknown+=("$mod")
+  done < <(list_unknown_modules "$manifest" "$root")
+  [ $(( ${#retired[@]} + ${#unknown[@]} )) -gt 0 ] || return 0
 
   if ! retire_root_ok "$manifest" "$root"; then
-    ui_warn "Not retiring ${retired[*]}: this checkout ($root) is not the one that wrote the manifest ($(jq -r '.ccgmRoot // "none recorded"' "$manifest")). Run update.sh from that checkout."
+    ui_warn "Not retiring ${retired[*]:-} ${unknown[*]:-}: this checkout ($root) is not the one that wrote the manifest ($(jq -r '.ccgmRoot // "none recorded"' "$manifest")). Run update.sh from that checkout."
     return 0
   fi
+  for mod in ${unknown[@]+"${unknown[@]}"}; do
+    ui_warn "Removed module $mod not found in git history; nothing retired"
+  done
+  [ ${#retired[@]} -gt 0 ] || return 0
 
   # Targets a surviving module still ships. An unreadable module aborts the run.
   local shipped listing target
@@ -188,7 +243,18 @@ retire_modules() {
     done <<<"$listing"
   done < <(jq -r '.modules[]?' "$manifest") > "$shipped"
 
-  local src tgt merge f hash ids id mine tmp
+  # Settings partials the surviving modules still supply: their entries are not un-merged.
+  local surv_files=() sp
+  while IFS= read -r mod; do
+    [ -n "$mod" ] && [ -d "${root}/modules/${mod}" ] || continue
+    while IFS='|' read -r src _ _ _ merge; do
+      [ "$merge" = "true" ] && [ -f "${root}/modules/${mod}/${src}" ] && surv_files+=("${root}/modules/${mod}/${src}")
+    done < <(get_module_files "$mod" 2>/dev/null | awk -F'|' '$2 == "settings.json"')
+  done < <(jq -r '.modules[]?' "$manifest")
+  local surv_json='[]'
+  [ ${#surv_files[@]} -gt 0 ] && surv_json=$(jq -s -c '.' "${surv_files[@]}")
+
+  local src tgt merge f ids id tmp
   for mod in "${retired[@]}"; do
     local removed=() kept=() kept_targets=() entry_partials=() partial_ids=()
     while IFS='|' read -r src tgt merge; do
@@ -199,20 +265,8 @@ retire_modules() {
       f="${claude_dir}/${tgt}"
       grep -qxF -- "$f" "$shipped" && continue
       jq -e --arg f "$f" '(.files // []) | index($f) != null' "$manifest" >/dev/null || continue
-      if [ -L "$f" ]; then
-        if _link_into_root "$f" "$root"; then removed+=("$f"); else kept+=("$f"); kept_targets+=("$tgt"); fi
-      elif [ -f "$f" ]; then
-        mine=false
-        hash=$(jq -r --arg f "$f" '.fileHashes[$f] // empty' "$manifest")
-        if [ -n "$hash" ]; then
-          [ "$hash" = "$(ccgm_sha256 "$f")" ] && mine=true
-        else
-          id=$(git hash-object -- "$f" 2>/dev/null)
-          while IFS= read -r ids; do
-            [ -n "$id" ] && [ "$ids" = "$id" ] && { mine=true; break; }
-          done < <(_retire_blob_ids "$root" "$mod" "$src")
-        fi
-        if [ "$mine" = true ]; then removed+=("$f"); else kept+=("$f"); kept_targets+=("$tgt"); fi
+      if [ -e "$f" ] || [ -L "$f" ]; then
+        if _retire_file_is_ours "$manifest" "$root" "$mod" "$src" "$f"; then removed+=("$f"); else kept+=("$f"); kept_targets+=("$tgt"); fi
       else
         removed+=("$f")   # already gone: drop it from the manifest
       fi
@@ -233,20 +287,44 @@ retire_modules() {
         [ "$ids" = "$id" ] && { entry_partials+=("$f"); break; }
       done
     done < <(jq -r '.mergedFiles[]?.partial' "$manifest")
+    # Each partial to un-merge, as "<partial file>|<settings target>". With no
+    # recorded sidecar (manifests from before mergedFiles), use the module's
+    # partial versions from git history against the global settings.json.
+    local work=() p t
     for f in ${entry_partials[@]+"${entry_partials[@]}"}; do
+      while IFS= read -r t; do work+=("${f}|${t}"); done < <(jq -r --arg p "$f" '.mergedFiles[]? | select(.partial == $p) | .target' "$manifest" | sort -u)
+    done
+    if [ ${#entry_partials[@]} -eq 0 ]; then
+      for id in ${partial_ids[@]+"${partial_ids[@]}"}; do
+        p=$(mktemp); git -C "$root" cat-file -p "$id" > "$p" 2>/dev/null && work+=("${p}|${claude_dir}/settings.json")
+      done
+    fi
+    for p in ${work[@]+"${work[@]}"}; do
+      f="${p%%|*}"; t="${p#*|}"
       tmp=$(mktemp)
-      jq --argjson k "$kept_json" '
-        if .hooks then
+      jq --argjson k "$kept_json" --argjson sv "$surv_json" '
+        def minus($b):
+          . as $a
+          | if ($a | type) == "object" and ($b | type) == "object" then
+              reduce ($a | keys[]) as $key ({};
+                if ($b | has($key)) then
+                  ($a[$key] | minus($b[$key])) as $v
+                  | if $v == null or $v == [] or $v == {} then . else .[$key] = $v end
+                else .[$key] = $a[$key] end)
+            elif ($a | type) == "array" and ($b | type) == "array" then ($a - $b)
+            elif $a == $b then null
+            else $a end;
+        (if .hooks then
           .hooks |= (with_entries(.value |= (map(.hooks |= map(select((.command // "") as $c | ($k | any(. as $t | $c | contains($t))) | not))
                                                 | select((.hooks | length) > 0)))))
           | .hooks |= with_entries(select((.value | length) > 0))
           | if (.hooks | length) == 0 then del(.hooks) else . end
-        else . end' "$f" > "$tmp"
-      jq -r --arg p "$f" '.mergedFiles[]? | select(.partial == $p) | .target' "$manifest" | sort -u | while IFS= read -r mt; do
-        unmerge_settings "$mt" "$tmp" || ui_warn "Could not un-merge $mt for $mod; left untouched."
-      done
-      rm -f "$tmp" "$f"
+        else . end)
+        | reduce $sv[] as $s (.; minus($s))' "$f" > "$tmp"
+      unmerge_settings "$t" "$tmp" || ui_warn "Could not un-merge $t for $mod; left untouched."
+      rm -f "$tmp"
     done
+    for p in ${work[@]+"${work[@]}"}; do rm -f "${p%%|*}"; done
 
     removed_json=$(printf '%s\n' ${removed[@]+"${removed[@]}"} | jq -R . | jq -s 'map(select(length > 0))')
     local partials_json
