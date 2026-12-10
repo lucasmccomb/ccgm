@@ -45,7 +45,13 @@ REQUEST_KEYS = {"appId", "text", "screenshotPngBase64", *FIELD_CAPS}
 MAX_ATTEMPTS = 2
 REASON_CAP = 1000
 JOB_ID_RE = re.compile(r"^[0-9a-f]{32}$")
-GITHUB_REMOTE_RE = re.compile(r"github\.com[:/]([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+GITHUB_REMOTE_RE = re.compile(
+    r"^(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)"
+    r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$")
+NOT_GITHUB = "origin is not a GitHub repository (expected an https or ssh github.com URL)"
+DAILY_CAP_REACHED = "daily spend cap reached"
+UNDO_PR_COMMENT = "Reverted locally by app-improve undo."
+MIN_BUDGET_USD = 0.01  # spawn_argv rounds the budget down to whole cents
 STATE_MESSAGES = {
     "queued": "Queued",
     "setup": "Preparing a worktree",
@@ -142,10 +148,19 @@ def validate_request(body):
 
 
 def github_slug(repo):
-    """`owner/name` from the checkout's origin URL when it is GitHub, else None."""
-    proc = gitutil.run(repo, "remote", "get-url", "origin", check=False)
+    """`owner/name` from the checkout's configured origin URL (https or ssh)
+    when it is GitHub, else None. The raw config value is read, so an
+    `insteadOf` rewrite does not change which repo URLs must belong to."""
+    proc = gitutil.run(repo, "config", "--get", "remote.origin.url", check=False)
     m = GITHUB_REMOTE_RE.search(proc.stdout.strip()) if proc.returncode == 0 else None
     return m.group(1) if m else None
+
+
+def _github(repo, gh_bin):
+    slug = github_slug(repo)
+    if slug is None:
+        raise github.GitHubError(NOT_GITHUB)
+    return github.GitHub(repo, expected_repo=slug, gh_bin=gh_bin)
 
 
 def public_record(job):
@@ -444,6 +459,8 @@ class Pipeline:
         base_sha, base_branch = land.record_start(repo)
         if base_branch is None:
             raise _JobFailed("the registered checkout is on a detached HEAD; check out a branch")
+        if github_slug(repo) is None:
+            raise _JobFailed(NOT_GITHUB)
         cfg = config.load_from_ref(repo, base_sha)
         if cfg["id"] != job["app_id"]:
             raise _JobFailed(f"{config.FILENAME} has id '{cfg['id']}', but the app is registered as '{job['app_id']}'")
@@ -477,7 +494,8 @@ class Pipeline:
                        "Checks failed; agent is retrying")
             brief_path = job_dir / f"brief-{attempt}.md"
             _write_private(brief_path, prompt.build_brief(brief_request, claude_md, retry_output).encode())
-            agent = runner.run_agent(self.store, job_id, budget_usd=cfg["budgetUsd"], settings_path=settings_path,
+            budget = self._job_budget(job_id, cfg["budgetUsd"])
+            agent = runner.run_agent(self.store, job_id, budget_usd=budget, settings_path=settings_path,
                                      brief_path=brief_path, cwd=wt.path, claude_bin=self.claude_bin,
                                      timeout=self.agent_timeout, kill_grace=self.kill_grace)
             if self._stopping.is_set():
@@ -523,10 +541,24 @@ class Pipeline:
         self._emit_state(job_id, "landed", message=gh_error or STATE_MESSAGES["landed"], prUrl=pr_url,
                          issueUrl=issue_url, landMode=landed.mode, landReason=landed.reason)
 
+    def _job_budget(self, job_id, budget_usd):
+        """The job's total budget for the next attempt: budgetUsd, lowered so
+        the attempt cannot spend past the daily cap. Fails the job, without
+        spawning, when less than a cent of the cap is left."""
+        try:
+            cap = registry.load()["dailyCapUsd"]
+        except registry.RegistryError:
+            cap = registry.DEFAULT_DAILY_CAP_USD
+        left_today = cap - self.store.daily_spend()
+        if left_today < MIN_BUDGET_USD:
+            raise _JobFailed(DAILY_CAP_REACHED)
+        spent = self.store.get(job_id)["cost_usd"]
+        return min(float(budget_usd), spent + left_today)
+
     def _publish(self, repo, request, branch, base_branch, landed, hits):
         """Push the branch, open the issue (title, route, build sha only), then
         the draft PR that closes it. Returns (issue_url, pr_url)."""
-        gh = github.GitHub(repo, expected_repo=github_slug(repo), gh_bin=self.gh_bin)
+        gh = _github(repo, self.gh_bin)
         gh.push_branch(branch)
         issue_body = f"Route: {request.get('route') or '-'}\nBuild: {request.get('buildSha') or '-'}\n"
         issue_url = gh.create_issue(request["text"], issue_body)
@@ -539,7 +571,16 @@ class Pipeline:
             lines.append(f"Not landed in the dev checkout: {landed.reason}")
         if hits:
             lines += ["", "Risk paths:"] + [f"- `{h['path']}` ({h['rule']})" for h in hits[:20]]
-        pr_url = gh.create_draft_pr(branch, base_branch, request["text"], "\n".join(lines) + "\n")
+        try:
+            pr_url = gh.create_draft_pr(branch, base_branch, request["text"], "\n".join(lines) + "\n")
+        except (github.GitHubError, gitutil.GitError, ValueError) as exc:
+            # D12: no issue may stay open for a change without its PR.
+            try:
+                gh.close_issue(issue_url, "app-improve could not open the pull request for this "
+                                          "request, so the issue is closed.")
+            except (github.GitHubError, OSError) as close_exc:
+                self.log(f"could not close {issue_url}: {close_exc}")
+            raise exc
         return issue_url, pr_url
 
     # --- undo ---
@@ -586,11 +627,15 @@ class Pipeline:
                 return "failed", res.reason
             if res.land.mode != "dev-tree":
                 return "failed", f"the revert was not applied and is on local branch {res.land.branch}: {res.reason}"
+            if job["pr_url"]:
+                try:
+                    _github(repo, self.gh_bin).close_pr(job["pr_url"], comment=UNDO_PR_COMMENT)
+                except (github.GitHubError, OSError) as exc:
+                    return "done", f"reverted, but the draft PR could not be closed: {exc}"
             return "done", None
         if not job["pr_url"]:
             return "failed", "the job has no PR to close"
-        gh = github.GitHub(repo, expected_repo=github_slug(repo), gh_bin=self.gh_bin)
-        undo.undo_pr_review(gh, job["pr_url"], job["branch"])
+        undo.undo_pr_review(_github(repo, self.gh_bin), job["pr_url"], job["branch"])
         return "done", None
 
 

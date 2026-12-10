@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from conftest import LIB, git
+from conftest import LIB, commit_file, git
 from app_improve import checks, pipeline, queue, registry, server
 from app_improve.queue import JobStore
 
@@ -71,10 +71,15 @@ here = os.path.dirname(os.path.abspath(__file__))
 body = sys.stdin.read() if "-" in sys.argv else ""
 with open(os.path.join(here, "calls.jsonl"), "a") as fh:
     fh.write(json.dumps({{"argv": sys.argv[1:], "stdin": body}}) + "\n")
+fail = os.path.join(here, "fail.txt")
+if os.path.exists(fail) and " ".join(sys.argv[1:3]) == open(fail).read().strip():
+    print("gh: simulated failure", file=sys.stderr)
+    sys.exit(1)
+repo = "https://github.com/example-owner/" + os.path.basename(os.getcwd())
 if sys.argv[1:3] == ["issue", "create"]:
-    print("https://github.com/example-owner/example-app/issues/7")
+    print(repo + "/issues/7")
 elif sys.argv[1:3] == ["pr", "create"]:
-    print("https://github.com/example-owner/example-app/pull/8")
+    print(repo + "/pull/8")
 '''
 
 
@@ -122,12 +127,13 @@ def fake_gh(tmp_path, monkeypatch):
     d.mkdir()
     path = _script(d / "gh", FAKE_GH)
     monkeypatch.setenv("APP_IMPROVE_GH_BIN", str(path))
-    return types.SimpleNamespace(path=str(path), calls=lambda: _jsonl(d / "calls.jsonl"))
+    return types.SimpleNamespace(path=str(path), calls=lambda: _jsonl(d / "calls.jsonl"),
+                                 fail=lambda sub: (d / "fail.txt").write_text(sub))
 
 
 @pytest.fixture
 def make_app(make_repo, tmp_path):
-    def _make(app_id="example-app", land="pr-review", **cfg_over):
+    def _make(app_id="example-app", land="pr-review", on_github=True, **cfg_over):
         cfg = {"version": 1, "id": app_id, "modes": ["local"], "packageManager": "npm",
                "worktreeSetup": [[PY, "-c", "pass"]], "checks": [[PY, "check.py"]],
                "land": land, "budgetUsd": 3, **cfg_over}
@@ -137,7 +143,13 @@ def make_app(make_repo, tmp_path):
         })
         remote = tmp_path / f"{app_id}-remote.git"
         git(tmp_path, "init", "-q", "--bare", str(remote))
-        git(repo, "remote", "add", "origin", str(remote))
+        if on_github:
+            # origin is a GitHub URL; insteadOf sends pushes to the local bare repo.
+            url = f"https://github.com/example-owner/{app_id}.git"
+            git(repo, "remote", "add", "origin", url)
+            git(repo, "config", f"url.{remote}.insteadOf", url)
+        else:
+            git(repo, "remote", "add", "origin", str(remote))
         git(repo, "push", "-q", "origin", "main")
         registry.register(app_id, str(repo), ["http://localhost:5173"])
         return types.SimpleNamespace(id=app_id, repo=repo, remote=remote)
@@ -543,7 +555,7 @@ def wait_undo(d, job_id):
                     60, "undo")
 
 
-def test_undo_dev_tree(make_app, start_daemon):
+def test_undo_dev_tree(make_app, start_daemon, fake_gh):
     app = make_app(land="dev-tree")
     d = start_daemon()
     job_id = submit(d)
@@ -558,6 +570,30 @@ def test_undo_dev_tree(make_app, start_daemon):
     assert [e["status"] for e in events if e["type"] == "undo"] == ["running", "done"]
     assert events[-1]["terminal"]
     assert call(d, "POST", f"/requests/{job_id}/undo")[0] == 409
+    # The draft history PR is closed with a note.
+    close = [c["argv"] for c in fake_gh.calls() if c["argv"][:2] == ["pr", "close"]]
+    assert close == [["pr", "close", "https://github.com/example-owner/example-app/pull/8",
+                      "--comment", pipeline.UNDO_PR_COMMENT]]
+
+
+def test_undo_dev_tree_retry_after_conflict_is_cleared(make_app, start_daemon):
+    app = make_app(land="dev-tree")
+    d = start_daemon()
+    job_id = submit(d)
+    assert wait_done(d, job_id)["land_mode"] == "dev-tree"
+    commit_file(app.repo, "src/app.txt", "owner edit\n", "owner edit")
+    assert call(d, "POST", f"/requests/{job_id}/undo")[0] == 202
+    job = wait_undo(d, job_id)
+    assert job["undo_status"] == "failed" and "conflicts" in job["undo_reason"]
+    assert (app.repo / "src" / "app.txt").read_text() == "owner edit\n"
+    # The owner puts the job's text back; the second undo now applies.
+    commit_file(app.repo, "src/app.txt", "new\n", "owner restores")
+    assert call(d, "POST", f"/requests/{job_id}/undo")[0] == 202
+    wait_for(lambda: job_of(d, job_id)["undo_status"] != "running", 60, "second undo")
+    job = job_of(d, job_id)
+    assert job["undo_status"] == "done", job["undo_reason"]
+    assert (app.repo / "src" / "app.txt").read_text() == "old\n"
+    assert git(app.repo, "branch", "--list", f"app-improve/undo-{job_id}") == ""
 
 
 def test_undo_pr_review(make_app, start_daemon, fake_gh):
@@ -702,3 +738,78 @@ def test_landed_after_lists_later_landed_jobs_of_one_app():
     store.transition(store.create("example-app", {"text": "q"}, now=2000), "failed")
     assert [j["id"] for j in store.landed_after("example-app", 1000)] == [ids[1], ids[3]]
     store.close()
+
+
+# --- lead review fixes -------------------------------------------------------
+
+def test_pr_creation_failure_closes_the_issue(make_app, start_daemon, fake_gh):
+    make_app()
+    fake_gh.fail("pr create")
+    d = start_daemon()
+    job_id = submit(d)
+    job = wait_done(d, job_id)
+    assert job["state"] == "failed"
+    assert "GitHub step failed" in job["error"] and job["issue_url"] is None
+    argvs = [c["argv"] for c in fake_gh.calls()]
+    assert [a[:2] for a in argvs] == [["issue", "create"], ["pr", "create"], ["issue", "close"]]
+    close = argvs[2]
+    assert close[2] == "https://github.com/example-owner/example-app/issues/7"
+    assert close[close.index("--reason") + 1] == "not planned"
+    assert "could not open the pull request" in close[close.index("--comment") + 1]
+
+
+@pytest.mark.parametrize("url, slug", [
+    ("https://github.com/example-owner/example-app.git", "example-owner/example-app"),
+    ("https://github.com/example-owner/example-app", "example-owner/example-app"),
+    ("git@github.com:example-owner/example-app.git", "example-owner/example-app"),
+    ("ssh://git@github.com/example-owner/example-app.git", "example-owner/example-app"),
+    ("https://gitlab.com/example-owner/example-app.git", None),
+    ("https://github.com.example.invalid/example-owner/example-app.git", None),
+    ("/srv/git/example-app.git", None),
+])
+def test_github_slug_forms(make_repo, url, slug):
+    repo = make_repo()
+    git(repo, "remote", "add", "origin", url)
+    assert pipeline.github_slug(repo) == slug
+
+
+def test_origin_not_on_github_fails_at_setup(make_app, start_daemon, fake_claude, fake_gh):
+    make_app(on_github=False)
+    d = start_daemon()
+    job_id = submit(d)
+    job = wait_done(d, job_id)
+    assert job["state"] == "failed"
+    assert job["error"] == pipeline.NOT_GITHUB
+    assert job["worktree"] is None
+    assert fake_claude.calls() == [] and fake_gh.calls() == []
+
+
+def test_budget_is_lowered_to_what_is_left_of_the_daily_cap(make_app, start_daemon, fake_claude):
+    app = make_app()
+    registry.set_limits(daily_cap_usd=2.0)
+    d = start_daemon()
+    seeded = d.store.create(app.id, {"text": "earlier"})
+    d.store.add_cost(seeded, 1.5)
+    d.store.transition(seeded, "failed", error="seeded")
+    job_id = submit(d)
+    assert wait_done(d, job_id)["state"] == "landed"
+    argv = fake_claude.calls()[0]["argv"]
+    assert argv[argv.index("--max-budget-usd") + 1] == "0.50"
+
+
+def test_daily_cap_reached_at_run_time_fails_without_spawning(make_app, start_daemon, fake_claude):
+    make_app("app-one")
+    make_app("app-two")
+    registry.set_limits(daily_cap_usd=5.0)
+    fake_claude.configure(default={"write": {"src/app.txt": "new\n"}, "sleep": 1.0, "cost": 0.1})
+    d = start_daemon()
+    first = submit(d, "app-one")
+    second = submit(d, "app-two")  # waits behind the first: maxConcurrent is 1
+    wait_state(d, first, "running")
+    seeded = d.store.create("app-one", {"text": "spent elsewhere"})
+    d.store.add_cost(seeded, 5.0)
+    d.store.transition(seeded, "failed", error="seeded")
+    assert wait_done(d, first)["state"] == "landed"
+    job = wait_done(d, second)
+    assert job["state"] == "failed" and job["error"] == pipeline.DAILY_CAP_REACHED
+    assert len(fake_claude.calls()) == 1

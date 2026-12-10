@@ -21,7 +21,7 @@ Python 3 standard library only, under `lib/app_improve/`. Each file has one job:
 | `runner.py` | Run `claude -p` in its own process group with a reset env, timeout and budget |
 | `checks.py` | Job worktrees and branch names; setup and checks under `sandbox-exec` (macOS) or `bwrap` (Linux); the daemon-side commit of the agent's edits |
 | `land.py` | dev-tree land (fast-forward only, under a lock) or the pr-review branch |
-| `github.py` | Issue, draft PR, close PR, push and delete branch, through an injectable `gh` |
+| `github.py` | Open and close issues and draft PRs, push and delete branches, through an injectable `gh` |
 | `undo.py` | Revert a dev-tree land in a scratch worktree, or close a pr-review PR |
 | `recovery.py` | On daemon start, mark unfinished jobs `interrupted`, kill their processes, remove their worktrees |
 | `pipeline.py` | Intake limits, the worker, one job from worktree to draft PR, undo, and each job's event stream |
@@ -43,7 +43,9 @@ Field limits: `text` is required, up to 8 KiB. `route`, `selector` and `buildSha
 
 Each event is JSON with `seq`, `type` (`state` or `undo`), `state` or `status`, `message` and `terminal`. A landed event also carries `prUrl`, `issueUrl`, `landMode` and `landReason`.
 
-Jobs move through `queued`, `setup`, `running`, `checking`, `landing`, then `landed`, `failed` or `interrupted`. Red checks get one more agent run, with the check output and the budget left. A failed job opens no issue. A landed job pushes its branch, then opens an issue holding only the title, route and build sha, then a draft PR that closes it. The worker runs at most `maxConcurrent` jobs (default 1), and only one job per app at a time.
+Jobs move through `queued`, `setup`, `running`, `checking`, `landing`, then `landed`, `failed` or `interrupted`. Setup fails unless the checkout's `origin` is a GitHub URL (https or ssh). Red checks get one more agent run, with the check output and the budget left. Each agent run's budget is lowered to what is left of the daily cap. With less than a cent left, the job fails without starting the agent. The worker runs at most `maxConcurrent` jobs (default 1), and only one job per app at a time.
+
+A failed job leaves no open issue. A landed job pushes its branch, then opens an issue holding only the title, route and build sha, then a draft PR that closes it. If the PR cannot be opened, the daemon closes the issue as not planned. Undo of a dev-tree job reverts it and closes the draft PR. Undo of a pr-review job closes the PR and deletes the branch.
 
 At start, `serve()` resolves `claude`, `gh` and `git` to absolute paths and refuses to start if one is missing. It also refuses when another daemon answers on the socket, and removes a stale socket. It claims the socket before recovery, so a second daemon cannot interrupt the first one's jobs. On SIGTERM it stops accepting requests and interrupts each job: it kills the job's process group and removes its worktree. A job that is already landing gets 30 seconds to finish. The daemon writes one line per request to `<state dir>/daemon.log`.
 
