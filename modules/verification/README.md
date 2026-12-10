@@ -36,6 +36,9 @@ cp rules/verification.md .claude/rules/verification.md
 cp rules/config-change-detection.md .claude/rules/config-change-detection.md
 mkdir -p .claude/commands
 cp commands/verify-setup.md .claude/commands/verify-setup.md
+# The command reads its platform reference from the global lib path
+mkdir -p ~/.claude/lib
+cp lib/verify-setup-platforms.md ~/.claude/lib/verify-setup-platforms.md
 ```
 
 ## Files
