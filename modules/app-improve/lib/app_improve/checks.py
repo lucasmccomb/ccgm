@@ -379,10 +379,16 @@ def _real(path):
     return os.path.realpath(str(path))
 
 
-def sbpl_profile(worktree, tmpdir, home, network, extra_write=()):
-    """A sandbox-exec profile: no network (unless `network`), writes only in
-    the worktree, tmpdir, /dev and `extra_write`, no reads of home secrets,
-    and no way to open apps or send Apple events.
+def sbpl_profile(worktree, tmpdir, home, network, extra_write=(), state=None):
+    """A sandbox-exec profile: no network (unless `network`), no connects to
+    unix sockets ever (the daemon socket, docker.sock, ssh-agent), writes
+    only in the worktree, tmpdir, /dev and `extra_write`, nothing in the
+    app-improve state dir but the worktree, no reads of home secrets, and no
+    way to open apps or send Apple events.
+
+    SBPL applies the last matching rule, so each allow comes after the
+    broader deny it narrows, and the unix-socket deny follows any network
+    allow.
 
     It starts from `(allow default)` because npm and node need too much to
     start from deny-default; the explicit denies below carry the limits.
@@ -399,16 +405,47 @@ def sbpl_profile(worktree, tmpdir, home, network, extra_write=()):
     ]
     if not network:
         lines.append("(deny network*)")
+    lines.append("(deny network-outbound (remote unix-socket))")
     lines.append("(deny file-write*)")
     lines.append("(allow file-write* " + " ".join(f"(subpath {_q(p)})" for p in writable) + ' (subpath "/dev"))')
+    lines.append(f"(deny file-read* file-write* (subpath {_q(_real(state or state_dir()))}))")
+    lines.append(f"(allow file-read* file-write* (subpath {_q(_real(worktree))}))")
     home = _real(home)
     secrets = " ".join(f"(subpath {_q(os.path.join(home, s))})" for s in SECRET_PATHS)
     lines.append(f"(deny file-read* file-write* {secrets})")
     return "\n".join(lines) + "\n"
 
 
-def bwrap_argv(bwrap, argv, worktree, tmpdir, home, network, extra_write=()):
-    out = [bwrap, "--die-with-parent", "--unshare-pid", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+# Folders that hold unix sockets (or the daemon's state); each is replaced
+# by an empty tmpfs so no socket in it can be reached. Network unsharing
+# does not stop AF_UNIX connects to filesystem sockets.
+HIDDEN_DIRS = ("/run", "/var/run", "/tmp")
+
+
+def hidden_dirs(state=None):
+    """HIDDEN_DIRS, $XDG_RUNTIME_DIR and the state dir that exist as real
+    folders (not symlinks), minus any inside another one, parents first."""
+    cands = [*HIDDEN_DIRS, os.environ.get("XDG_RUNTIME_DIR"), str(state or state_dir())]
+    out = []
+    for c in cands:
+        if not c or os.path.islink(c) or not os.path.isdir(c):
+            continue
+        c = _real(c)
+        if any(c == o or _inside(c, o) for o in out):
+            continue
+        out = [o for o in out if not _inside(o, c)] + [c]
+    return sorted(out, key=len)
+
+
+def bwrap_argv(bwrap, argv, worktree, tmpdir, home, network, extra_write=(), state=None):
+    """bwrap with a read-only root, its own session, pid and IPC namespaces,
+    and tmpfs over every socket folder. The worktree, tmpdir and
+    `extra_write` are bound writable after the tmpfs mounts, so a worktree
+    under the state dir is visible again."""
+    out = [bwrap, "--die-with-parent", "--new-session", "--unshare-pid", "--unshare-ipc",
+           "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc"]
+    for d in hidden_dirs(state):
+        out += ["--tmpfs", d]
     for p in [str(worktree), str(tmpdir), *map(str, extra_write)]:
         out += ["--bind", p, p]
     for s in SECRET_PATHS:

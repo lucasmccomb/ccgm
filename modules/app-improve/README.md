@@ -66,6 +66,8 @@ Committed in the app repo. Commands are argv lists, never shell strings.
 
 Checks run with no network, writes only in the worktree and a private temp dir, and no reads of secret folders in the home directory. They also cannot run `open`, `osascript` or `osacompile`, or send Apple events. Setup gets the same limits plus network and package-cache writes so installs work. With no sandbox available, the command is refused.
 
+Neither setup nor checks can connect to a unix socket. Otherwise a script could submit a request to the daemon socket, or reach docker, an ssh agent or dbus. Network limits do not cover these sockets, so each sandbox blocks them itself. On macOS the profile denies outbound unix-socket connects. On Linux, bwrap mounts an empty tmpfs over `/run`, `/var/run`, `/tmp` and `$XDG_RUNTIME_DIR`, and runs in its own session and IPC namespace. Both sandboxes also hide the app-improve state dir, except the job's own worktree.
+
 The agent has no network either. Setup, which runs before the agent, is the only step with network. So in v1 an agent cannot add a dependency: the install never happens and the checks fail. A `package.json` change would go to pr-review anyway.
 
 The agent never commits. It leaves its edits in the worktree, and the daemon commits them after the checks pass. That commit runs outside the sandbox, with hooks off and a fixed `app-improve` author, and never stages `.env*` files or the job's copied env files.
