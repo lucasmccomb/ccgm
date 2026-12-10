@@ -27,15 +27,17 @@ ALLOWS:
 - ALLOW_MAIN_COMMIT=1 env var for emergencies
 - Not in a git repo → allow all
 
-Every rule runs on every segment of a chained command (lib/shell_segments.py,
-the lexer's split plus a coarse split):
-`echo hi && git commit ...` is checked like `git commit ...`. An escape hatch
+Every rule runs on every lexer segment of a chained command
+(lib/shell_segments.py): `echo hi && git commit ...` is checked like
+`git commit ...`. A violation in a piece only the quote-blind coarse split
+finds asks instead of blocking, since it may be quoted text. An escape hatch
 counts only from the environment or as a leading assignment of the segment it
 governs (`ALLOW_GIT_STASH=1 git stash`), never from text elsewhere in the chain.
 """
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import re
@@ -43,6 +45,7 @@ import shlex
 import stat
 import subprocess
 import sys
+from contextlib import redirect_stderr
 from pathlib import Path
 from typing import NamedTuple
 
@@ -367,6 +370,20 @@ def _git_out(args: list[str], cwd: str | None) -> str | None:
     return result.stdout if result.returncode == 0 else None
 
 
+# shlex is pure Python (seconds per megabyte); past this size a segment is
+# split on blanks instead, which keeps every hook call fast.
+_SHLEX_LIMIT = 16 * 1024
+
+
+def _tokens(segment: str) -> list[str]:
+    if len(segment) > _SHLEX_LIMIT:
+        return segment.split()
+    try:
+        return shlex.split(segment)
+    except ValueError:
+        return segment.split()
+
+
 def _parse_git_segment(
     segment: str, cwd: str | None, hatch_var: str = _DESTRUCTIVE_HATCH
 ):
@@ -374,10 +391,7 @@ def _parse_git_segment(
 
     `hatch` is True when the segment carries an inline `<hatch_var>=1` prefix.
     """
-    try:
-        tokens = shlex.split(segment)
-    except ValueError:
-        tokens = segment.split()
+    tokens = _tokens(segment)
     hatch = False
     while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
         if tokens[0] == f"{hatch_var}=1":
@@ -543,27 +557,31 @@ def _destructive_reason(sub: str, args: list[str], repo: str | None) -> str | No
     return None
 
 
-def check_destructive_git(command: str, cwd: str | None) -> None:
-    """Hard-block destructive git commands that would lose unsaved work."""
+def _destructive_segment(segment: str, cwd: str | None) -> None:
     if os.environ.get(_DESTRUCTIVE_HATCH) == "1":
         return
+    parsed = _parse_git_segment(segment, cwd)
+    if not parsed:
+        return
+    sub, args, repo, hatch = parsed
+    if hatch:
+        return
+    try:
+        reason = _destructive_reason(sub, args, repo)
+    except Exception:
+        return  # fail open
+    if reason:
+        deny(
+            f"Blocked: `{segment}` would destroy unsaved work: {reason}.\n"
+            "Commit (a WIP commit is fine) or push it first.\n\n"
+            f"If you really mean it: {_DESTRUCTIVE_HATCH}=1 <command>"
+        )
+
+
+def check_destructive_git(command: str, cwd: str | None) -> None:
+    """Hard-block destructive git commands that would lose unsaved work."""
     for segment in policy_segments(command)[0]:
-        parsed = _parse_git_segment(segment, cwd)
-        if not parsed:
-            continue
-        sub, args, repo, hatch = parsed
-        if hatch:
-            continue
-        try:
-            reason = _destructive_reason(sub, args, repo)
-        except Exception:
-            continue  # fail open
-        if reason:
-            deny(
-                f"Blocked: `{segment}` would destroy unsaved work: {reason}.\n"
-                "Commit (a WIP commit is fine) or push it first.\n\n"
-                f"If you really mean it: {_DESTRUCTIVE_HATCH}=1 <command>"
-            )
+        _destructive_segment(segment, cwd)
 
 
 # ─── Rule checks: stash, AI attribution, debug tags ──────────────────
@@ -813,49 +831,84 @@ def _check_commit_segment(segment: str, cwd: str | None) -> None:
             )
 
 
+def _git_rules_segment(segment: str, cwd: str | None) -> None:
+    try:
+        if not _env_hatch(_STASH_HATCH):
+            _check_stash_segment(segment, cwd)
+        _check_commit_segment(segment, cwd)
+    except SystemExit:
+        raise  # deny() exits 2
+    except Exception:
+        return  # fail open
+
+
 def check_git_rules(command: str, cwd: str | None) -> None:
     """Hard-block stash creation, AI attribution and committed debug tags."""
     for segment in policy_segments(command)[0]:
-        try:
-            if not _env_hatch(_STASH_HATCH):
-                _check_stash_segment(segment, cwd)
-            _check_commit_segment(segment, cwd)
-        except SystemExit:
-            raise  # deny() exits 2
-        except Exception:
-            continue  # fail open
+        _git_rules_segment(segment, cwd)
 
 
 _MAIN_HATCH = "ALLOW_MAIN_COMMIT"
 
 
+def _branch_rules_segment(segment: str, cwd: str | None) -> None:
+    parsed = _parse_git_segment(segment, cwd, _MAIN_HATCH)
+    if not parsed or parsed[0] not in ("commit", "push"):
+        return
+    sub, _, repo, hatch = parsed
+    if hatch:
+        print(
+            f"WARNING: inline {_MAIN_HATCH}=1 - skipping branch protections for `{segment}`",
+            file=sys.stderr,
+        )
+        return
+    branch = get_current_branch(repo)
+    if not branch:
+        return  # not in a git repo
+    if sub == "commit":
+        check_commit(segment, branch, repo)
+    else:
+        check_push(segment, branch, repo)
+
+
 def check_branch_rules(command: str, cwd: str | None) -> None:
     """Protected-branch and message rules for every commit and push segment."""
     for segment in policy_segments(command)[0]:
-        parsed = _parse_git_segment(segment, cwd, _MAIN_HATCH)
-        if not parsed or parsed[0] not in ("commit", "push"):
-            continue
-        sub, _, repo, hatch = parsed
-        if hatch:
-            print(
-                f"WARNING: inline {_MAIN_HATCH}=1 - skipping branch protections for `{segment}`",
-                file=sys.stderr,
-            )
-            continue
-        branch = get_current_branch(repo)
-        if not branch:
-            continue  # not in a git repo
-        if sub == "commit":
-            check_commit(segment, branch, repo)
-        else:
-            check_push(segment, branch, repo)
+        _branch_rules_segment(segment, cwd)
+
+
+def evaluate_segment(segment: str, cwd: str | None) -> None:
+    """Every rule on ONE segment, as given; a violation hard-blocks (exit 2).
+
+    The dispatcher calls this once per segment it already split.
+    """
+    _destructive_segment(segment, cwd)
+    _git_rules_segment(segment, cwd)
+    _branch_rules_segment(segment, cwd)
 
 
 def evaluate(command: str, cwd: str | None) -> None:
-    """Run every rule on every segment; a violation hard-blocks (exit 2)."""
-    check_destructive_git(command, cwd)
-    check_git_rules(command, cwd)
-    check_branch_rules(command, cwd)
+    """Every rule on every lexer segment of `command`; a violation hard-blocks.
+
+    A piece only the coarse split finds may be quoted text, so a violation
+    there asks (exit 0 with an ask decision) instead of blocking.
+    """
+    lexed, coarse_only, _ = policy_segments(command)
+    for segment in lexed:
+        evaluate_segment(segment, cwd)
+    for piece in coarse_only:
+        buf = io.StringIO()
+        try:
+            with redirect_stderr(buf):
+                evaluate_segment(piece, cwd)
+        except SystemExit as exc:
+            if exc.code == 2:
+                hook_utils.emit_decision(
+                    "ask",
+                    "Part of this command, read without its quoting, looks like a "
+                    "blocked command, so it is not auto-approved:\n" + buf.getvalue().strip(),
+                )
+                sys.exit(0)
 
 
 def main() -> None:

@@ -15,9 +15,9 @@ standalone hook scripts remain installed and individually runnable, so a
 deployment can revert by restoring the six PreToolUse:Bash entries.
 
 DECLARATIVE MANIFEST (priority order mirrors the legacy registration order).
-The command is split into segments (checks.bash_segments: the lexer's split
-plus a coarse split, so a lexer mistake only adds segments) and each segment
-check runs once per segment. A command the lexer cannot read with certainty
+The command is split once into segments (checks.bash_segments: the lexer's
+split, plus advisory pieces of a coarse split that can raise the verdict to
+ask at most) and each segment check runs once per segment. A command the lexer cannot read with certainty
 never auto-allows (ambiguity_check). Within a segment DECISION_RANK applies:
 hard_block > deny > allow > ask. Across segments the strictest verdict wins
 (CHAIN_RANK: hard_block > deny > ask > pass > allow), so a chain is allowed

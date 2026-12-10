@@ -48,6 +48,11 @@ so one allowed segment never approves the rest of a chain, and a chain is
 allowed only when every segment is. Checks marked `per_segment=False` (the
 advisory ones) run once on the whole envelope.
 
+A segmenter may mark a segment envelope ADVISORY_SEGMENT (a piece only a
+coarse safety split found). Such a segment can raise the chain to ask at
+most: its deny or hard_block becomes ask, its allow or pass counts for
+nothing, and it is skipped in bypass mode.
+
 The dispatcher does NOT replace hook_utils; it composes its primitives.
 redact_secrets-before-truncation, fcntl file locking, and bypass detection
 all continue to live in hook_utils and are reused unchanged.
@@ -79,6 +84,7 @@ __all__ = [
     "PASS",
     "DECISION_RANK",
     "CHAIN_RANK",
+    "ADVISORY_SEGMENT",
     "Result",
     "Check",
     "Manifest",
@@ -101,6 +107,9 @@ DECISION_RANK = {
     DENY: 3,
     HARD_BLOCK: 4,
 }
+
+# Envelope key a segmenter sets on a segment that may only prompt (ask).
+ADVISORY_SEGMENT = "advisory_segment"
 
 # Ranks segment verdicts against each other: the strictest segment wins, and
 # a segment no check approved (PASS) keeps the chain from being allowed.
@@ -253,6 +262,8 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
               other decisions settle the segment (later checks skipped).
            e. Otherwise keep the segment's strongest decision by
               DECISION_RANK (ties keep the earlier check).
+         An ADVISORY_SEGMENT is skipped in bypass mode; otherwise its
+         verdict is ask when it would deny or hard-block, else nothing.
       5. Run the whole-envelope checks (per_segment=False) once; a decisive
          result counts like one more segment.
       6. Emit the strictest segment verdict by CHAIN_RANK.
@@ -278,6 +289,9 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
     chain_reason = ""
 
     for unit in units:
+        advisory = bool(unit.get(ADVISORY_SEGMENT))
+        if advisory and bypass:
+            continue
         seg_decision, seg_reason = PASS, ""
         for check in manifest.ordered():
             if (segmented and not check.per_segment) or not runnable(check):
@@ -286,12 +300,20 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
             if result.decision == PASS:
                 continue
             if check.short_circuit:
-                if result.decision == HARD_BLOCK:
+                if result.decision == HARD_BLOCK and not advisory:
                     _emit_and_exit(result.decision, result.reason)
                 seg_decision, seg_reason = result.decision, result.reason
                 break
             if DECISION_RANK[result.decision] > DECISION_RANK[seg_decision]:
                 seg_decision, seg_reason = result.decision, result.reason
+        if advisory:
+            if CHAIN_RANK[seg_decision] < CHAIN_RANK[ASK]:
+                continue
+            seg_decision = ASK
+            seg_reason = (
+                "Part of this command, read without its quoting, looks like a "
+                "blocked command, so it is not auto-approved:\n" + seg_reason
+            )
         if _stricter(seg_decision, chain_decision):
             chain_decision, chain_reason = seg_decision, seg_reason
 

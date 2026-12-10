@@ -20,7 +20,8 @@ settings.partial.json registers them for PreToolUse:Bash:
                                    careful_check              (ask, NOT bypass-safe)
 
 The dispatcher hands each handler ONE command segment (bash_segments), so
-every rule judges every segment of a chain. Within a segment DECISION_RANK
+every rule judges every segment of a chain. Handlers judge that segment as
+given and never split it again. Within a segment DECISION_RANK
 applies (hard_block > deny > allow > ask); across segments the strictest
 verdict wins (hook_dispatcher.CHAIN_RANK), so one allowed segment never
 approves the chain (issue #1217).
@@ -64,6 +65,12 @@ def _load_hook(module_name: str, filename: str):
     return mod
 
 
+@functools.lru_cache(maxsize=None)
+def _settings() -> tuple:
+    """settings.json allow/deny patterns, read once per hook call."""
+    return _load_hook("aab", "auto-approve-bash.py").load_settings()
+
+
 def _command(data: dict) -> str:
     return data.get("tool_input", {}).get("command", "") or ""
 
@@ -71,16 +78,26 @@ def _command(data: dict) -> str:
 def bash_segments(data: dict) -> list:
     """One envelope per segment of a Bash command (the manifest segmenter).
 
-    The segments are the union of the lexer's split and a coarse split, so a
-    lexer mistake can only add segments to judge, never hide one.
+    The command is split once per hook call. The lexer's segments are judged
+    in full. The extra pieces of the coarse split are marked
+    ADVISORY_SEGMENT: they can raise the verdict to ask at most, so a lexer
+    mistake can never hide a command, and quoted text that only looks like
+    one never hard-blocks.
     """
     if data.get("tool_name", "") != "Bash":
         return [data]
     tool_input = data.get("tool_input") or {}
-    return [
-        {**data, "tool_input": {**tool_input, "command": segment}}
-        for segment in policy_segments(_command(data))[0]
-    ] or [data]
+    lexed, coarse_only, _ = policy_segments(_command(data))
+
+    def envelope(segment: str, advisory: bool) -> dict:
+        env = {**data, "tool_input": {**tool_input, "command": segment}}
+        if advisory:
+            env[hd.ADVISORY_SEGMENT] = True
+        return env
+
+    units = [envelope(seg, False) for seg in lexed]
+    units += [envelope(seg, True) for seg in coarse_only]
+    return units or [data]
 
 
 def ambiguity_check(data: dict) -> "hd.Result":
@@ -117,7 +134,7 @@ def git_workflow_check(data: dict) -> "hd.Result":
     buf = io.StringIO()
     try:
         with redirect_stderr(buf):
-            egw.evaluate(command, data.get("cwd"))
+            egw.evaluate_segment(command, data.get("cwd"))
     except SystemExit as exc:
         if exc.code == 2:
             return hd.Result(hd.HARD_BLOCK, buf.getvalue().rstrip("\n"))
@@ -138,7 +155,7 @@ def destructive_check(data: dict) -> "hd.Result":
     command = _command(data)
     if data.get("tool_name", "") != "Bash" or not command:
         return hd.Result()
-    label, reason = aab.check_destructive(command)
+    label, reason = aab.destructive_segment(command)
     if label:
         return hd.Result(hd.HARD_BLOCK, reason or "destructive command blocked")
     return hd.Result()
@@ -156,7 +173,7 @@ def force_branch_delete_check(data: dict) -> "hd.Result":
     command = _command(data)
     if data.get("tool_name", "") != "Bash" or not command:
         return hd.Result()
-    segment, reason = aab.check_force_branch_delete(command)
+    segment, reason = aab.force_delete_segment(command)
     if segment:
         return hd.Result(hd.HARD_BLOCK, reason or "force branch delete blocked")
     return hd.Result()
@@ -171,7 +188,7 @@ def smart_rules_check(data: dict) -> "hd.Result":
     command = _command(data)
     if data.get("tool_name", "") != "Bash" or not command:
         return hd.Result()
-    decision, reason = aab.check_smart_rules(command)
+    decision, reason = aab._smart_rule(command)
     if decision == "hard_block":
         return hd.Result(hd.HARD_BLOCK, reason or "destructive smart-rule matched")
     if decision == "allow":
@@ -189,8 +206,8 @@ def pattern_check(data: dict) -> "hd.Result":
     command = _command(data)
     if data.get("tool_name", "") != "Bash" or not command:
         return hd.Result()
-    allow_patterns, deny_patterns = aab.load_settings()
-    decision, reason = aab.check_pattern_decision(command, allow_patterns, deny_patterns)
+    allow_patterns, deny_patterns = _settings()
+    decision, reason = aab.segment_decision(command, allow_patterns, deny_patterns)
     if decision == "deny":
         return hd.Result(hd.DENY, reason or "")
     if decision == "allow":

@@ -7,7 +7,7 @@ Hard enforcement that no agent ever works directly on a repo's default branch (m
 Installs `branch-guard.py`, a PreToolUse hook wired (via settings.json merge) to Edit, MultiEdit, Write, NotebookEdit, the filesystem-MCP write tools, and Bash. While a repo's HEAD is on its default branch the hook hard-blocks (exit 2, survives bypass mode):
 
 - **File edits** whose target file lives inside that repo — keyed on the file's own repo (symlinks resolved), not the session cwd, so scratchpads and non-repo files are never affected
-- **Mutating git commands**: `git commit`, `git add`, `git stage`, `git apply` — every segment scanned (`&&`, `||`, `;`, `|`, `&`, newline, subshells, brace groups, `$()`, backticks), `git -C <path>` resolved against the repo it targets
+- **Mutating git commands**: `git commit`, `git add`, `git stage`, `git apply` — every segment scanned (`&&`, `||`, `;`, `|`, `&`, newline, subshells, brace groups, `$()`, backticks), `git -C <path>` resolved against the repo it targets. A piece that only a quote-blind safety split finds (it may be quoted text) asks instead of blocking.
 
 The denial message teaches the fix: `git fetch origin && git checkout -b {issue#}-{short-desc} origin/<default>` (e.g. `1217-add-login-form`).
 
@@ -17,7 +17,7 @@ Default-branch detection: `origin/HEAD` → `origin/main`/`origin/master` → (o
 
 | Exemption | Why |
 |-----------|-----|
-| `ALLOW_MAIN_COMMIT=1` (env, or a leading assignment of the same Bash segment: `ALLOW_MAIN_COMMIT=1 git commit ...`; text elsewhere in the command does not count) | Intentional main-only ops (appcast version bumps, release tagging). Same hatch as `enforce-git-workflow.py`. |
+| `ALLOW_MAIN_COMMIT=1` (env, or a leading assignment of the same Bash segment: `ALLOW_MAIN_COMMIT=1 git commit ...`, honored when the whole command parses without ambiguity; text elsewhere in the command does not count) | Intentional main-only ops (appcast version bumps, release tagging). Same hatch as `enforce-git-workflow.py`. |
 | In-progress rebase / merge / cherry-pick / revert / bisect | Conflict resolution needs edits + `git add` mid-operation. Detected via `$GIT_DIR` markers. |
 | Unborn HEAD (fresh `git init`) | A new repo's first commit legitimately lands on the default branch. |
 | No `origin` remote | Nothing to sync from — the loss scenario cannot occur. Scratch repos and local journals stay frictionless. (Origin present but unfetched is still guarded via the local fallback.) |

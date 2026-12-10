@@ -37,7 +37,7 @@ sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 # Fallback for a checkout run in place: the module's own lib directory.
 sys.path.append(str(Path(__file__).resolve().parent.parent / "lib"))
 import hook_utils  # noqa: E402
-from shell_segments import leading_assignments, policy_segments, segment_command  # noqa: E402
+from shell_segments import leading_assignments, policy_segments  # noqa: E402
 
 # Settings file locations in precedence order (highest first)
 SETTINGS_FILES = [
@@ -107,8 +107,8 @@ def pattern_matches_command(pattern: str, command: str) -> bool:
 
 
 def split_command_segments(command: str) -> list[str]:
-    """The segments policy checks judge: the lexer's split plus a coarse
-    split (lib/shell_segments.policy_segments)."""
+    """The lexer's segments of `command` (lib/shell_segments). Deny and hard
+    blocks are decided on these; coarse-only pieces can only prompt."""
     return policy_segments(command)[0]
 
 
@@ -144,6 +144,19 @@ _DESTRUCTIVE_PATTERNS: list[tuple[str, "re.Pattern[str]"]] = [
 ]
 
 
+def destructive_segment(segment: str) -> tuple[str | None, str | None]:
+    """(label, reason) if ONE segment is a curated destructive shape."""
+    for label, regex in _DESTRUCTIVE_PATTERNS:
+        if regex.search(segment):
+            return (
+                label,
+                f"Refusing destructive command ({label}): {segment!r}. "
+                "This is hard-blocked even in bypass-permission mode. "
+                "If this is intentional, run it manually outside Claude Code.",
+            )
+    return (None, None)
+
+
 def check_destructive(command: str) -> tuple[str | None, str | None]:
     """
     Detect curated destructive command shapes in any segment of `command`.
@@ -157,14 +170,9 @@ def check_destructive(command: str) -> tuple[str | None, str | None]:
     Returns (label, reason) on the first destructive segment, else (None, None).
     """
     for segment in split_command_segments(command):
-        for label, regex in _DESTRUCTIVE_PATTERNS:
-            if regex.search(segment):
-                return (
-                    label,
-                    f"Refusing destructive command ({label}): {segment!r}. "
-                    "This is hard-blocked even in bypass-permission mode. "
-                    "If this is intentional, run it manually outside Claude Code.",
-                )
+        label, reason = destructive_segment(segment)
+        if label:
+            return (label, reason)
     return (None, None)
 
 
@@ -248,40 +256,46 @@ def check_force_branch_delete(command: str) -> tuple[str | None, str | None]:
     Returns (segment, reason) on the first force-delete segment, else
     (None, None).
     """
+    for segment in split_command_segments(command):
+        found, reason = force_delete_segment(segment)
+        if found:
+            return (found, reason)
+    return (None, None)
+
+
+def force_delete_segment(segment: str) -> tuple[str | None, str | None]:
+    """(segment, reason) if ONE segment force-deletes a branch without the hatch."""
     if os.environ.get(_FORCE_DELETE_HATCH, "").strip().lower() in _TRUTHY:
         return (None, None)
-
-    for segment in split_command_segments(command):
-        if not is_force_branch_delete(segment):
-            continue
-        hatch = leading_assignments(segment).get(_FORCE_DELETE_HATCH, "")
-        if hatch.strip().lower() in _TRUTHY:
-            continue
-        return (
-            segment,
-            f"Force-deleting a branch is blocked. ONLY this segment is at fault: {segment!r}\n"
-            "Every other segment of your command is permitted — `git worktree remove` and "
-            "`git worktree prune` are both on the allow list. Re-run them without this segment "
-            "and they will succeed.\n"
-            "\n"
-            "`git branch -D` can discard commits that exist nowhere else, so it is never "
-            "permitted ad hoc. Use the janitor, which deletes a branch only after verifying "
-            "the default branch already contains its work (merged OR squash-merged):\n"
-            "\n"
-            "  # tear down one worktree: remove it, prune, delete its branch if absorbed\n"
-            "  bash ~/.claude/lib/worktree-sweep.sh --worktree <path-to-worktree>\n"
-            "\n"
-            "  # worktree already gone? sweep leftover absorbed branches\n"
-            "  bash ~/.claude/lib/worktree-sweep.sh --merged-branches\n"
-            "\n"
-            "(That script ships with the git-worktrees module. If it is not installed, "
-            "`git branch -d` still deletes a normally-merged branch; a squash-merged one "
-            "needs the hatch below.)\n"
-            "\n"
-            "If the branch is genuinely unmerged and you intend to discard its commits, say so "
-            f"explicitly: `{_FORCE_DELETE_HATCH}=1 git branch -D <branch>`.",
-        )
-    return (None, None)
+    if not is_force_branch_delete(segment):
+        return (None, None)
+    hatch = leading_assignments(segment).get(_FORCE_DELETE_HATCH, "")
+    if hatch.strip().lower() in _TRUTHY:
+        return (None, None)
+    return (
+        segment,
+        f"Force-deleting a branch is blocked. ONLY this segment is at fault: {segment!r}\n"
+        "Every other segment of your command is permitted — `git worktree remove` and "
+        "`git worktree prune` are both on the allow list. Re-run them without this segment "
+        "and they will succeed.\n"
+        "\n"
+        "`git branch -D` can discard commits that exist nowhere else, so it is never "
+        "permitted ad hoc. Use the janitor, which deletes a branch only after verifying "
+        "the default branch already contains its work (merged OR squash-merged):\n"
+        "\n"
+        "  # tear down one worktree: remove it, prune, delete its branch if absorbed\n"
+        "  bash ~/.claude/lib/worktree-sweep.sh --worktree <path-to-worktree>\n"
+        "\n"
+        "  # worktree already gone? sweep leftover absorbed branches\n"
+        "  bash ~/.claude/lib/worktree-sweep.sh --merged-branches\n"
+        "\n"
+        "(That script ships with the git-worktrees module. If it is not installed, "
+        "`git branch -d` still deletes a normally-merged branch; a squash-merged one "
+        "needs the hatch below.)\n"
+        "\n"
+        "If the branch is genuinely unmerged and you intend to discard its commits, say so "
+        f"explicitly: `{_FORCE_DELETE_HATCH}=1 git branch -D <branch>`.",
+    )
 
 
 def _reset_hard_target(segment: str) -> str | None:
@@ -384,6 +398,29 @@ def check_pattern_decision(command: str, allow_patterns: list[str], deny_pattern
     ])
 
 
+def coarse_finding(
+    pieces: list[str], allow_patterns: list[str], deny_patterns: list[str]
+) -> str | None:
+    """Reason to prompt when a coarse-only piece would deny or hard-block.
+
+    Such a piece comes from a split that ignores quoting, so it may be quoted
+    text: it prompts, never blocks.
+    """
+    for piece in pieces:
+        for found, reason in (
+            destructive_segment(piece),
+            force_delete_segment(piece),
+            _smart_rule(piece),
+            segment_decision(piece, allow_patterns, deny_patterns),
+        ):
+            if found and found != "allow":
+                return (
+                    "Part of this command, read without its quoting, looks like a "
+                    f"blocked command, so it is not auto-approved:\n{reason}"
+                )
+    return None
+
+
 def main() -> None:
     input_data = hook_utils.read_hook_input()
 
@@ -398,34 +435,24 @@ def main() -> None:
     if not command:
         sys.exit(0)
 
-    # 1. Curated destructive set runs first and OUTSIDE the bypass
-    #    short-circuit so whole-disk / root destruction hard-blocks even in
-    #    bypass mode. Checked per-segment so chaining cannot hide it.
-    destructive_label, destructive_reason = check_destructive(command)
-    if destructive_label:
-        hook_utils.hard_block(destructive_reason or "destructive command blocked")
+    lexed, coarse_only, ambiguous = policy_segments(command)
 
-    # 2. Force branch-delete runs OUTSIDE the bypass short-circuit too. In
-    #    bypass mode the pattern check below never runs, so this is the only
-    #    place an actionable reason can reach the agent (issue #907).
-    fbd_segment, fbd_reason = check_force_branch_delete(command)
-    if fbd_segment:
-        hook_utils.hard_block(fbd_reason or "force branch delete blocked")
-
-    # 3. Smart-rules run next, also OUTSIDE the bypass short-circuit so the
-    #    destructive-reset hard-blocks even in bypass mode. A reset-to-remote
-    #    allow approves only its own segment, and a command the lexer cannot
-    #    read with certainty is never allowed.
-    segments = split_command_segments(command)
-    ambiguous = segment_command(command)[1]
-    smart = [_smart_rule(seg) for seg in segments]
+    # 1. Hard blocks run first and OUTSIDE the bypass short-circuit, per
+    #    lexer segment, so chaining cannot hide them: the curated destructive
+    #    set, force branch-delete (the only place its actionable reason can
+    #    reach the agent in bypass mode, issue #907), and the destructive
+    #    git reset smart-rule.
+    for segment in lexed:
+        for found, reason in (destructive_segment(segment), force_delete_segment(segment)):
+            if found:
+                hook_utils.hard_block(reason or "destructive command blocked")
+    smart = [_smart_rule(seg) for seg in lexed]
     for smart_decision, smart_reason in smart:
         if smart_decision == "hard_block":
             hook_utils.hard_block(smart_reason or "destructive smart-rule matched")
 
-    # 4. Bypass mode: skip pattern matching. The session has opted out
-    #    of permission noise, and smart-rule hard-blocks have already
-    #    fired for the genuinely dangerous cases.
+    # 2. Bypass mode: skip pattern matching. A reset-to-remote allow approves
+    #    only its own segment, and an ambiguous command is never allowed.
     if hook_utils.is_bypass_mode(input_data):
         decision, reason = chain_decision(
             [(d, r) if d == "allow" else (None, None) for d, r in smart]
@@ -434,19 +461,26 @@ def main() -> None:
             hook_utils.emit_decision(decision, reason or "")
         sys.exit(0)
 
-    # 5. Pattern matching against settings.json allow/deny lists, per segment.
+    # 3. Pattern matching against settings.json allow/deny lists, per segment.
     allow_patterns, deny_patterns = load_settings()
     decision, reason = chain_decision([
         (d, r) if d == "allow" else segment_decision(seg, allow_patterns, deny_patterns)
-        for seg, (d, r) in zip(segments, smart)
+        for seg, (d, r) in zip(lexed, smart)
     ])
     if decision == "allow" and ambiguous:
         decision = None
+
+    # 4. Pieces only the coarse split sees can raise the verdict to ask.
+    if decision != "deny":
+        finding = coarse_finding(coarse_only, allow_patterns, deny_patterns)
+        if finding:
+            decision, reason = "ask", finding
 
     if decision:
         hook_utils.emit_decision(decision, reason or "")
 
     sys.exit(0)
+
 
 if __name__ == "__main__":
     main()
