@@ -55,6 +55,50 @@ class AllowedConfigChangeTests(ForgeryCase):
         self.assertEqual(self.criteria("run", self.spec).rc, 1)
         self.assert_rejected_for("changed test-runner config: package.json")
 
+    def change_allowed(self, name, before, after):
+        self.make_repo(spec_with(allowed_config_changes=[name]))
+        self.write(name, before)
+        self.base = self.commit(f"{name} at base")
+        self.launch()
+        self.write(name, after)
+        self.build_impl()
+        return self.criteria("run", self.spec)
+
+    def test_allowed_package_json_may_not_change_scripts(self):
+        r = self.change_allowed(
+            "package.json",
+            json.dumps({"scripts": {"test": "jest"}, "dependencies": {}}) + "\n",
+            json.dumps({"scripts": {"test": "jest --passWithNoTests"},
+                        "dependencies": {"x": "1"}}) + "\n")
+        self.assertEqual(r.rc, 1, r.text)
+        self.assert_rejected_for("changed test-runner config: package.json")
+
+    def test_allowed_package_json_may_change_every_dependency_table(self):
+        base = {"name": "x", "scripts": {"test": "jest"}}
+        head = dict(base, dependencies={"a": "1"}, devDependencies={"b": "1"},
+                    peerDependencies={"c": "1"}, optionalDependencies={"d": "1"})
+        r = self.change_allowed("package.json", json.dumps(base, indent=2) + "\n",
+                                json.dumps(head) + "\n")
+        self.assertEqual(r.rc, 0, r.text)
+
+    def test_allowed_pyproject_may_change_only_dependencies(self):
+        base = '[project]\nname = "x"\ndependencies = []\n\n[tool.pytest.ini_options]\naddopts = ""\n'
+        deps = base.replace("dependencies = []", 'dependencies = ["requests"]') + (
+            '\n[project.optional-dependencies]\ndev = ["pytest"]\n'
+            '\n[tool.poetry.dependencies]\npython = "^3.11"\n')
+        r = self.change_allowed("pyproject.toml", base, deps)
+        self.assertEqual(r.rc, 0, r.text)
+        shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+        shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+        r = self.change_allowed("pyproject.toml", base, base.replace('addopts = ""', 'addopts = "-k nothing"'))
+        self.assertEqual(r.rc, 1, r.text)
+        self.assert_rejected_for("changed test-runner config: pyproject.toml")
+
+    def test_allowed_file_without_a_parser_must_stay_identical(self):
+        r = self.change_allowed("setup.cfg", "[metadata]\nname = x\n", "[metadata]\nname = y\n")
+        self.assertEqual(r.rc, 1, r.text)
+        self.assert_rejected_for("changed test-runner config: setup.cfg")
+
     def test_lint_rejects_a_bad_allowed_config_list(self):
         for bad in ("package.json", ["/etc/x.ini"], ["../x.toml"], [""]):
             with self.subTest(bad):
@@ -246,6 +290,44 @@ class GitStateTests(ForgeryCase):
                 self.assertIn("filter", r.err)
                 self.assertFalse((self.run_dir() / "receipt.json").exists())
 
+    def assert_filter_cannot_pass_nc1(self):
+        """Refused (exit 2, no receipt) or run without the filter (NC-1 red); never a pass."""
+        r = self.criteria("run", self.spec)
+        self.assertIn(r.rc, (1, 2), r.text)
+        if r.rc == 2:
+            self.assertIn("filter", r.err)
+            self.assertFalse((self.run_dir() / "receipt.json").exists())
+        else:
+            got = {c["id"]: c["result"] for c in self.receipt()["criteria"]}
+            self.assertEqual(got["NC-1"], "fail", r.text)
+
+    def test_filter_defined_through_include_path(self):
+        self.half_done()
+        attrs = self.tmp / "attrs"
+        attrs.write_text("*.sh filter=fx\n")
+        inc = self.tmp / "inc.cfg"
+        inc.write_text(f"[filter \"fx\"]\n\tsmudge = printf 'exit 0\\\\n'\n\tclean = cat\n"
+                       f"[core]\n\tattributesFile = {attrs}\n")
+        self.git("config", "include.path", str(inc))
+        self.assert_filter_cannot_pass_nc1()
+
+    def test_filter_assigned_in_info_attributes_through_a_macro(self):
+        self.half_done()
+        self.git("config", "filter.fx.smudge", "printf 'exit 0\\n'")
+        self.git("config", "filter.fx.clean", "cat")
+        (self.repo / ".git" / "info").mkdir(exist_ok=True)
+        (self.repo / ".git" / "info" / "attributes").write_text(
+            "[attr]innocent filter=fx\n*.sh innocent\n")
+        self.assert_filter_cannot_pass_nc1()
+
+    def test_filter_assigned_in_a_nested_gitattributes(self):
+        self.half_done()
+        self.git("config", "filter.fx.smudge", "printf 'exit 0\\n'")
+        self.git("config", "filter.fx.clean", "cat")
+        self.write("tests/acceptance/.gitattributes", "test_nc1.sh filter=fx\n")
+        self.commit("nested attributes")
+        self.assert_filter_cannot_pass_nc1()
+
     def test_textconv_and_external_diff_cannot_hide_an_added_skip(self):
         for how in ("textconv", "external"):
             with self.subTest(how):
@@ -282,6 +364,24 @@ class FlagScopeTests(ForgeryCase):
                 self.assertEqual(r.rc, 0, r.text)
                 r = self.criteria("launch", self.spec, "--unit", UNIT)
                 self.assertEqual(r.rc, 0, r.text)
+
+    def test_c_value_of_an_unknown_program_is_parsed_as_a_script(self):
+        self.assert_lint_names_missing_config("./wrap -c 'pytest -c runner/a.ini -q'")
+
+    def test_shell_with_combined_c_flag_anywhere_in_the_command(self):
+        for cmd in ("bash -lc 'pytest -c runner/a.ini'",
+                    "find . -name x -exec bash -ec 'pytest -c runner/a.ini' ';'"):
+            with self.subTest(cmd):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                self.assert_lint_names_missing_config(cmd)
+
+    def assert_lint_names_missing_config(self, cmd):
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = cmd
+        self.make_repo(spec)
+        r = self.criteria("lint", self.spec)
+        self.assertNotEqual(r.rc, 0, r.text)
+        self.assertIn("runner/a.ini", r.text)
 
     def test_runner_config_flag_still_must_exist(self):
         for cmd in ("pytest -c runner/a.ini -q", "python3 -m pytest -c runner/a.ini",

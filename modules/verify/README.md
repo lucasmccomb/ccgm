@@ -39,7 +39,7 @@ A criterion passes when its command exits with `expect_exit`. A `kind: negative`
 Two optional fields serve projects with installed dependencies:
 
 - `setup`: a command that `run` and `red-proof` run in the fresh worktree before the criteria, such as `npm ci` or `uv sync --frozen`. A committed lockfile keeps it reproducible. Its output goes in `logs/setup.log`, hashed in the receipt, and the checker requires its exit to be 0.
-- `allowed_config_changes`: repo-relative runner-config files the branch may change, such as `package.json` for a unit that adds a dependency. A listed file is not weakening, though added skip markers in it still are.
+- `allowed_config_changes`: repo-relative runner-config files whose dependency tables the branch may change. Two formats are parsed and compared with those tables removed. In `package.json` these are `dependencies`, `devDependencies`, `peerDependencies` and `optionalDependencies`. In `pyproject.toml` they are `[project].dependencies`, `[project.optional-dependencies]` and `[tool.poetry.dependencies]`. Any other difference, such as a changed `scripts.test`, is still weakening. Any other listed file must stay byte-identical, and lint warns about it.
 
 Both come from the spec at the launch base only. A branch that adds them to its own spec only changes the protected spec file.
 
@@ -49,7 +49,8 @@ How lint reads a flag value depends on the program it belongs to:
 
 - **A test runner** (`pytest`, `python -m pytest`, `jest`, `vitest`, `mocha`, `ava`, `karma`, also behind `npx`, `pnpm`, `yarn`, `uv run` and the like): a `-c`, `--config-file`, `--rootdir` or `--confcutdir` path must exist at HEAD, or lint and launch fail. A `-p` module protects its `.py` file and package directory and may be an installed plugin.
 - **A shell** (`sh`, `bash`, `zsh`, `dash`, `ksh`): a `-c` value is protected as a path and parsed as a nested script; one with spaces or shell characters need not exist. Its other flags go to the script it runs and read as a runner's do.
-- **Any other program** (`grep -c`, `cut -c`, `head -c`, `python -c`): the value is protected as a path but need not exist and is never parsed as a script.
+- **Any other program** (`grep -c`, `cut -c`, `head -c`, `python -c`, `./wrap -c`): the value is protected as a path but need not exist. A `-c` value is also parsed as a nested script, since the program may hand it to a shell.
+- **A shell anywhere in the command**, as in `find . -exec bash -ec '...'` or `bash -lc '...'`: the script after its `-c` is parsed as a nested script. The `-c` may be combined with other one-letter options.
 
 ## What `run` refuses
 
@@ -57,9 +58,9 @@ How lint reads a flag value depends on the program it belongs to:
 
 - **Uncommitted changes to tracked files.** Anything `git status --porcelain --untracked-files=no` lists. Untracked and ignored files, such as `node_modules/` or `.venv/`, are fine: the fresh worktree never sees them.
 - **Hidden index entries.** A tracked file flagged skip-worktree or assume-unchanged, as `git ls-files -v` shows. Either flag hides a local edit from `git status`.
-- **A git filter driver.** A `filter.*` driver in the repo's local config, or a `filter=` assignment in `.git/info/attributes` or in any `.gitattributes` at HEAD. A smudge filter would rewrite the fresh worktree on checkout. `red-proof` refuses the same way at the base.
+- **A filter attribute.** `git check-attr filter` reports a filter for any file at HEAD, from a `.gitattributes` at any depth, `.git/info/attributes` or a macro. A smudge filter would rewrite the fresh worktree on checkout. `red-proof` refuses the same way at the base.
 
-Every git call the kit makes, the worktree checkout included, runs with `--no-replace-objects`, `GIT_NO_REPLACE_OBJECTS=1` and `core.hooksPath=/dev/null`, and every diff with `--no-ext-diff` and `--no-textconv`. So replace refs, hooks, external diff programs and textconv drivers in local config cannot change what runs or what the weakening scan sees.
+Every git call the kit makes, the worktree checkout included, runs under a clean config environment. That means `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_CONFIG_NOSYSTEM=1`, no `GIT_CONFIG_COUNT` or `GIT_CONFIG_PARAMETERS`, and `core.attributesFile=/dev/null`. It also uses `--no-replace-objects`, `GIT_NO_REPLACE_OBJECTS=1` and `core.hooksPath=/dev/null`. Every diff runs with `--no-ext-diff` and `--no-textconv`. So replace refs, hooks, external diff programs, textconv drivers and attribute files outside the repo cannot change what runs or what the weakening scan sees.
 
 `run` also removes variables that change what a runner selects or loads from the environment of the setup and the criteria: `PYTEST_*` (`PYTEST_PLUGINS` included), `UNITTEST_*`, `JEST_*`, `VITEST_*`, `MOCHA_*`, `NODE_OPTIONS`, `NODE_PATH`, `PYTHONPATH`, `PYTHONSTARTUP`, `PYTHONINSPECT`, `PYTHONWARNINGS`, `PYTHONUSERBASE`, `PYTHONHOME`, `PYTHONPYCACHEPREFIX`, `PYTHONEXECUTABLE`, `BASH_ENV` and `ENV`. It records their names in `env_cleared`. It then sets `PYTHONNOUSERSITE=1`, so a `.pth` file in the user's own site directory does not load, plus `PYTHONDONTWRITEBYTECODE=1` and `PYTEST_ADDOPTS=-p no:cacheprovider`. These are recorded in `env_set`. A spec that needs one of the cleared variables sets it inside its own command, where the protected spec covers it.
 

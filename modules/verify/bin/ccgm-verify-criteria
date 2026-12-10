@@ -94,13 +94,21 @@ def run_dir(unit):
 # what a checkout and a diff see, and a post-checkout hook runs inside the
 # fresh worktree. Both are off for every git call.
 GIT = ["git", "--no-replace-objects", "-c", "core.quotePath=false",
-       "-c", "core.hooksPath=/dev/null"]
+       "-c", "core.hooksPath=/dev/null", "-c", "core.attributesFile=/dev/null"]
 # Diffs ignore external diff programs and textconv drivers from local config.
 DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
 
 
 def git_env():
-    return {**os.environ, "GIT_NO_REPLACE_OBJECTS": "1"}
+    """Environment for every git call: no global, system or injected config.
+
+    Only the repo's own config applies, and the checks below do not trust it
+    for anything that changes file content."""
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG")
+           and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))}
+    env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_NO_REPLACE_OBJECTS="1")
+    return env
 
 
 def git(*args, cwd=None, check=True):
@@ -110,13 +118,13 @@ def git(*args, cwd=None, check=True):
     return p.stdout.strip() if p.returncode == 0 else None
 
 
-def git_raw(*args, cwd=None):
+def git_raw(*args, cwd=None, stdin=None):
     """Like git(), but keeps the output unstripped for -z (NUL-separated) parsing.
 
     Every path-listing call uses -z: without it git C-quotes paths holding
     non-ASCII bytes, quotes or control characters, and a quoted name slips
     past the protected-path and test-file matching."""
-    p = subprocess.run([*GIT, *args], cwd=cwd, capture_output=True, env=git_env())
+    p = subprocess.run([*GIT, *args], cwd=cwd, capture_output=True, env=git_env(), input=stdin)
     if p.returncode != 0:
         raise Usage(f"git {' '.join(args)} failed: {p.stderr.decode(errors='replace').strip()}")
     return p.stdout.decode("utf-8", errors="surrogateescape")
@@ -266,7 +274,12 @@ def lint_errors(spec):
 def lint_warnings(spec):
     if not isinstance(spec, dict) or not isinstance(spec.get("criteria"), list):
         return []
-    return [f"{c.get('id')}: rubric-only criterion stays incomplete, so the receipt cannot "
+    allowed = spec.get("allowed_config_changes")
+    unparsed = [f"allowed_config_changes: {a} has no parsed comparison (only "
+                f"{' and '.join(ALLOWED_KEYS)}), so any change to it still counts as weakening"
+                for a in (allowed if isinstance(allowed, list) else [])
+                if isinstance(a, str) and a.rsplit("/", 1)[-1].lower() not in ALLOWED_KEYS]
+    return unparsed + [f"{c.get('id')}: rubric-only criterion stays incomplete, so the receipt cannot "
             "verify until judge verdicts are wired in"
             for c in spec["criteria"] if isinstance(c, dict) and "verify" not in c and "rubric" in c]
 
@@ -280,7 +293,8 @@ def lint_warnings(spec):
 #    may be an installed plugin and need not);
 #  - any other program (grep -c, cut -c, head -c, python -c): the value is
 #    protected as a path in case the program is a runner wrapper, but it need
-#    not exist and is never parsed as a script.
+#    not exist; a -c value is also parsed as a nested script, since the
+#    program may be a wrapper that hands it to a shell.
 # SCRIPT_CHARS only decides whether a shell -c value must exist: a script
 # never does, and an absent protected path that a builder adds still shows
 # in the protected diff.
@@ -294,6 +308,7 @@ LAUNCHERS = {"env", "exec", "command", "nice", "time", "timeout", "npx", "pnpx",
              "pnpm", "yarn", "npm", "bun", "uv", "poetry", "pipenv", "hatch"}
 LAUNCHER_VERBS = {"exec", "run", "x", "dlx"}
 SEPARATORS = set("();<>|&")
+SHELL_C = re.compile(r"^-[A-Za-z]*c[A-Za-z]*$")
 
 
 def split_cmd(cmd):
@@ -394,8 +409,20 @@ def scan_segment(words, add, nested):
         if value is None:
             continue
         add(value, flag, kind)
-        if flag == "-c" and kind == "shell":
-            nested.append(value)
+        if flag == "-c" and kind != "runner":
+            nested.append(value)  # a shell script, or maybe one behind an unknown wrapper
+    # A shell anywhere in the words (find -exec bash -ec '...', xargs sh -c
+    # '...'), with -c alone or combined with other one-letter options.
+    for i, w in enumerate(words):
+        if w.rsplit("/", 1)[-1] not in SHELLS:
+            continue
+        j = i + 1
+        while j + 1 < len(words) and words[j].startswith("-") and words[j] != "--":
+            if SHELL_C.match(words[j]) and words[j] != "-c":
+                add(words[j + 1], "-c", "shell")
+                nested.append(words[j + 1])
+                break
+            j += 1
 
 
 def missing_named_paths(root, rev, spec):
@@ -505,12 +532,77 @@ def is_test_file(path):
     return bool(TEST_DIRS.intersection(dirs)) or bool(TEST_NAME.match(parts[-1]))
 
 
+# Keys a dependency change may touch in an allowed config file. Formats with a
+# parser here: package.json (JSON) and pyproject.toml (TOML). Any other
+# allowed file must stay byte-identical, so listing it changes nothing.
+ALLOWED_KEYS = {
+    "package.json": [("dependencies",), ("devDependencies",), ("peerDependencies",),
+                     ("optionalDependencies",)],
+    "pyproject.toml": [("project", "dependencies"), ("project", "optional-dependencies"),
+                       ("tool", "poetry", "dependencies")],
+}
+
+
+def show_blob(root, rev, path):
+    """The bytes of path at rev, or None when it does not exist there."""
+    p = subprocess.run([*GIT, "cat-file", "blob", f"{rev}:{path}"], cwd=root,
+                       capture_output=True, env=git_env())
+    return p.stdout if p.returncode == 0 else None
+
+
+def parse_config(name, data):
+    """The parsed file, {} when absent, or None when it does not parse."""
+    if data is None:
+        return {}
+    try:
+        if name == "package.json":
+            value = json.loads(data)
+        else:
+            import tomllib  # Python 3.11+; without it the file must stay identical
+            value = tomllib.loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, ImportError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def without_keys(doc, key_paths):
+    doc = json.loads(json.dumps(doc, default=str))  # deep copy; TOML dates become strings
+    for keys in key_paths:
+        chain = [doc]
+        for k in keys[:-1]:
+            node = chain[-1].get(k) if isinstance(chain[-1], dict) else None
+            if not isinstance(node, dict):
+                break
+            chain.append(node)
+        else:
+            chain[-1].pop(keys[-1], None)
+            # Drop tables the removal left empty, so adding [tool.poetry.dependencies]
+            # alone does not leave a stray empty [tool.poetry] behind.
+            for parent, k in zip(reversed(chain[:-1]), reversed(keys[:-1])):
+                if parent.get(k) == {}:
+                    parent.pop(k)
+    return doc
+
+
+def allowed_change_only(root, base, head, path):
+    """True when path changed only where ALLOWED_KEYS lets a dependency change."""
+    name = path.rsplit("/", 1)[-1].lower()
+    before, after = show_blob(root, base, path), show_blob(root, head, path)
+    if name not in ALLOWED_KEYS:
+        return before == after
+    old, new = parse_config(name, before), parse_config(name, after)
+    if old is None or new is None:
+        return False
+    return without_keys(old, ALLOWED_KEYS[name]) == without_keys(new, ALLOWED_KEYS[name])
+
+
 def weakening(root, base, head, protected=(), allowed=()):
     """Deleted test files, changed runner config, and added skip/only/xfail markers.
 
     allowed is the spec's allowed_config_changes, taken from the spec at the
-    launch base only: a listed runner-config file may change. Its added lines
-    are still scanned like any test file's."""
+    launch base only: a listed runner-config file may change its dependency
+    tables (ALLOWED_KEYS) and nothing else. Its added lines are still scanned
+    like any test file's."""
     found = []
     protected = set(protected)
     allowed = {a.lower() for a in allowed}
@@ -520,7 +612,8 @@ def weakening(root, base, head, protected=(), allowed=()):
         if not path:
             continue
         name = path.rsplit("/", 1)[-1]
-        if path not in protected and RUNNER_CONFIG.match(name) and path.lower() not in allowed:
+        if (path not in protected and RUNNER_CONFIG.match(name)
+                and not (path.lower() in allowed and allowed_change_only(root, base, head, path))):
             found.append(f"changed test-runner config: {path}")
             continue
         if not is_test_file(path):
@@ -542,33 +635,22 @@ def weakening(root, base, head, protected=(), allowed=()):
     return found
 
 
-def filter_drivers(root, rev):
-    """Where a filter driver could rewrite files on checkout, or [] when nowhere.
+def filtered_paths(root, rev):
+    """Paths at rev that a filter attribute applies to, as git itself resolves it.
 
     A smudge or process filter runs during `git worktree add`, so the fresh
-    tree would hold content no commit has. Local config is checked for driver
-    definitions; .git/info/attributes and every .gitattributes at rev for
-    filter assignments."""
-    found = []
-    defined = git("config", "--local", "--get-regexp", r"^filter\.", cwd=root, check=False)
-    if defined:
-        found += [f"local config {line.split()[0]}" for line in defined.splitlines()]
-    sources = []
-    info = git("rev-parse", "--git-path", "info/attributes", cwd=root)
-    info_path = Path(info) if os.path.isabs(info) else root / info
-    if info_path.is_file():
-        sources.append(("info/attributes", info_path.read_text(errors="replace")))
-    for name in git_raw("ls-tree", "-r", "-z", "--name-only", rev, cwd=root).split("\0"):
-        if name.rsplit("/", 1)[-1] == ".gitattributes":
-            sources.append((f"{name} at {rev[:12]}", git_raw("show", f"{rev}:{name}", cwd=root)))
-    for label, text in sources:
-        for line in text.splitlines():
-            if not line.lstrip().startswith("#") and FILTER_ATTR.search(line):
-                found.append(f"{label}: {line.strip()}")
-    return found
-
-
-FILTER_ATTR = re.compile(r"(^|\s)filter=\S")
+    tree would hold content no commit has. git check-attr reads the
+    .gitattributes files at rev, .git/info/attributes and macros; global and
+    system attributes are off through GIT and git_env."""
+    names = git_raw("ls-tree", "-r", "-z", "--name-only", rev, cwd=root)
+    if not names.strip("\0"):
+        return []
+    out = git_raw("check-attr", "-z", "--stdin", f"--source={rev}", "filter", cwd=root,
+                  stdin=names.encode("utf-8", errors="surrogateescape"))
+    fields = out.split("\0")
+    # -z output is PATH\0ATTRIBUTE\0VALUE\0 triples.
+    return [path for path, _, value in zip(fields[0::3], fields[1::3], fields[2::3])
+            if path and value not in ("unspecified", "unset")]
 
 
 @contextlib.contextmanager
@@ -577,10 +659,11 @@ def fresh_worktree(root, rev, label):
 
     Refuses (Usage) when a filter driver could rewrite the checkout. Hooks
     and replace refs are off through GIT."""
-    drivers = filter_drivers(root, rev)
-    if drivers:
-        raise Usage("a git filter driver could rewrite the checkout, so the fresh tree would "
-                    "not match the commit; remove it: " + "; ".join(drivers[:10]))
+    filtered = filtered_paths(root, rev)
+    if filtered:
+        raise Usage("a git filter attribute applies to files at "
+                    f"{rev[:12]}, so checking them out could rewrite their content; remove the "
+                    "filter= assignment: " + ", ".join(filtered[:10]))
     tmp = Path(tempfile.mkdtemp(prefix=f"ccgm-verify-{label}-"))
     tree = tmp / "tree"
     try:
