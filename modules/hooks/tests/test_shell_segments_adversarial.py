@@ -223,6 +223,29 @@ DOUBT = [
     row("cat-heredoc-plain-ok", "cat <<'EOF' > notes.txt\nhello\nEOF", "feat", "allow"),
     row("pipe-into-grep-ok-2", "git log --oneline | grep x | head -3", "feat", "allow"),
 ]
+# 12. Each heredoc has its own consumer, and a reader counts as safe only for
+#     its whole argv: no program-running or file-reading option, no
+#     redirection except to a plain file, git commit and the listed gh
+#     subcommands only in their stdin form.
+READERS = [
+    *both_modes("two-heredocs-cat-then-bash", f"cat <<A; bash <<B\nhello\nA\n{C_MAIN}\nB", "main", "deny", "deny"),
+    *both_modes("two-heredocs-bash-then-cat", f"bash <<A; cat <<B\n{C_MAIN}\nA\nhello\nB", "main", "deny", "deny"),
+    *both_modes("python-c-heredoc", f"python3 -c 'import sys' <<EOF\nok; git commit -m y\nEOF", "main", "deny", "deny"),
+    *both_modes("git-global-opt-commit", f"git -c core.editor=x git commit -F - <<EOF\nok; git commit -m y\nEOF", "main",
+                "deny", "deny"),
+    *both_modes("git-not-commit", f"git hash-object --stdin <<EOF\nok; git commit -m y\nEOF", "main", "deny", "deny"),
+    *both_modes("gh-api-body-file", f"gh api x --body-file - <<EOF\nok; git commit -m y\nEOF", "main", "deny", "deny"),
+    *both_modes("sort-compress-program", f"sort --compress-program=sh <<EOF\nok; git commit -m y\nEOF", "main",
+                "deny", "deny"),
+    *both_modes("tee-process-subst", f"tee >(sh) <<EOF\nok; git commit -m y\nEOF", "main", "deny", "deny"),
+    *both_modes("grep-pattern-file", f"grep -f /dev/stdin x <<EOF\nok; git commit -m y\nEOF", "main", "deny", "deny"),
+    *both_modes("jq-from-file", f"jq --from-file /dev/stdin <<EOF\nok; git commit -m y\nEOF", "main", "deny", "deny"),
+    *both_modes("cat-redirect-fd", f"cat <<EOF >&3\nok; git commit -m y\nEOF", "main", "deny", "deny"),
+    *both_modes("cat-redirect-subst", f"cat <<EOF > \"$(mktemp)\"\nok; git commit -m y\nEOF", "main", "deny", "deny"),
+    row("gh-pr-create-body-file-ok", "gh pr create --title t --body-file - <<'EOF'\nbody\nEOF", "feat",
+        ("allow", "ask")),
+    row("cat-redirect-plain-file-ok", "cat <<'EOF' > notes.txt\nhello\nEOF", "feat", "allow"),
+]
 # Each hook call in a CAPS row must finish inside this bound (seconds).
 HOOK_BOUND = 1.0
 # Lexer-level shapes; each must return within the wall-clock bound.
@@ -279,6 +302,9 @@ class Test01AdversarialRows(tc.TableCase):
 
     def test_when_in_doubt_ambiguous(self):
         self.check_rows(DOUBT)
+
+    def test_reader_argv_and_per_heredoc_consumer(self):
+        self.check_rows(READERS)
 
     def test_quoted_text_never_hard_blocks(self):
         self.check_rows(QUOTED_TEXT)

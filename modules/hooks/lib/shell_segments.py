@@ -33,9 +33,11 @@ delimiter word, an unmatched `$((`, a stray `)`, a `case` statement, or a
 `(` inside a word that is not an array, an extended glob or a function
 header.
 When in doubt the lexer reports ambiguity. A heredoc or pipe is certain only
-when it feeds a known data reader (`cat`, `grep`, `jq`, `head`, `tail`, `wc`,
-`sort`, `uniq`, `tee`, `python3 -c` without `-`, `gh ... --body-file -`,
-`git commit -F -`); a shell, a wrapper or anything else makes it ambiguous.
+when it feeds a known data reader, judged on its whole argv and per heredoc:
+`cat`, `grep`, `jq`, `head`, `tail`, `wc`, `sort`, `uniq` or `tee` without an
+option that runs a program or reads a named file, `git commit -F -` with no
+global options, or `gh pr|issue create|edit|comment --body-file -`, with no
+redirection except to a plain file. Anything else makes it ambiguous.
 A `(` inside a word is certain only as `name=(` (an array) at command start.
 A caller must not auto-allow an ambiguous command. Input longer than
 MAX_LENGTH or nested deeper than MAX_DEPTH is not lexed at all: it comes
@@ -97,6 +99,15 @@ _DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
 # makes the command ambiguous (python3 and gh and git only in the forms below).
 # `uniq` is here because the protected allow table pipes into it.
 _STDIN_READERS = frozenset({"cat", "grep", "jq", "head", "tail", "wc", "sort", "uniq", "tee"})
+# Reader options that run a program or read files named elsewhere.
+_READER_UNSAFE_LONG = (
+    "--compress-program", "--files0-from", "--file", "--from-file", "--rawfile",
+    "--slurpfile", "--library-path", "--exclude-from",
+)
+_GH_BODY_COMMANDS = frozenset({
+    ("pr", "create"), ("pr", "edit"), ("pr", "comment"),
+    ("issue", "create"), ("issue", "edit"), ("issue", "comment"),
+})
 _ARRAY_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 # What may precede a `{ ...; }` body: a function header or a named coproc.
 _BODY_HEADER = re.compile(
@@ -269,32 +280,71 @@ def _consumer(raw: str) -> str:
     return "shell" if name.rsplit("/", 1)[-1] in _SHELLS else "other"
 
 
+def _reader_argv(raw: str) -> list[str] | None:
+    """The argv of the command in `raw`, or None if anything about it is in
+    doubt: a quoting error, a substitution or `(` in a word, an operator, or a
+    redirection to anything but a plain file. Heredoc operators are skipped."""
+    try:
+        lexer = shlex.shlex(_clean(raw), posix=True, punctuation_chars="<>|&;")
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    argv: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if any(c in tok for c in "(`") or "$(" in tok:
+            return None
+        if tok and set(tok) <= set("<>|&;"):
+            target = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if tok in ("<<", "<<-"):
+                i += 2  # the heredoc operator and its delimiter word
+                continue
+            if tok not in ("<", ">", ">>", ">|", "<<<") or not target or set(target) & set("<>|&;$`("):
+                return None
+            i += 2
+            continue
+        argv.append(tok)
+        i += 1
+    while argv and _ASSIGNMENT_RE.match(argv[0]):
+        argv.pop(0)
+    return argv
+
+
 def _safe_reader(raw: str) -> bool:
-    """True if the command in `raw` reads stdin as data: one of
-    _STDIN_READERS, `python3 -c` with no `-` argument, `gh ... --body-file -`
-    or `git commit -F -`. Wrappers, shells and unknown names are not."""
-    words = _clean(raw).split()
-    while words and _ASSIGNMENT_RE.match(words[0]):
-        words.pop(0)
-    if not words:
+    """True if the command in `raw` reads stdin only as data.
+
+    The whole argv is checked: a reader in _STDIN_READERS with no option that
+    runs a program or reads a file named elsewhere, `git commit` (no global
+    options) with `-F -` or `--file=-`, or a _GH_BODY_COMMANDS subcommand
+    with `--body-file -`. Wrappers, shells and anything else are not safe.
+    """
+    argv = _reader_argv(raw)
+    if not argv:
         return False
-    head = re.split(r"[<>|;&]", words[0], maxsplit=1)[0]
-    if "$" in head or "`" in head:
+    name, args = argv[0].rsplit("/", 1)[-1], argv[1:]
+    if "$" in argv[0]:
         return False
-    name = _unquote(head).rsplit("/", 1)[-1]
-    args = [_unquote(w) for w in words[1:]]
-    pairs = set(zip(args, args[1:]))
-    if name in _STDIN_READERS:
-        return True
-    if name in ("python3", "python"):
-        return "-c" in args and "-" not in args
-    if name == "gh":
-        return "--body-file=-" in args or ("--body-file", "-") in pairs
     if name == "git":
-        return "commit" in args and (
-            "-F-" in args or "--file=-" in args or ("-F", "-") in pairs or ("--file", "-") in pairs
+        return argv[1:2] == ["commit"] and (
+            "--file=-" in args or any(a == "-F" and b == "-" for a, b in zip(args, args[1:]))
         )
-    return False
+    if name == "gh":
+        return tuple(args[:2]) in _GH_BODY_COMMANDS and (
+            "--body-file=-" in args or any(a == "--body-file" and b == "-" for a, b in zip(args, args[1:]))
+        )
+    if name not in _STDIN_READERS:
+        return False
+    for arg in args:
+        if arg.startswith(_READER_UNSAFE_LONG):
+            return False
+        if name in ("grep", "jq") and arg.startswith("-") and not arg.startswith("--") and (
+            "f" in arg[1:] or "L" in arg[1:]
+        ):
+            return False  # -f FILE / -L DIR read files named in the body
+    return True
 
 
 def _merged(ranges: list) -> list:
@@ -468,14 +518,16 @@ class _Lexer:
         if sub.ambiguous:
             self.ambiguous = True
 
-    def _heredoc_bodies(self, i: int, heredocs: list, cur: list, shell: bool) -> int:
+    def _heredoc_bodies(self, i: int, heredocs: list, cur: list) -> int:
         """Append each pending heredoc body (through its delimiter) to cur.
 
         A body fed to a shell is lexed as commands; otherwise an unquoted
         delimiter's body is lexed for substitutions.
         """
         s, n = self.s, self.n
-        for delim, strip_tabs, quoted in heredocs:
+        for delim, strip_tabs, quoted, safe, shell in heredocs:
+            if not safe:
+                self.ambiguous = True  # this heredoc feeds an unknown reader
             body_start, closed = i, False
             while i < n:
                 j = s.find("\n", i)
@@ -525,7 +577,9 @@ class _Lexer:
         s, n = self.s, self.n
         cur: list[str] = []
         start = i
-        heredocs: list[tuple[str, bool, bool]] = []
+        # [delimiter, strip tabs, quoted, safe reader, shell] per pending
+        # heredoc; the last two are set from the segment that owns it.
+        heredocs: list[list] = []
         depth = 0  # plain-word parentheses, e.g. arr=(a b)
         # True while the lexer is inside a word: a `#` there is plain text.
         # Only unquoted blanks and operators end a word.
@@ -535,9 +589,18 @@ class _Lexer:
         # True when a pipe feeds the segment being read.
         fed = False
 
+        def _resolve(raw: str) -> None:
+            """Give this segment's heredocs their consumer."""
+            pending = [doc for doc in heredocs if doc[3] is None]
+            if pending:
+                safe, shell = _safe_reader(raw), _consumer(raw) == "shell"
+                for doc in pending:
+                    doc[3], doc[4] = safe, shell
+
         def flush(at: int) -> None:
             nonlocal start, in_word, has_text, fed
             raw = "".join(cur)
+            _resolve(raw)
             text = _clean(raw)
             if text:
                 # cur is the source text from `start` on, after leading blanks.
@@ -662,7 +725,7 @@ class _Lexer:
                 word = self._heredoc_word(i)
                 if word:
                     end, delim, quoted = word
-                    heredocs.append((delim, s.startswith("<<-", i), quoted))
+                    heredocs.append([delim, s.startswith("<<-", i), quoted, None, None])
                     cur.append(s[i:end])
                     has_text = True
                     in_word = True
@@ -671,10 +734,8 @@ class _Lexer:
             if c == "\n":
                 if heredocs:
                     cur.append(c)
-                    raw = "".join(cur)
-                    if not _safe_reader(raw):
-                        self.ambiguous = True  # a heredoc feeds an unknown reader
-                    i = self._heredoc_bodies(i + 1, heredocs, cur, _consumer(raw) == "shell")
+                    _resolve("".join(cur))
+                    i = self._heredoc_bodies(i + 1, heredocs, cur)
                     heredocs = []
                 else:
                     i += 1
