@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "author": {
+    "name": "CCGM"
+  },
+  "description": "Executable acceptance criteria and receipts that only the runner writes. Lint a criteria file, record the launch base, prove tests fail first, run the criteria, and re-check the receipt against git before merge.",
+  "displayName": "Verify Kit",
+  "keywords": [
+    "acceptance-criteria",
+    "receipts",
+    "swarm",
+    "verification"
+  ],
+  "license": "MIT",
+  "name": "verify"
+}

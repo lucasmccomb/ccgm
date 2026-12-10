@@ -1,6 +1,6 @@
 # Module Catalog
 
-CCGM contains <!-- ccgm:generated module-count -->85<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
+CCGM contains <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
 
 The tables below are generated from the manifests by `python3 lib/gen-docs.py`. Do not edit them by hand. Each module name links to the module's README, which holds its full behavior and setup. For commands and skills, see the [Commands Reference](commands.md). For preset membership, see [Presets](presets.md).
 
@@ -104,6 +104,7 @@ Development workflow patterns and coordination systems.
 | [subagent-patterns](../modules/subagent-patterns/README.md) | stable | Subagent dispatch methodology: task decomposition, spec-driven delegation, pass-paths-not-contents, two-stage review (spec compliance then code quality), parallel coordination… | - | 1 | 0 | 0 | 3 | 2 |
 | [test-vision](../modules/test-vision/README.md) | stable | Vision-driven e2e test suite generation. | browser-automation, multi-agent | 0 | 2 | 0 | 0 | 0 |
 | [todos](../modules/todos/README.md) | stable | File-based review-finding tracker. | skill-authoring, subagent-patterns | 0 | 0 | 3 | 0 | 0 |
+| [verify](../modules/verify/README.md) | stable | Executable acceptance criteria and receipts that only the runner writes. | - | 0 | 0 | 0 | 2 | 0 |
 | [xplan](../modules/xplan/README.md) | stable | Research, planning and execution with an upfront choice of 1–3 adversarial reviews, default one. | multi-agent, adversarial-review, cross-agent-review | 0 | 5 | 0 | 0 | 0 |
 
 ## Category: patterns

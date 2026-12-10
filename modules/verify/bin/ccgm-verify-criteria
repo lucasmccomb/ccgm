@@ -1,0 +1,753 @@
+#!/usr/bin/env python3
+"""ccgm-verify-criteria: executable acceptance criteria and runner-written receipts.
+
+  ccgm-verify-criteria lint <spec> [--json]
+  ccgm-verify-criteria launch <spec> --unit <id>
+  ccgm-verify-criteria red-proof <spec> --base <sha> [--json]
+  ccgm-verify-criteria run <spec> [--timeout SECONDS]
+  ccgm-verify-criteria baseline [--write-baseline] [--check NAME=CMD] [--json]
+
+Every verb runs in the current directory, which must sit inside the git repo
+under test. Exit codes: 0 ok, 1 check failed, 2 usage or setup error.
+
+The run folder is ${CCGM_HOME:-~/.claude}/verify/runs/<unit>/ and is never
+committed. It holds:
+  launch.json   base_sha, spec_sha256, effective protected paths (launch)
+  spec.json     byte copy of the spec at launch
+  receipt.json  written only by `run`
+  logs/<i>.log  combined stdout and stderr of receipt command i
+
+The spec file itself is always a protected path. `ccgm-verify-receipt`
+re-checks a receipt against the launch record and git; it loads this file
+for the shared checks.
+
+Limit: this is tamper evidence, not a sandbox. The builder runs as the same
+user as the runner, so it can forge files; the checker recomputes what git
+can tell it (head, protected diff, weakened tests) and verifies log hashes,
+which makes a forged pass cost more and leave traces.
+"""
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+DEFAULT_TIMEOUT = 1800  # seconds per command; a full suite fits under it
+UNIT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+KINDS = ("negative", "judge")
+NOT_RUNNABLE = (126, 127)  # shell: not executable, not found
+
+
+class Usage(Exception):
+    """Setup or usage error: exit 2."""
+
+
+# --- small helpers ------------------------------------------------------------
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def now_utc():
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def ccgm_home():
+    return Path(os.environ.get("CCGM_HOME") or Path.home() / ".claude")
+
+
+def run_dir(unit):
+    if not isinstance(unit, str) or not UNIT_RE.match(unit):
+        raise Usage(f"invalid unit id: {unit!r}")
+    return ccgm_home() / "verify" / "runs" / unit
+
+
+def git(*args, cwd=None, check=True):
+    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    if check and p.returncode != 0:
+        raise Usage(f"git {' '.join(args)} failed: {p.stderr.strip()}")
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def repo_root():
+    root = git("rev-parse", "--show-toplevel", check=False)
+    if not root:
+        raise Usage("not inside a git repository")
+    return Path(os.path.realpath(root))
+
+
+def head_sha(root):
+    return git("rev-parse", "HEAD", cwd=root)
+
+
+def write_json_atomic(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n")
+    os.replace(tmp, path)
+
+
+def emit(data, as_json, lines):
+    if as_json:
+        print(json.dumps(data))
+    else:
+        for line in lines:
+            print(line)
+
+
+# --- spec ---------------------------------------------------------------------
+def read_spec(path):
+    """Return (raw bytes, parsed spec). Raises Usage on unreadable input."""
+    try:
+        raw = Path(path).read_bytes()
+    except OSError as e:
+        raise Usage(f"cannot read spec {path}: {e.strerror}")
+    try:
+        return raw, json.loads(raw)
+    except ValueError as e:
+        raise Usage(f"spec {path} is not valid JSON: {e}")
+
+
+def spec_rel(path, root):
+    """The spec's path relative to the repo root, or None when outside it."""
+    try:
+        return Path(os.path.realpath(path)).relative_to(root).as_posix()
+    except ValueError:
+        return None
+
+
+def lint_errors(spec):
+    errors = []
+    if not isinstance(spec, dict):
+        return ["spec must be a JSON object"]
+    unit = spec.get("unit")
+    if not isinstance(unit, str) or not UNIT_RE.match(unit):
+        errors.append("unit must be a string of letters, digits, '.', '_' or '-'")
+    crits = spec.get("criteria")
+    if not isinstance(crits, list) or not crits:
+        errors.append("criteria must be a non-empty list")
+        crits = []
+    seen = set()
+    for i, c in enumerate(crits):
+        if not isinstance(c, dict):
+            errors.append(f"criteria[{i}] must be an object")
+            continue
+        cid = c.get("id")
+        name = cid if isinstance(cid, str) and cid else f"criteria[{i}]"
+        if not isinstance(cid, str) or not cid:
+            errors.append(f"{name}: id must be a non-empty string")
+        elif cid in seen:
+            errors.append(f"{name}: duplicate criterion id")
+        seen.add(cid)
+        if not isinstance(c.get("text"), str) or not c["text"]:
+            errors.append(f"{name}: text must be a non-empty string")
+        if "kind" in c and c["kind"] not in KINDS:
+            errors.append(f"{name}: kind must be one of {', '.join(KINDS)}")
+        verify, rubric = c.get("verify"), c.get("rubric")
+        if verify is None and rubric is None:
+            errors.append(f"{name}: prose-only criterion; add verify {{cmd, expect_exit}} or a rubric")
+        if verify is not None:
+            if not isinstance(verify, dict):
+                errors.append(f"{name}: verify must be an object")
+            else:
+                if not isinstance(verify.get("cmd"), str) or not verify["cmd"].strip():
+                    errors.append(f"{name}: verify.cmd must be a non-empty string")
+                ee = verify.get("expect_exit")
+                if not isinstance(ee, int) or isinstance(ee, bool):
+                    errors.append(f"{name}: verify.expect_exit must be an integer")
+        if rubric is not None and (not isinstance(rubric, str) or not rubric):
+            errors.append(f"{name}: rubric must be a non-empty string")
+    if crits and not any(isinstance(c, dict) and c.get("kind") == "negative" for c in crits):
+        errors.append("no criterion has kind: negative; add one that must still fail")
+    paths = spec.get("protected_paths")
+    if not isinstance(paths, list) or not paths:
+        errors.append("protected_paths must be a non-empty list")
+    else:
+        for p in paths:
+            if not isinstance(p, str) or not p:
+                errors.append(f"protected_paths: {p!r} must be a non-empty string")
+            elif p.startswith("/") or ".." in p.split("/"):
+                errors.append(f"protected_paths: {p!r} must be repo-relative without '..'")
+    return errors
+
+
+def effective_protected(spec, rel):
+    paths = list(spec.get("protected_paths") or [])
+    if rel and rel not in paths:
+        paths.append(rel)
+    return paths
+
+
+# --- git-derived checks (shared with ccgm-verify-receipt) ---------------------
+def protected_diff(root, base, head, patterns):
+    """Files under the protected patterns that differ between base and head."""
+    specs = [f":(glob){p}" for p in patterns]
+    out = git("diff", "--no-renames", "--name-only", base, head, "--", *specs, cwd=root)
+    return sorted(line for line in out.splitlines() if line)
+
+
+TEST_DIRS = {"test", "tests", "__tests__", "spec"}
+TEST_NAME = re.compile(r"^(test_.*|test-.*|.*_test\.[^.]+|.*\.(test|spec)\.[^.]+)$")
+# Markers that turn a test off or flip its meaning. Heuristic, line-based.
+WEAKENING = re.compile(
+    r"@(unittest|pytest\.mark)\.(skip\w*|xfail|expectedFailure)\b"
+    r"|\bunittest\.expectedFailure\b"
+    r"|\bpytest\.(skip|xfail)\s*\("
+    r"|\bskipTest\s*\("
+    r"|\b(it|test|describe|context|suite)\.(only|skip)\b"
+    r"|\b(xit|xtest|xdescribe|fit|ftest|fdescribe)\s*\("
+    r"|\bt\.Skip\w*\s*\("
+    r"|#\[ignore\]"
+    r"|^\s*skip(\s|$)"
+)
+
+
+def is_test_file(path):
+    parts = path.split("/")
+    return bool(TEST_DIRS.intersection(parts[:-1])) or bool(TEST_NAME.match(parts[-1]))
+
+
+def weakening(root, base, head):
+    """Deleted test files and added skip/only/xfail markers, base to head."""
+    found = []
+    status = git("diff", "--no-renames", "--name-status", base, head, cwd=root)
+    tests = []
+    for line in status.splitlines():
+        code, _, path = line.partition("\t")
+        if not is_test_file(path):
+            continue
+        if code.startswith("D"):
+            found.append(f"deleted test file: {path}")
+        else:
+            tests.append(path)
+    if tests:
+        diff = git("diff", "--no-renames", "-U0", base, head, "--", *tests, cwd=root)
+        current = None
+        for line in diff.splitlines():
+            if line.startswith("+++ "):
+                current = line[6:] if line.startswith("+++ b/") else line[4:]
+            elif line.startswith("+") and WEAKENING.search(line[1:]):
+                found.append(f"added test-weakening marker in {current}: {line[1:].strip()}")
+    return found
+
+
+# --- command execution ----------------------------------------------------------
+def run_command(cmd, cwd, timeout, log_path=None):
+    """Run cmd in a shell. Return (exit or None on timeout, output bytes)."""
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen(cmd, shell=True, cwd=cwd, stdout=out,
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                start_new_session=True)
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            code = None
+        out.seek(0)
+        data = out.read()
+    if log_path is not None:
+        log_path.write_bytes(data)
+    return code, data
+
+
+# --- verbs ----------------------------------------------------------------------
+def cmd_lint(args):
+    try:
+        raw, spec = read_spec(args.spec)
+    except Usage as e:
+        emit({"ok": False, "errors": [str(e)], "protected_paths": []}, args.json,
+             [f"lint: {e}"])
+        return 1
+    errors = lint_errors(spec)
+    root = None
+    try:
+        root = repo_root()
+    except Usage:
+        pass
+    rel = spec_rel(args.spec, root) if root else None
+    paths = effective_protected(spec, rel) if isinstance(spec, dict) else []
+    ok = not errors
+    emit({"ok": ok, "errors": errors, "protected_paths": paths}, args.json,
+         [f"lint: {e}" for e in errors] + (["lint: ok"] if ok else []))
+    return 0 if ok else 1
+
+
+def cmd_launch(args):
+    root = repo_root()
+    raw, spec = read_spec(args.spec)
+    errors = lint_errors(spec)
+    if errors:
+        for e in errors:
+            print(f"launch: lint: {e}", file=sys.stderr)
+        return 1
+    if spec["unit"] != args.unit:
+        raise Usage(f"--unit {args.unit} does not match the spec's unit {spec['unit']}")
+    rel = spec_rel(args.spec, root)
+    if rel is None:
+        raise Usage("the spec must live inside the repo so it can be protected")
+    committed = subprocess.run(["git", "show", f"HEAD:{rel}"], cwd=root, capture_output=True)
+    if committed.returncode != 0 or committed.stdout != raw:
+        raise Usage(f"{rel} must be committed unchanged at HEAD before launch")
+    folder = run_dir(args.unit)
+    if (folder / "launch.json").exists():
+        raise Usage(f"{folder} already holds a launch record; remove the folder to relaunch")
+    record = {
+        "unit": args.unit,
+        "base_sha": head_sha(root),
+        "spec_sha256": sha256_bytes(raw),
+        "spec_path": rel,
+        "protected_paths": effective_protected(spec, rel),
+        "launched_at": now_utc(),
+    }
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "spec.json").write_bytes(raw)
+    write_json_atomic(folder / "launch.json", record)
+    print(f"launch: {args.unit} base {record['base_sha']} -> {folder}")
+    return 0
+
+
+def cmd_red_proof(args):
+    root = repo_root()
+    _, spec = read_spec(args.spec)
+    errors = lint_errors(spec)
+    if errors:
+        raise Usage("spec fails lint: " + "; ".join(errors))
+    base = git("rev-parse", "--verify", "--quiet", f"{args.base}^{{commit}}", cwd=root, check=False)
+    if not base:
+        raise Usage(f"unknown base commit: {args.base}")
+    tmp = Path(tempfile.mkdtemp(prefix="ccgm-red-proof-"))
+    tree = tmp / "base"
+    results = []
+    try:
+        git("worktree", "add", "--detach", "--quiet", str(tree), base, cwd=root)
+        for c in spec["criteria"]:
+            if "verify" not in c:
+                continue
+            code, _ = run_command(c["verify"]["cmd"], tree, DEFAULT_TIMEOUT)
+            results.append({"id": c["id"], "exit": code,
+                            "already_passing": code == c["verify"]["expect_exit"]})
+    finally:
+        git("worktree", "remove", "--force", str(tree), cwd=root, check=False)
+        git("worktree", "prune", cwd=root, check=False)
+        shutil.rmtree(tmp, ignore_errors=True)
+    passing = [r["id"] for r in results if r["already_passing"]]
+    ok = not passing
+    lines = [f"red-proof: {r['id']} exit {r['exit']}"
+             + (" ALREADY PASSES on base" if r["already_passing"] else " (red)") for r in results]
+    lines.append("red-proof: ok" if ok else "red-proof: criteria pass before any work; tests prove nothing")
+    emit({"ok": ok, "base": base, "already_passing": passing, "results": results}, args.json, lines)
+    return 0 if ok else 1
+
+
+def cmd_run(args):
+    root = repo_root()
+    raw, spec = read_spec(args.spec)
+    unit = spec.get("unit") if isinstance(spec, dict) else None
+    folder = run_dir(unit)
+    try:
+        launch = json.loads((folder / "launch.json").read_text())
+    except (OSError, ValueError):
+        raise Usage(f"no launch record for {unit}; run `ccgm-verify-criteria launch` first")
+    crits = spec.get("criteria")
+    if not isinstance(crits, list):
+        raise Usage("spec has no criteria list")
+    if git("status", "--porcelain", cwd=root):
+        raise Usage("working tree has uncommitted changes; commit them so the receipt names what ran")
+    if args.timeout <= 0:
+        raise Usage("--timeout must be positive")
+
+    base, head = launch["base_sha"], head_sha(root)
+    logs = folder / "logs"
+    shutil.rmtree(logs, ignore_errors=True)
+    logs.mkdir(parents=True)
+    commands, results = [], []
+    for c in crits:
+        cid = c.get("id") if isinstance(c, dict) else None
+        verify = c.get("verify") if isinstance(c, dict) else None
+        if not isinstance(verify, dict) or not isinstance(verify.get("cmd"), str):
+            # A judge criterion needs a verdict this runner does not produce.
+            results.append({"id": cid, "result": "incomplete", "reason": "no verify command"})
+            continue
+        i = len(commands)
+        started = now_utc()
+        code, data = run_command(verify["cmd"], root, args.timeout, logs / f"{i}.log")
+        entry = {"cmd": verify["cmd"], "exit": code, "started": started,
+                 "stdout_sha256": sha256_bytes(data), "runner": "local"}
+        if code is None:
+            entry["timed_out"] = True
+            result, reason = "incomplete", f"timed out after {args.timeout}s"
+        elif code in NOT_RUNNABLE:
+            result, reason = "incomplete", f"command not found or not executable (exit {code})"
+        elif code == verify.get("expect_exit"):
+            result, reason = "pass", None
+        else:
+            result, reason = "fail", f"exit {code}, expected {verify.get('expect_exit')}"
+        commands.append(entry)
+        row = {"id": cid, "result": result, "command_ref": i}
+        if reason:
+            row["reason"] = reason
+        results.append(row)
+
+    weak = weakening(root, base, head)
+    if weak:
+        for row in results:
+            if row["result"] == "pass":
+                row["result"] = "fail"
+                row["reason"] = "tests were weakened on this branch"
+    prior = folder / "receipt.json"
+    rounds = 1
+    try:
+        rounds = int(json.loads(prior.read_text()).get("rounds", 0)) + 1
+    except (OSError, ValueError, TypeError, AttributeError):
+        pass
+    receipt = {
+        "unit": unit,
+        "base_sha": base,
+        "head_sha": head,
+        "spec_sha256": sha256_bytes(raw),
+        "protected_paths_diff": protected_diff(root, base, head, launch["protected_paths"]),
+        "weakening": weak,
+        "commands": commands,
+        "criteria": results,
+        "judges": [],
+        "rounds": rounds,
+        "cost_usd": 0,
+    }
+    write_json_atomic(prior, receipt)
+
+    for row in results:
+        print(f"{row['id']}: {row['result']}" + (f" ({row['reason']})" if row.get("reason") else ""))
+    for p in receipt["protected_paths_diff"]:
+        print(f"protected path changed: {p}")
+    for w in weak:
+        print(w)
+    print(f"receipt: {prior}")
+    ok = (all(r["result"] == "pass" for r in results) and not weak
+          and not receipt["protected_paths_diff"])
+    return 0 if ok else 1
+
+
+# --- receipt check (the ccgm-verify-receipt entry point) ------------------------
+def receipt_problems(unit):
+    folder = run_dir(unit)
+    root = repo_root()
+    problems = []
+    try:
+        launch = json.loads((folder / "launch.json").read_text())
+        spec_raw = (folder / "spec.json").read_bytes()
+    except (OSError, ValueError):
+        return [f"no readable launch record and spec copy in {folder}"]
+    try:
+        receipt = json.loads((folder / "receipt.json").read_text())
+    except (OSError, ValueError):
+        return [f"no readable receipt in {folder}; run `ccgm-verify-criteria run`"]
+    if not isinstance(receipt, dict) or not isinstance(launch, dict):
+        return ["launch record or receipt is not a JSON object"]
+    if sha256_bytes(spec_raw) != launch.get("spec_sha256"):
+        return ["spec copy in the run folder does not match the launch record"]
+    spec = json.loads(spec_raw)
+    base = launch.get("base_sha")
+    head = head_sha(root)
+
+    if receipt.get("unit") != unit:
+        problems.append(f"receipt unit {receipt.get('unit')!r} is not {unit!r}")
+    if receipt.get("base_sha") != base:
+        problems.append("receipt base_sha differs from the launch record")
+    if receipt.get("head_sha") != head:
+        problems.append(f"receipt head_sha {receipt.get('head_sha')} is not the branch head {head}")
+    if receipt.get("spec_sha256") != launch.get("spec_sha256"):
+        problems.append("receipt spec_sha256 differs from the launch record (spec changed)")
+    if not isinstance(base, str) or not SHA40_RE.match(base):
+        return problems + ["launch record has no valid base_sha"]
+    for p in protected_diff(root, base, head, launch.get("protected_paths") or []):
+        problems.append(f"protected path changed since launch: {p}")
+    problems.extend(weakening(root, base, head))
+
+    commands = receipt.get("commands")
+    if not isinstance(commands, list):
+        return problems + ["receipt commands is not a list"]
+    for i, c in enumerate(commands):
+        log = folder / "logs" / f"{i}.log"
+        if not log.is_file():
+            problems.append(f"command {i} has no log at {log}")
+        elif not isinstance(c, dict) or sha256_bytes(log.read_bytes()) != c.get("stdout_sha256"):
+            problems.append(f"command {i} log hash does not match the receipt")
+
+    rows = {}
+    for r in receipt.get("criteria") or []:
+        if isinstance(r, dict):
+            rows[r.get("id")] = r
+    for c in spec["criteria"]:
+        row = rows.get(c["id"])
+        if row is None:
+            problems.append(f"{c['id']}: missing from the receipt")
+            continue
+        if row.get("result") != "pass":
+            problems.append(f"{c['id']}: result is {row.get('result')}, not pass")
+            continue
+        verify = c.get("verify")
+        if verify is None:
+            problems.append(f"{c['id']}: judge criterion has no verdict to check")
+            continue
+        ref = row.get("command_ref")
+        if not isinstance(ref, int) or isinstance(ref, bool) or not 0 <= ref < len(commands):
+            problems.append(f"{c['id']}: pass names no recorded command")
+            continue
+        cmd = commands[ref]
+        if not isinstance(cmd, dict) or cmd.get("cmd") != verify["cmd"]:
+            problems.append(f"{c['id']}: recorded command differs from the spec")
+        elif cmd.get("timed_out") or cmd.get("exit") != verify["expect_exit"]:
+            problems.append(f"{c['id']}: recorded exit {cmd.get('exit')} is not {verify['expect_exit']}")
+    return problems
+
+
+def receipt_main(argv=None):
+    ap = argparse.ArgumentParser(
+        prog="ccgm-verify-receipt",
+        description="Re-check a unit's receipt against its launch record and the branch head.")
+    ap.add_argument("--unit", required=True)
+    ap.add_argument("--json", action="store_true")
+    args = ap.parse_args(argv)
+    try:
+        problems = receipt_problems(args.unit)
+    except Usage as e:
+        print(f"ccgm-verify-receipt: {e}", file=sys.stderr)
+        if args.json:
+            print(json.dumps({"ok": False, "unit": args.unit, "problems": [str(e)]}))
+        return 2
+    ok = not problems
+    emit({"ok": ok, "unit": args.unit, "problems": problems}, args.json,
+         problems + [f"receipt {args.unit}: " + ("verified" if ok else "REJECTED")])
+    return 0 if ok else 1
+
+
+# --- baseline: the behaviour of ccgm-verify-baseline ----------------------------
+BASELINE_NAME = "ccgm-verify-baseline.json"
+ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
+TIMESTAMP = re.compile(
+    r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
+    r"|\b\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\b"
+)
+DURATION = re.compile(
+    r"[\(\[]\s*\d+(?:\.\d+)?\s*(?:ms|s|sec|secs|seconds?|m)\s*[\)\]]"
+    r"|\b\d+(?:\.\d+)?\s*(?:ms|secs?|seconds?)\b"
+)
+# Order matters: first match wins.
+FAIL_LINE = [
+    re.compile(r"^FAIL(?:ED)?:?\s+(.+)$"),        # pytest FAILED, jest/vitest FAIL, FAIL:
+    re.compile(r"^[✗✕×]\s*(.+)$"),                # jest/vitest/mocha marks
+    re.compile(r"^not ok\s+(?:\d+\s+)?(?:-\s+)?(.+)$"),  # bats/TAP
+]
+PYTEST_MSG = re.compile(r"\s+-\s+.*$")
+
+
+def normalize(text):
+    text = ANSI.sub("", text)
+    text = TIMESTAMP.sub("", text)
+    text = DURATION.sub("", text)
+    return " ".join(text.split())
+
+
+def extract_failures(output):
+    ids = set()
+    for raw in output.splitlines():
+        line = normalize(raw.strip())  # also strips a leading timestamp
+        for pat in FAIL_LINE:
+            m = pat.match(line)
+            if m:
+                ident = PYTEST_MSG.sub("", m.group(1)).strip()
+                if ident:
+                    ids.add(ident)
+                break
+    return sorted(ids)
+
+
+def detect_checks(root):
+    pkg = root / "package.json"
+    if pkg.is_file():
+        try:
+            scripts = json.loads(pkg.read_text()).get("scripts", {})
+        except (OSError, ValueError):
+            scripts = {}
+        checks = {}
+        for group in (["lint"], ["type-check", "typecheck"], ["test:run", "test"], ["build"]):
+            for name in group:
+                if name in scripts:
+                    checks[name] = f"npm run {name}"
+                    break
+        if checks:
+            return checks
+    cfg = root / ".ccgm-verify.json"
+    if cfg.is_file():
+        try:
+            data = json.loads(cfg.read_text())
+        except (OSError, ValueError) as e:
+            raise Usage(f".ccgm-verify.json is not valid JSON: {e}")
+        if not isinstance(data, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) for k, v in data.items()
+        ):
+            raise Usage('.ccgm-verify.json must be an object of {"name": "command"} strings')
+        return data
+    return {}
+
+
+def parse_check_flags(flags):
+    checks = {}
+    for f in flags:
+        name, sep, cmd = f.partition("=")
+        if not sep or not name or not cmd:
+            raise Usage(f"--check expects NAME=COMMAND, got: {f}")
+        checks[name] = cmd
+    return checks
+
+
+def run_checks(root, checks):
+    results = {}
+    for name, cmd in checks.items():
+        p = subprocess.run(cmd, shell=True, cwd=root, capture_output=True, text=True)
+        out = (p.stdout or "") + "\n" + (p.stderr or "")
+        results[name] = {
+            "exit": p.returncode,
+            "failures": extract_failures(out) if p.returncode != 0 else [],
+        }
+    return results
+
+
+def label(name, ident=None):
+    return f"{name}: {ident}" if ident else name
+
+
+def baseline_diff(baseline, current):
+    new, fixed, pre = [], [], []
+    for name, cur in current.items():
+        base = baseline.get(name, {"exit": 0, "failures": []})
+        base_failed = base["exit"] != 0
+        if cur["exit"] != 0:
+            if cur["failures"]:
+                known = set(base["failures"]) if base_failed else set()
+                for ident in cur["failures"]:
+                    (pre if ident in known else new).append(label(name, ident))
+                for ident in sorted(known - set(cur["failures"])):
+                    fixed.append(label(name, ident))
+            elif base_failed:
+                pre.append(label(name))
+            else:
+                new.append(label(name))
+        elif base_failed:
+            if base["failures"]:
+                fixed.extend(label(name, i) for i in base["failures"])
+            else:
+                fixed.append(label(name))
+    return new, fixed, pre
+
+
+def cmd_baseline(args):
+    """Record check failures once, then gate on new failures only.
+
+    The baseline lives in $(git rev-parse --git-dir)/ccgm-verify-baseline.json,
+    per worktree, never committed. Checks come from --check flags, then
+    package.json scripts, then .ccgm-verify.json. A check that fails in both
+    runs with no identifiers counts as the same pre-existing failure.
+    """
+    root = repo_root()
+    path = Path(git("rev-parse", "--absolute-git-dir")) / BASELINE_NAME
+    checks = parse_check_flags(args.check) or detect_checks(root)
+    if not checks:
+        raise Usage(
+            "no checks found. Pass --check NAME=COMMAND, add lint/type-check/test/build "
+            'scripts to package.json, or create .ccgm-verify.json ({"name": "command"}).'
+        )
+    if not args.write_baseline and not path.is_file():
+        raise Usage(f"no baseline at {path}. Run with --write-baseline first, before starting work.")
+
+    current = run_checks(root, checks)
+    if args.write_baseline:
+        path.write_text(json.dumps({"checks": current}, indent=2))
+        failing = [n for n, r in current.items() if r["exit"] != 0]
+        if args.json:
+            print(json.dumps({"status": "baseline-written", "path": str(path), "checks": current}))
+        else:
+            print(f"Baseline written to {path}")
+            for n, r in current.items():
+                print(f"  {n}: {'FAIL' if r['exit'] else 'pass'} ({len(r['failures'])} identified)")
+            if failing:
+                print(f"{len(failing)} check(s) already fail; they will count as PRE-EXISTING.")
+        return 0
+
+    try:
+        baseline = json.loads(path.read_text())["checks"]
+    except (OSError, ValueError, KeyError) as e:
+        raise Usage(f"baseline at {path} is unreadable ({e}). Re-run with --write-baseline.")
+    new, fixed, pre = baseline_diff(baseline, current)
+    if args.json:
+        print(json.dumps({"status": "new-failures" if new else "pass",
+                          "new": new, "fixed": fixed, "pre_existing": pre}))
+    else:
+        for title, items in (("NEW", new), ("FIXED", fixed), ("PRE-EXISTING", pre)):
+            print(f"{title} ({len(items)})")
+            for i in items:
+                print(f"  {i}")
+        if new:
+            print("Result: new failures. Fix them.")
+        elif pre:
+            print("Result: pass. Warning: pre-existing failures remain.")
+        else:
+            print("Result: pass.")
+    return 1 if new else 0
+
+
+# --- entry point ------------------------------------------------------------------
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="ccgm-verify-criteria",
+                                 description="Executable acceptance criteria and receipts.")
+    sub = ap.add_subparsers(dest="verb", required=True)
+
+    p = sub.add_parser("lint", help="check a criteria file")
+    p.add_argument("spec")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_lint)
+
+    p = sub.add_parser("launch", help="record base commit and spec hash for a unit")
+    p.add_argument("spec")
+    p.add_argument("--unit", required=True)
+    p.set_defaults(fn=cmd_launch)
+
+    p = sub.add_parser("red-proof", help="confirm every verify fails on the base commit")
+    p.add_argument("spec")
+    p.add_argument("--base", required=True)
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_red_proof)
+
+    p = sub.add_parser("run", help="run every criterion and write the receipt")
+    p.add_argument("spec")
+    p.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT,
+                   help=f"seconds per command (default {DEFAULT_TIMEOUT})")
+    p.set_defaults(fn=cmd_run)
+
+    p = sub.add_parser("baseline", help="gate on new check failures only")
+    p.add_argument("--write-baseline", action="store_true")
+    p.add_argument("--check", action="append", default=[], metavar="NAME=COMMAND")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_baseline)
+
+    args = ap.parse_args(argv)
+    try:
+        return args.fn(args)
+    except Usage as e:
+        print(f"ccgm-verify-criteria {args.verb}: {e}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

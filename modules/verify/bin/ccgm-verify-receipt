@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""ccgm-verify-receipt --unit <id> [--json]
+
+Re-checks ${CCGM_HOME:-~/.claude}/verify/runs/<unit>/receipt.json against the
+launch record, the spec copy, the command logs and git. Exit 0 only when:
+  - head_sha equals the current HEAD
+  - spec_sha256 and base_sha equal the launch record's values
+  - no protected path differs between base_sha and HEAD (recomputed from git)
+  - no test was deleted or skipped on the branch (recomputed from git)
+  - every command log exists and hashes to the recorded stdout_sha256
+  - every spec criterion is pass, backed by a recorded command whose exit
+    matches the spec's expect_exit
+Exit 1 on any failed check, 2 on a usage or setup error. Never writes.
+
+The checks live in ccgm-verify-criteria beside this file, so the runner and
+the checker share one definition of the protected diff and test weakening.
+"""
+import importlib.machinery
+import importlib.util
+import sys
+from pathlib import Path
+
+_path = Path(__file__).resolve().parent / "ccgm-verify-criteria"
+_loader = importlib.machinery.SourceFileLoader("ccgm_verify_criteria", str(_path))
+_spec = importlib.util.spec_from_loader(_loader.name, _loader)
+kit = importlib.util.module_from_spec(_spec)
+_loader.exec_module(kit)
+
+if __name__ == "__main__":
+    sys.exit(kit.receipt_main())
