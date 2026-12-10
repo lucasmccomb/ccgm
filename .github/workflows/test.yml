@@ -47,6 +47,22 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get install -y jq
 
+      - name: Enable the bwrap sandbox (Linux)
+        # app-improve runs setup and checks under bwrap on Linux. Ubuntu's
+        # AppArmor blocks unprivileged user namespaces by default; allow them
+        # for this job so the real sandbox runs (#1251). When bwrap works, the
+        # app-improve E2E must use it instead of its no-sandbox fallback.
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y bubblewrap
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          if bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --unshare-net --unshare-ipc --new-session true; then
+            echo "bwrap works"
+            echo "APP_IMPROVE_E2E_REQUIRE_SANDBOX=1" >> "$GITHUB_ENV"
+          else
+            echo "bwrap cannot create namespaces; the app-improve E2E falls back to no sandbox"
+          fi
+
       - name: Install jq (macOS)
         if: runner.os == 'macOS'
         run: brew install jq
@@ -85,7 +101,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.npm
-          key: ${{ runner.os }}-orrery-npm-${{ hashFiles('modules/orrery/skills/orrery/scripts/toolchain/package-lock.json') }}
+          # The app-improve E2E fixtures (tests/fixtures/app-improve) share this cache.
+          key: ${{ runner.os }}-orrery-npm-${{ hashFiles('modules/orrery/skills/orrery/scripts/toolchain/package-lock.json', 'tests/fixtures/app-improve/**/package-lock.json') }}
 
       - name: Orrery - cache playwright browsers (keyed by playwright version)
         uses: actions/cache@v4
