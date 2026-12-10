@@ -92,13 +92,17 @@ def run_dir(unit):
 
 # core.quotePath=false keeps non-ASCII names raw; -z on every path list keeps
 # quotes, tabs and newlines raw. Both, so no listing hands back a C-quoted name.
-# Replace refs and hooks are local state no commit records: replace refs change
-# what a checkout and a diff see, and a post-checkout hook runs inside the
-# fresh worktree. Both are off for every git call.
+# Replace refs, hooks and sparse checkout are local state no commit records:
+# replace refs change what a checkout and a diff see, a post-checkout hook runs
+# inside the fresh worktree, and a sparse checkout leaves files out of it. All
+# are off for every git call.
 GIT = ["git", "--no-replace-objects", "-c", "core.quotePath=false",
-       "-c", "core.hooksPath=/dev/null", "-c", "core.attributesFile=/dev/null"]
-# Diffs ignore external diff programs and textconv drivers from local config.
-DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames"]
+       "-c", "core.hooksPath=/dev/null", "-c", "core.attributesFile=/dev/null",
+       "-c", "core.sparseCheckout=false", "-c", "core.sparseCheckoutCone=false",
+       "-c", "index.sparse=false"]
+# Diffs ignore external diff programs, textconv drivers, color and binary
+# attributes (-diff, diff.<driver>.binary) from local config.
+DIFF = ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--text"]
 
 
 def git_env():
@@ -842,15 +846,6 @@ def fresh_worktree(root, rev, label):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def hidden_index_entries(root):
-    """Tracked paths whose index flags hide local edits from `git status`.
-
-    `ls-files -v` tags assume-unchanged entries with a lowercase letter and
-    skip-worktree entries with S."""
-    out = git_raw("ls-files", "-v", "-z", cwd=root)
-    return [e[2:] for e in out.split("\0") if len(e) > 2 and (e[0].islower() or e[0] == "S")]
-
-
 # --- command execution ----------------------------------------------------------
 def child_env():
     """The environment for criterion commands, and the names cleared from it.
@@ -1087,11 +1082,6 @@ def cmd_run(args):
     # the fresh worktree below never sees them.
     if git("status", "--porcelain", "-z", "--untracked-files=no", cwd=root):
         raise Usage("working tree has uncommitted changes; commit them so the receipt names what ran")
-    hidden = hidden_index_entries(root)
-    if hidden:
-        raise Usage("skip-worktree or assume-unchanged entries hide local edits from git; clear "
-                    "them with `git update-index --no-skip-worktree --no-assume-unchanged`: "
-                    + ", ".join(hidden[:10]))
 
     base, head = launch["base_sha"], head_sha(root)
     env, cleared = child_env()

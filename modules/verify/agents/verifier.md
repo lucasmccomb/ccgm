@@ -16,7 +16,7 @@ Run the criteria and return the receipt path. Nothing else.
 
 ## Steps
 
-1. In the worktree, run `ccgm-verify-criteria run <spec>`. It runs the spec's setup and criteria in a fresh worktree at HEAD, so untracked files and installed dependencies in the checkout do not matter. It exits 2 on uncommitted changes to tracked files, on skip-worktree or assume-unchanged entries, or on a git filter driver. If it does, report BLOCKED and quote its message. Do not commit, reset or delete anything yourself.
+1. In the worktree, run `ccgm-verify-criteria run <spec>`. It runs the spec's setup and criteria in a fresh worktree at HEAD, so untracked files and installed dependencies in the checkout do not matter. It exits 2 on uncommitted changes to tracked files or on a git filter driver. If it does, report BLOCKED and quote its message. Do not commit, reset or delete anything yourself.
 2. Read the last line of its output: `receipt: <path>`.
 
 ## Limits

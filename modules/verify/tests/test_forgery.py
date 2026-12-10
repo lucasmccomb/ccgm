@@ -263,7 +263,7 @@ class ChildEnvironmentTests(ForgeryCase):
 
 
 class HiddenIndexStateTests(ForgeryCase):
-    """Index flags hide a local edit from `git status`; run must refuse them."""
+    """Index flags hide a local edit from `git status`; the fresh tree never sees it."""
 
     def hide_edit(self, flag):
         self.make_repo()
@@ -274,9 +274,9 @@ class HiddenIndexStateTests(ForgeryCase):
         self.git("update-index", flag, "tests/acceptance/test_nc1.sh")
         self.assertEqual(self.git("status", "--porcelain"), "")
         r = self.criteria("run", self.spec)
-        self.assertEqual(r.rc, 2, r.text)
-        self.assertIn("tests/acceptance/test_nc1.sh", r.text)
-        self.assertFalse((self.run_dir() / "receipt.json").exists())
+        self.assertEqual(r.rc, 1, r.text)
+        got = {c["id"]: c["result"] for c in self.receipt()["criteria"]}
+        self.assertEqual(got["NC-1"], "fail", r.text)
 
     def test_skip_worktree_entry_is_refused(self):
         self.hide_edit("--skip-worktree")

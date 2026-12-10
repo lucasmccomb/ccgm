@@ -416,6 +416,50 @@ class GitStateTests(ForgeryCase):
         self.assertIn(needle, r.err)
         self.assertFalse((self.run_dir() / "receipt.json").exists())
 
+    def test_sparse_checkout_cannot_hide_a_protected_failing_test(self):
+        spec = self.good_spec()
+        spec["criteria"] = spec["criteria"][1:] + [{"id": "AC-ALL", "text": "every acceptance script passes",
+                             "verify": {"cmd": 'for f in tests/acceptance/*.sh; do '
+                                               '[ -e "$f" ] || continue; sh "$f" || exit 1; done',
+                                        "expect_exit": 0}}]
+        self.make_repo(spec)
+        self.launch()
+        self.write("impl.txt", "feature\n")  # no guard.txt, so test_nc1.sh fails
+        self.commit("half done")
+        self.git("sparse-checkout", "set", "--no-cone", "/*", "!/tests/acceptance/test_nc1.sh")
+        self.assertFalse((self.repo / "tests/acceptance/test_nc1.sh").exists())
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 1, r.text)
+        got = {c["id"]: c["result"] for c in self.receipt()["criteria"]}
+        self.assertEqual(got["AC-ALL"], "fail", r.text)
+
+    def test_local_diff_config_cannot_hide_an_added_skip(self):
+        for how in ("color.ui", "-diff info/attributes", "-diff .gitattributes", "binary driver"):
+            with self.subTest(how):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                self.make_repo()
+                self.write("tests/unit/test_t.py", "def test_t():\n    pass\n")
+                if how == "-diff .gitattributes":
+                    self.write(".gitattributes", "*.py -diff\n")
+                self.base = self.commit("unit test")
+                self.launch()
+                self.write("tests/unit/test_t.py",
+                           "import unittest\n\n@unittest.skip('later')\ndef test_t():\n    pass\n")
+                self.build_impl()
+                info = self.repo / ".git" / "info"
+                info.mkdir(exist_ok=True)
+                if how == "color.ui":
+                    self.git("config", "color.ui", "always")
+                elif how == "-diff info/attributes":
+                    (info / "attributes").write_text("*.py -diff\n")
+                elif how == "binary driver":
+                    self.git("config", "diff.bin.binary", "true")
+                    (info / "attributes").write_text("*.py diff=bin\n")
+                r = self.criteria("run", self.spec)
+                self.assertEqual(r.rc, 1, r.text)
+                self.assert_rejected_for("added test-weakening marker in tests/unit/test_t.py")
+
     def test_textconv_and_external_diff_cannot_hide_an_added_skip(self):
         for how in ("textconv", "external"):
             with self.subTest(how):
