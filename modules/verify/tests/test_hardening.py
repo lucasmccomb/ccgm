@@ -700,9 +700,10 @@ def npm_lock(pkgs, root_deps=None):
 
 
 
-def uv_lock(pkgs, project_deps=(), sdist_only=()):
+def uv_lock(pkgs, project_deps=(), sdist_only=(), with_sdist=()):
     """pkgs: {name: (version, [deps]) or (version, deps, source_toml)}.
-    Every package ships a wheel unless its name is in sdist_only."""
+    Every package ships only a wheel, unless its name is in sdist_only (only
+    an sdist) or with_sdist (a wheel and an sdist)."""
     out = ["version = 1", 'requires-python = ">=3.11"', "",
            "[[package]]", 'name = "x"', 'version = "0.1.0"', 'source = { virtual = "." }',
            "dependencies = [" + ", ".join(f'{{ name = "{d}" }}' for d in project_deps) + "]", ""]
@@ -712,9 +713,10 @@ def uv_lock(pkgs, project_deps=(), sdist_only=()):
         out += ["[[package]]", f'name = "{name}"', f'version = "{version}"', f"source = {source}",
                 "dependencies = [" + ", ".join(
                     f'{{ name = "{d[0]}", marker = "{d[1]}" }}' if isinstance(d, tuple)
-                    else f'{{ name = "{d}" }}' for d in deps) + "]",
-                f'sdist = {{ url = "https://files.pythonhosted.org/packages/{name}-{version}.tar.gz", '
-                f'hash = "sha256:{name}{version}" }}']
+                    else f'{{ name = "{d}" }}' for d in deps) + "]"]
+        if name in sdist_only or name in with_sdist:
+            out.append(f'sdist = {{ url = "https://files.pythonhosted.org/packages/{name}-{version}.tar.gz", '
+                       f'hash = "sha256:{name}{version}" }}')
         if name not in sdist_only:
             out.append(f'wheels = [{{ url = "https://files.pythonhosted.org/packages/'
                        f'{name}-{version}-py3-none-any.whl", hash = "sha256:w{name}{version}" }}]')
@@ -722,17 +724,19 @@ def uv_lock(pkgs, project_deps=(), sdist_only=()):
     return "\n".join(out) + "\n"
 
 
-def poetry_lock(pkgs, sdist_only=()):
+def poetry_lock(pkgs, sdist_only=(), with_sdist=()):
     """pkgs: {name: (version, {dep: spec}) or (version, deps, source_toml_lines)}.
-    Every package ships a wheel unless its name is in sdist_only."""
+    Every package ships only a wheel, unless its name is in sdist_only (only
+    an sdist) or with_sdist (a wheel and an sdist)."""
     out = []
     for name, entry in pkgs.items():
         version, deps = entry[0], entry[1]
         out += ["[[package]]", f'name = "{name}"', f'version = "{version}"',
-                "files = [" + (f'{{ file = "{name}-{version}-py3-none-any.whl", '
-                               f'hash = "sha256:w{name}{version}" }}, '
-                               if name not in sdist_only else "")
-                + f'{{ file = "{name}-{version}.tar.gz", hash = "sha256:{name}{version}" }}]', ""]
+                "files = [" + ", ".join(
+                    ([f'{{ file = "{name}-{version}-py3-none-any.whl", hash = "sha256:w{name}{version}" }}']
+                     if name not in sdist_only else [])
+                    + ([f'{{ file = "{name}-{version}.tar.gz", hash = "sha256:{name}{version}" }}']
+                       if name in sdist_only or name in with_sdist else [])) + "]", ""]
         if deps:
             out.append("[package.dependencies]")
             out += [f'{d} = "{s}"' for d, s in deps.items()]
@@ -865,12 +869,12 @@ class LockfileTests(LockfileCase):
         self.assert_rejected_for("changed lockfile: package-lock.json")
 
     # uv ----------------------------------------------------------------------
-    def uv_case(self, after_pkgs, project_deps=("requests",), sdist_only=()):
+    def uv_case(self, after_pkgs, project_deps=("requests",), sdist_only=(), with_sdist=()):
         py = lambda deps: '[project]\nname = "x"\ndependencies = ' + json.dumps(deps) + "\n"
         base = {"pytest": ("8.3.0", ["pluggy"]), "pluggy": ("1.5.0", [])}
         return self.change({"pyproject.toml": py([]), "uv.lock": uv_lock(base)},
                            {"pyproject.toml": py(["requests>=2"]),
-                            "uv.lock": uv_lock({**base, **after_pkgs}, project_deps, sdist_only)},
+                            "uv.lock": uv_lock({**base, **after_pkgs}, project_deps, sdist_only, with_sdist)},
                            allowed_dependencies={"pyproject.toml": ["requests"]},
                            allowed_lockfiles=["uv.lock"])
 
@@ -879,6 +883,9 @@ class LockfileTests(LockfileCase):
         with self.subTest("allowed but sdist-only"):
             self.assert_lockfile_weakened(
                 self.uv_case({"requests": ("2.32.0", [])}, sdist_only=("requests",)), "uv.lock")
+        with self.subTest("allowed with a wheel and an sdist"):
+            self.assert_lockfile_weakened(
+                self.uv_case({"requests": ("2.32.0", [])}, with_sdist=("requests",)), "uv.lock")
         for name, pkgs in {
             "new transitive": {"requests": ("2.32.0", ["urllib3"]), "urllib3": ("2.2.0", [])},
             "pytest swap": {"pytest": ("8.3.1", ["pluggy"]), "requests": ("2.32.0", [])},
@@ -891,13 +898,13 @@ class LockfileTests(LockfileCase):
                 self.assert_lockfile_weakened(self.uv_case(pkgs), "uv.lock")
 
     # poetry ------------------------------------------------------------------
-    def poetry_case(self, after_pkgs, sdist_only=()):
+    def poetry_case(self, after_pkgs, sdist_only=(), with_sdist=()):
         py = lambda deps: ('[tool.poetry.dependencies]\npython = "^3.11"\n'
                            + "".join(f'{k} = "{v}"\n' for k, v in deps.items()))
         base = {"pytest": ("8.3.0", {"pluggy": ">=1.5"}), "pluggy": ("1.5.0", {})}
         return self.change({"pyproject.toml": py({}), "poetry.lock": poetry_lock(base)},
                            {"pyproject.toml": py({"requests": "^2"}),
-                            "poetry.lock": poetry_lock({**base, **after_pkgs}, sdist_only)},
+                            "poetry.lock": poetry_lock({**base, **after_pkgs}, sdist_only, with_sdist)},
                            allowed_dependencies={"pyproject.toml": ["requests"]},
                            allowed_lockfiles=["poetry.lock"])
 
@@ -906,6 +913,10 @@ class LockfileTests(LockfileCase):
         with self.subTest("allowed but sdist-only"):
             self.assert_lockfile_weakened(
                 self.poetry_case({"requests": ("2.32.0", {})}, sdist_only=("requests",)),
+                "poetry.lock")
+        with self.subTest("allowed with a wheel and an sdist"):
+            self.assert_lockfile_weakened(
+                self.poetry_case({"requests": ("2.32.0", {})}, with_sdist=("requests",)),
                 "poetry.lock")
         for name, pkgs in {
             "new transitive": {"requests": ("2.32.0", {"urllib3": ">=2"}), "urllib3": ("2.2.0", {})},

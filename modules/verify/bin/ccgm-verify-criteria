@@ -1304,12 +1304,19 @@ def root_change_problem(old, new, kind, roots):
     return None
 
 
-def python_has_wheel(kind, record):
-    """Whether a uv or poetry package record lists at least one wheel."""
+def python_wheel_only(kind, record):
+    """Whether a uv or poetry package record can only install from a wheel.
+
+    Any sdist, or any file that is not a hashed .whl, lets the installer build
+    from source and run that build. Platform tags are not checked."""
     if kind == "uv":
-        return bool(record.get("wheels"))
-    return any(isinstance(f, dict) and str(f.get("file", "")).endswith(".whl")
-               for f in record.get("files") or [])
+        wheels = record.get("wheels")
+        return ("sdist" not in record and isinstance(wheels, list) and bool(wheels)
+                and all(isinstance(w, dict) and str(w.get("url", "")).endswith(".whl")
+                        and w.get("hash") for w in wheels))
+    files = record.get("files")
+    return (isinstance(files, list) and bool(files)
+            and all(isinstance(f, dict) and str(f.get("file", "")).endswith(".whl") for f in files))
 
 
 def lockfile_change_problem(root, base, head, path, allowed, reserved=frozenset()):
@@ -1319,7 +1326,7 @@ def lockfile_change_problem(root, base, head, path, allowed, reserved=frozenset(
     An entry may change only when its name is allowed. A new entry needs a
     registry source (checked by the reader); a new npm entry also needs an
     integrity hash and may not carry a bin unless its name is allowed. A new
-    or changed uv or poetry package must be allowed and ship a wheel. An
+    or changed uv or poetry package must be allowed and install from wheels only. An
     entry may be removed. No runner package may be added, changed or removed."""
     kind = PARSED_LOCKFILES.get(path.rsplit("/", 1)[-1].lower())
     if kind is None:
@@ -1364,11 +1371,11 @@ def lockfile_change_problem(root, base, head, path, allowed, reserved=frozenset(
         if kind != "npm":
             # A Python package can install pytest plugins, .pth files or entry
             # points the lockfile never shows, so only allowed names may be
-            # added, and each must ship a wheel rather than build from source.
+            # added or changed, and each must install from wheels only.
             if name not in roots:
                 return f"adds {key}, which is not an allowed dependency"
-            if not all(python_has_wheel(kind, rec) for rec in entry):
-                return f"{key} ships no wheel, so installing it runs its build"
+            if not all(python_wheel_only(kind, rec) for rec in entry):
+                return f"{key} can be built from source, so installing it may run its build"
             continue
         if kind == "npm":
             if not (isinstance(entry.get("integrity"), str) and entry["integrity"]):
