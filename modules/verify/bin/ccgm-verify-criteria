@@ -201,7 +201,7 @@ def lint_errors(spec):
                     errors.append(f"{name}: verify.cmd must be a non-empty string")
                 else:
                     try:
-                        split_cmd(verify["cmd"])
+                        command_paths({"criteria": [c]})  # nested sh -c scripts included
                     except ValueError as e:
                         errors.append(f"{name}: verify.cmd does not parse as a shell command ({e})")
                 ee = verify.get("expect_exit")
@@ -232,9 +232,10 @@ def lint_warnings(spec):
 
 
 # Runner flags whose value names a config file, plugin or directory the run
-# depends on. -c also carries a shell script after sh/bash -c, which is parsed
-# in turn.
+# depends on. A -c value that looks like a shell script (sh -c '...') is
+# parsed in turn instead of being taken as a path.
 VALUE_FLAGS = ("-c", "-p", "--config-file", "--rootdir", "--confcutdir")
+SCRIPT_CHARS = set(" \t\n;&|<>$`'\"()")
 GLOB_CHARS = re.compile(r"([*?\[\\])")
 
 
@@ -246,11 +247,12 @@ def split_cmd(cmd):
 
 
 def command_paths(spec):
-    """Repo-relative paths that runner flags in verify commands name.
+    """(path, must_exist) for each repo path that runner flags in verify commands name.
 
-    Each is protected whether or not the spec lists it. Paths outside the repo
-    and the repo root itself (".") are skipped; a spec that names "." would
-    otherwise protect every file. Raises ValueError on unbalanced quotes."""
+    Each path is protected whether or not the spec lists it. A -p module may
+    be an installed plugin, so its paths need not exist. Paths outside the
+    repo and the repo root itself (".") are skipped; "." would protect every
+    file. Raises ValueError when any command or nested script fails to parse."""
     found = []
 
     def add(value, flag):
@@ -259,22 +261,24 @@ def command_paths(spec):
                 return
             if "/" not in value and not value.endswith(".py"):
                 module = value.replace(".", "/")
-                value_list = [module + ".py", module]
+                values, must = [module + ".py", module], False
             else:
-                value_list = [value]
+                values, must = [value], False
         else:
-            value_list = [value]
-        for v in value_list:
+            values, must = [value], True
+        for v in values:
             v = os.path.normpath(v)
             if v not in (".", "") and not os.path.isabs(v) and not v.startswith(".."):
-                if v not in found:
-                    found.append(v)
+                if v not in [f for f, _ in found]:
+                    found.append((v, must))
 
     queue = [c["verify"]["cmd"] for c in spec.get("criteria") or []
              if isinstance(c, dict) and isinstance(c.get("verify"), dict)
              and isinstance(c["verify"].get("cmd"), str)]
     depth = 0
-    while queue and depth < 4:  # sh -c 'sh -c ...' nests at most this deep
+    while queue:
+        if depth >= 4:
+            raise ValueError("sh -c scripts nest more than 4 deep")
         nested = []
         for cmd in queue:
             tokens = split_cmd(cmd)
@@ -288,23 +292,36 @@ def command_paths(spec):
                     flag, value = tok[:2], tok[2:]
                 if value is None:
                     continue
-                add(value, flag)
-                if flag == "-c":
+                if flag == "-c" and SCRIPT_CHARS.intersection(value):
                     nested.append(value)
+                else:
+                    add(value, flag)
         queue, depth = nested, depth + 1
     return found
 
 
+def missing_named_paths(root, rev, spec):
+    """Command-named paths that must exist at rev but do not (case-insensitive)."""
+    out = git_raw("ls-tree", "-r", "-z", "--name-only", rev, cwd=root)
+    files = {f.lower() for f in out.split("\0") if f}
+    dirs = {"/".join(f.split("/")[:i]) for f in files for i in range(1, f.count("/") + 1)}
+    return [p for p, must in command_paths(spec)
+            if must and p.lower() not in files and p.lower() not in dirs]
+
+
 def effective_protected(spec, rel):
-    """Protected pathspecs: the spec's list, the spec file, and command-named files."""
+    """The spec's protected_paths, the spec file, and every command-named path.
+
+    Fails closed: a command that does not parse raises Usage, never yields
+    an empty list."""
     paths = list(spec.get("protected_paths") or [])
     if rel and rel not in paths:
         paths.append(rel)
     try:
         named = command_paths(spec)
-    except ValueError:
-        named = []  # lint rejects such a spec before launch
-    for p in named:
+    except ValueError as e:
+        raise Usage(f"a verify command does not parse, so its protected files are unknown: {e}")
+    for p, _ in named:
         p = GLOB_CHARS.sub(r"\\\1", p)  # protected_diff reads these as globs
         if p not in paths:
             paths.append(p)
@@ -345,8 +362,11 @@ def load_launch(folder, unit):
 
 # --- git-derived checks (shared with ccgm-verify-receipt) ---------------------
 def protected_diff(root, base, head, patterns):
-    """Files under the protected patterns that differ between base and head."""
-    specs = [f":(glob){p}" for p in patterns]
+    """Files under the protected patterns that differ between base and head.
+
+    icase: on a case-insensitive filesystem Runner/A.yml and runner/a.yml are
+    one file, so a protected pattern matches either spelling."""
+    specs = [f":(icase,glob){p}" for p in patterns]
     out = git_raw("diff", "--no-renames", "-z", "--name-only", base, head, "--", *specs, cwd=root)
     return sorted(p for p in out.split("\0") if p)
 
@@ -546,7 +566,12 @@ def cmd_lint(args):
     except Usage:
         pass
     rel = spec_rel(args.spec, root) if root else None
-    paths = effective_protected(spec, rel) if isinstance(spec, dict) else []
+    paths = []
+    if not errors:  # lint_errors already rejects a command that does not parse
+        paths = effective_protected(spec, rel)
+        if root:
+            errors = [f"command names {p}, which does not exist at HEAD; commit it first"
+                      for p in missing_named_paths(root, "HEAD", spec)]
     ok = not errors
     emit({"ok": ok, "errors": errors, "warnings": warnings, "protected_paths": paths}, args.json,
          [f"lint: {e}" for e in errors] + [f"lint: warning: {w}" for w in warnings]
@@ -561,6 +586,12 @@ def cmd_launch(args):
     if errors:
         for e in errors:
             print(f"launch: lint: {e}", file=sys.stderr)
+        return 1
+    missing = missing_named_paths(root, "HEAD", spec)
+    if missing:
+        for p in missing:
+            print(f"launch: command names {p}, which does not exist at HEAD; commit it first",
+                  file=sys.stderr)
         return 1
     if spec["unit"] != args.unit:
         raise Usage(f"--unit {args.unit} does not match the spec's unit {spec['unit']}")

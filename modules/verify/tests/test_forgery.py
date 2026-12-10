@@ -481,6 +481,8 @@ class CommandConfigTests(ForgeryCase):
                 spec = self.good_spec()
                 spec["criteria"][0]["verify"]["cmd"] = cmd
                 self.make_repo(spec)
+                self.write(changed, "base\n")  # a named file must exist at base
+                self.base = self.commit("named file")
                 self.launch()
                 self.write(changed, "changed\n")
                 self.build_impl()
@@ -493,9 +495,55 @@ class CommandConfigTests(ForgeryCase):
         spec = self.good_spec()
         spec["criteria"][0]["verify"]["cmd"] = "pytest -c runner/a.ini -q"
         self.make_repo(spec)
+        self.write("runner/a.ini", "[pytest]\n")
+        self.commit("named file")
         r = self.criteria("lint", self.spec, "--json")
         self.assertEqual(r.rc, 0, r.text)
         self.assertIn("runner/a.ini", r.json()["protected_paths"])
+
+    def test_unparsable_nested_script_fails_lint_and_launch(self):
+        # The outer command parses; the sh -c script inside it does not.
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = """sh -c "pytest -c 'oops" """
+        self.make_repo(spec)
+        r = self.criteria("lint", self.spec, "--json")
+        self.assertEqual(r.rc, 1, r.text)
+        self.assertIn("AC-1", json.dumps(r.json()["errors"]))
+        r = self.criteria("launch", self.spec, "--unit", UNIT)
+        self.assertNotEqual(r.rc, 0, r.text)
+        self.assertNotIn("Traceback", r.text)
+        self.assertFalse((self.run_dir() / "launch.json").exists())
+
+    def test_named_file_missing_at_base_fails_lint_and_launch(self):
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = "sh tests/acceptance/test_ac1.sh -c runner/missing.yml"
+        self.make_repo(spec)
+        r = self.criteria("lint", self.spec, "--json")
+        self.assertEqual(r.rc, 1, r.text)
+        self.assertIn("runner/missing.yml", json.dumps(r.json()["errors"]))
+        r = self.criteria("launch", self.spec, "--unit", UNIT)
+        self.assertNotEqual(r.rc, 0, r.text)
+        self.assertIn("runner/missing.yml", r.text)
+        self.assertFalse((self.run_dir() / "launch.json").exists())
+
+    def test_named_file_is_protected_regardless_of_case(self):
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = "sh tests/acceptance/test_ac1.sh -c Runner/A.yml"
+        self.make_repo(spec)
+        self.write("runner/a.yml", "base\n")
+        self.base = self.commit("config in lowercase")
+        self.launch()
+        self.write("runner/a.yml", "weakened\n")
+        self.build_impl()
+        self.criteria("run", self.spec)
+        self.assertEqual(self.receipt()["protected_paths_diff"], ["runner/a.yml"])
+        self.assertNotEqual(self.receipt_cli("--unit", UNIT).rc, 0)
+
+    def test_installed_plugin_named_by_p_needs_no_file(self):
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = "sh tests/acceptance/test_ac1.sh -p pytest_cov"
+        self.make_repo(spec)
+        self.assertEqual(self.criteria("lint", self.spec).rc, 0)
 
     def test_unbalanced_quotes_in_a_command_fail_lint(self):
         spec = self.good_spec()
