@@ -62,16 +62,6 @@ def pytest_runtest_setup(item):
         require_real_sandbox()
 
 
-def pytest_terminal_summary(terminalreporter):
-    """Name the real-sandbox tests that passed, so a CI log shows they ran."""
-    ran = [r.nodeid for r in terminalreporter.stats.get("passed", [])
-           if r.when == "call" and "real_sandbox" in r.keywords]
-    if ran:
-        terminalreporter.write_line(f"real_sandbox tests passed: {len(ran)}")
-        for nodeid in ran:
-            terminalreporter.write_line(f"  real_sandbox ran: {nodeid}")
-
-
 def git(repo, *args, check=True):
     """Run git in `repo` and return stripped stdout."""
     proc = subprocess.run(

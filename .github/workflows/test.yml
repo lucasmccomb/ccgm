@@ -126,5 +126,11 @@ jobs:
           bash modules/orrery/skills/orrery/scripts/likec4.sh playwright install chromium \
             || bash modules/orrery/skills/orrery/scripts/likec4.sh playwright install chromium
 
+      - name: Run the app-improve real-sandbox tests under bwrap (Linux)
+        # run-all.sh hides the output of passing suites. This run names each
+        # real-sandbox test in the log, so the log shows they ran under bwrap.
+        if: runner.os == 'Linux'
+        run: python3 -m pytest modules/app-improve/tests -m real_sandbox -v --no-header
+
       - name: Run every test
         run: bash tests/run-all.sh
