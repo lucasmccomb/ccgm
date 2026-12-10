@@ -11,6 +11,16 @@ from helpers import KitCase, UNIT
 
 
 class ForgeryCase(KitCase):
+    def script_criterion(self, body):
+        """Make the repo with AC-1 running a protected script holding body.
+        Lint refuses a word with whitespace or $( in a command, so checks
+        like these live in a script file."""
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = "sh tests/acceptance/check.sh"
+        self.make_repo(spec)
+        self.write("tests/acceptance/check.sh", body)
+        self.base = self.commit("check script")
+
     def check(self, *extra, unit=UNIT):
         """Run the checker with the orchestrator's anchors unless a test overrides one."""
         args = list(extra)
@@ -234,10 +244,8 @@ class RunInputTests(ForgeryCase):
         self.assertEqual(got["NC-1"], "fail")
 
     def test_p3_test_runner_override_env_is_cleared_and_recorded(self):
-        spec = self.good_spec()
-        spec["criteria"][0]["verify"]["cmd"] = (
-            'test "$PYTEST_ADDOPTS" = "-p no:cacheprovider" && test -z "$NODE_OPTIONS$UNITTEST_X"')
-        self.make_repo(spec)
+        self.script_criterion(
+            'test "$PYTEST_ADDOPTS" = "-p no:cacheprovider" && test -z "$NODE_OPTIONS$UNITTEST_X"\n')
         self.launch()
         self.build_impl()
         self.env.update(PYTEST_ADDOPTS="-k nothing", NODE_OPTIONS="--require x", UNITTEST_X="1")
@@ -252,10 +260,8 @@ class ChildEnvironmentTests(ForgeryCase):
     """Untracked and ignored files no longer reach the run: see test_hardening.UntrackedStateTests."""
 
     def test_python_children_write_no_bytecode_and_no_pytest_cache(self):
-        spec = self.good_spec()
-        spec["criteria"][0]["verify"]["cmd"] = (
-            'test "$PYTHONDONTWRITEBYTECODE" = 1 && test "$PYTEST_ADDOPTS" = "-p no:cacheprovider"')
-        self.make_repo(spec)
+        self.script_criterion(
+            'test "$PYTHONDONTWRITEBYTECODE" = 1 && test "$PYTEST_ADDOPTS" = "-p no:cacheprovider"\n')
         self.launch()
         self.build_impl()
         r = self.criteria("run", self.spec)
@@ -286,9 +292,7 @@ class HiddenIndexStateTests(ForgeryCase):
 
     def test_criteria_run_in_a_fresh_tree_not_the_checkout(self):
         root = str(self.tmp.resolve() / "repo")
-        spec = self.good_spec()
-        spec["criteria"][0]["verify"]["cmd"] = f'test "$(pwd -P)" != "{root}"'
-        self.make_repo(spec)
+        self.script_criterion(f'test "$(pwd -P)" != "{root}"\n')
         self.launch()
         self.build_impl()
         r = self.criteria("run", self.spec)
@@ -479,10 +483,7 @@ class CommandConfigTests(ForgeryCase):
         ("--rootdir", "sh tests/acceptance/test_ac1.sh --rootdir=rootd", "rootd/x.txt"),
         ("-p", "sh tests/acceptance/test_ac1.sh -p plug.mod", "plug/mod.py"),
         ("--confcutdir", "sh tests/acceptance/test_ac1.sh --confcutdir cut", "cut/x.txt"),
-        ("nested sh -c", "sh -c 'sh tests/acceptance/test_ac1.sh -c runner/d.yml'", "runner/d.yml"),
         ("after &&", "true&&sh tests/acceptance/test_ac1.sh -c runner/e.yml", "runner/e.yml"),
-        ("-c path with a space", """sh tests/acceptance/test_ac1.sh -c 'runner/my conf.yml'""",
-         "runner/my conf.yml"),
         ("-c path with ;", """sh tests/acceptance/test_ac1.sh -c 'runner/a;b.yml'""", "runner/a;b.yml"),
     ]
 
@@ -503,6 +504,18 @@ class CommandConfigTests(ForgeryCase):
                 rc = self.receipt()
                 self.assertEqual(rc["protected_paths_diff"], [changed])
                 self.assert_rejected_for(f"protected path changed since launch: {changed}")
+
+    def test_walk_still_reads_nested_scripts_and_spaced_paths(self):
+        # Lint refuses both forms now; the walk keeps reading them as a second line.
+        from test_hardening import load_criteria_module
+        mod = load_criteria_module()
+        for cmd, path in (("sh -c 'sh tests/acceptance/test_ac1.sh -c runner/d.yml'", "runner/d.yml"),
+                          ("sh tests/acceptance/test_ac1.sh -c 'runner/my conf.yml'",
+                           "runner/my conf.yml")):
+            with self.subTest(cmd):
+                named = [p for p, _ in mod.command_paths({"setup": cmd})]
+                self.assertIn(path, named)
+                self.assertIsNotNone(mod.hidden_construct(cmd))
 
     def test_lint_lists_files_named_by_runner_flags(self):
         spec = self.good_spec()

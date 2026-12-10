@@ -202,6 +202,41 @@ def is_regular_blob(root, rev, path):
     return mode in ("100644", "100755")
 
 
+def hidden_construct(cmd):
+    """Why cmd may hide a program name from the command walk, or None.
+
+    Lint refuses these instead of the walk modeling them, so every program a
+    valid spec runs is a plain word in a plain segment. cmd already parses."""
+    found = None
+    if "`" in cmd:
+        found = "a backtick"
+    elif "$(" in cmd:
+        found = "$( command substitution"
+    elif "<(" in cmd or ">(" in cmd:
+        found = "<( or >( process substitution"
+    else:
+        words = split_cmd(cmd)
+        names = [w.rsplit("/", 1)[-1] for w in words]
+        for i, (w, n) in enumerate(zip(words, names)):
+            if any(ch.isspace() for ch in w):
+                found = f"a word with whitespace ({w!r})"
+            elif n == "eval":
+                found = "eval"
+            elif n == "env":
+                for opt in words[i + 1:]:
+                    if opt and set(opt) <= SEPARATORS:
+                        break
+                    if opt.startswith("--split-string") or (
+                            opt.startswith("-") and not opt.startswith("--") and "S" in opt):
+                        found = "env -S or --split-string"
+            if found:
+                break
+    if found is None:
+        return None
+    return (f"uses {found}, which can hide the program it runs; put the command in a "
+            "script file under a protected path instead")
+
+
 def lint_errors(spec):
     errors = []
     if not isinstance(spec, dict):
@@ -243,6 +278,10 @@ def lint_errors(spec):
                         command_paths({"criteria": [c]})  # nested sh -c scripts included
                     except ValueError as e:
                         errors.append(f"{name}: verify.cmd does not parse as a shell command ({e})")
+                    else:
+                        hidden = hidden_construct(verify["cmd"])
+                        if hidden:
+                            errors.append(f"{name}: verify.cmd {hidden}")
                 ee = verify.get("expect_exit")
                 if not isinstance(ee, int) or isinstance(ee, bool):
                     errors.append(f"{name}: verify.expect_exit must be an integer")
@@ -268,6 +307,10 @@ def lint_errors(spec):
                 command_paths({"setup": setup})
             except ValueError as e:
                 errors.append(f"setup does not parse as a shell command ({e})")
+            else:
+                hidden = hidden_construct(setup)
+                if hidden:
+                    errors.append(f"setup {hidden}")
     if "allowed_dependencies" in spec:
         allowed = spec["allowed_dependencies"]
         if not isinstance(allowed, dict):

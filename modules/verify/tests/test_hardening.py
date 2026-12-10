@@ -927,6 +927,44 @@ class LockfileTests(LockfileCase):
                 validate(spec_with(allowed_lockfiles=bad), load_schema("criteria.schema.json"))
 
 
+class HiddenProgramLintTests(ForgeryCase):
+    """Lint refuses shell syntax that can hide a program name from the command walk."""
+
+    CONSTRUCTS = (
+        ("backtick", "sh tests/acceptance/test_ac1.sh `echo x`", "backtick"),
+        ("command substitution", "sh tests/acceptance/test_ac1.sh $(echo x)", "$("),
+        ("process substitution <(", "cat <(mytool)", "<("),
+        ("process substitution >(", "sh tests/acceptance/test_ac1.sh >(mytool)", ">("),
+        ("env -S", "env -S 'mytool --x' tests", "env -S"),
+        ("env -iS cluster", "env -iS mytool", "env -S"),
+        ("env --split-string", "env --split-string=mytool", "env -S"),
+        ("eval", "eval mytool", "eval"),
+        ("word with whitespace", "sh -c 'true || mytool'", "whitespace"),
+        ("tab in a word", "sh tests/acceptance/test_ac1.sh 'a\tb'", "whitespace"),
+    )
+
+    def lint(self, **fields):
+        shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+        self.make_repo(spec_with(**fields))
+        return self.criteria("lint", self.spec)
+
+    def test_lint_refuses_constructs_that_hide_programs(self):
+        for name, cmd, needle in self.CONSTRUCTS:
+            spec = ForgeryCase.good_spec(None)
+            spec["criteria"][0]["verify"]["cmd"] = cmd
+            for where, fields in (("verify.cmd", {"criteria": spec["criteria"]}),
+                                  ("setup", {"setup": cmd})):
+                with self.subTest(name, where=where):
+                    r = self.lint(**fields)
+                    self.assertEqual(r.rc, 1, r.text)
+                    self.assertIn(needle, r.text)
+                    self.assertIn("script file under a protected path", r.text)
+
+    def test_plain_commands_still_lint(self):
+        r = self.lint(setup="true || timeout -s KILL 30 mytool && env -i A=1 mytool")
+        self.assertEqual(r.rc, 0, r.text)
+
+
 class LockfileRawCase(LockfileCase):
     """Builders that edit a generated lockfile before the HEAD commit."""
 
@@ -1299,8 +1337,8 @@ class LockfileBinNameTests(LockfileRawCase):
         # The verify commands run `sh tests/acceptance/...`.
         with self.subTest("verify.cmd"):
             self.assert_lockfile_weakened(self.claim("sh"), "package-lock.json")
-        with self.subTest("setup, nested"):
-            self.assert_lockfile_weakened(self.claim("mytool", setup="sh -c 'true || mytool --x'"),
+        with self.subTest("setup"):
+            self.assert_lockfile_weakened(self.claim("mytool", setup="true || mytool --x"),
                                           "package-lock.json")
 
     def test_newly_reserved_fixed_names_are_weakening(self):
@@ -1315,9 +1353,9 @@ class LockfileBinNameTests(LockfileRawCase):
 
     def test_every_word_after_a_launcher_is_reserved(self):
         # timeout's -s takes a value; the program is the word after the duration.
-        for setup in ("sh -c 'true || timeout -s KILL 30 mytool'",
-                      "sh -c 'true || find . -name x -exec mytool {} +'",
-                      "sh -c 'true || env -u HOME mytool'"):
+        for setup in ("true || timeout -s KILL 30 mytool",
+                      "true || find . -name x -exec mytool {} +",
+                      "true || env -u HOME mytool"):
             with self.subTest(setup):
                 self.assert_lockfile_weakened(self.claim("mytool", setup=setup),
                                               "package-lock.json")
