@@ -120,7 +120,7 @@ def commit_worktree(worktree, message):
     gitutil.run(worktree, "add", "-A", "--", ".", *COMMIT_EXCLUDES)
     if gitutil.run(worktree, "diff", "--cached", "--quiet", check=False).returncode == 0:
         return None
-    line = _one_line(message) or "app-improve change"
+    line = commit_message(message)
     gitutil.run(worktree, *COMMIT_IDENTITY, "commit", "-q", "--no-verify", "-F", "-", input_text=line + "\n")
     return gitutil.head(worktree)
 

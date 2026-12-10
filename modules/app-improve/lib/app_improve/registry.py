@@ -9,15 +9,15 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .config import ID_RE
+
 DEFAULT_MAX_CONCURRENT = 1
 DEFAULT_DAILY_CAP_USD = 20.0
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "[::1]"}
-ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
 TOP_KEYS = {"maxConcurrent", "dailyCapUsd", "apps"}
 APP_KEYS = {"repo", "devOrigins"}
 

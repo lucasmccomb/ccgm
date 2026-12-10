@@ -66,7 +66,7 @@ def _relative_path(field, value):
     return value
 
 
-def _number(field, value):
+def _number(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
@@ -83,7 +83,7 @@ def validate(data):
 
     cfg = {**OPTIONAL_DEFAULTS, **data}
 
-    if not _number("version", cfg["version"]) or cfg["version"] != 1:
+    if not _number(cfg["version"]) or cfg["version"] != 1:
         _fail("version", "must be the number 1")
     if not isinstance(cfg["id"], str) or not ID_RE.match(cfg["id"]):
         _fail("id", "must be lowercase letters, digits, '.', '_' or '-' (max 64)")
@@ -97,7 +97,7 @@ def validate(data):
     cfg["checks"] = _argv_lists("checks", cfg["checks"])
     if cfg["land"] not in LAND_MODES:
         _fail("land", f"must be one of {sorted(LAND_MODES)}")
-    if not _number("budgetUsd", cfg["budgetUsd"]) or cfg["budgetUsd"] <= 0:
+    if not _number(cfg["budgetUsd"]) or cfg["budgetUsd"] <= 0:
         _fail("budgetUsd", "must be a number greater than 0")
     cfg["budgetUsd"] = float(cfg["budgetUsd"])
     if not isinstance(cfg["allowWeb"], bool):
