@@ -36,8 +36,17 @@ FIX_RE = re.compile(r"\b(fix|fixes|fixed|revert|reverts|hotfix|regression)\b", r
 # dontAsk denies anything outside the allow list instead of prompting.
 _REVIEWER_BASE = ('claude -p "/ce-review mode:headless base:{base} head:{head}" '
                   "--output-format json --setting-sources user --strict-mcp-config")
+# Read-only git only. A bare `git *` rule lets `git -c core.pager=...`, `git -c alias.x=!cmd` and `git config`
+# run arbitrary commands. Probing claude 2.1.325 showed the allow prefixes already refuse `git -c` and
+# `--exec-path`, but `git config core.pager '!cmd'` still ran, so the deny list names those forms too.
 DEFAULT_REVIEWER = (_REVIEWER_BASE + " --permission-mode dontAsk "
-                    '--allowedTools "Read,Grep,Glob,Agent,Task,Skill,Edit(.context/**),Bash(git *)"')
+                    '--allowedTools "Read,Grep,Glob,Agent,Task,Skill,Edit(.context/**),'
+                    "Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git rev-parse:*),Bash(git blame:*)\" "
+                    '--disallowedTools "Bash(git config:*),Bash(git -c:*),Bash(git --exec-path:*),'
+                    'Bash(git --config-env:*)"')
+# Environment for every git process the runner and the reviewer start inside an example: no system or
+# user git config, no pager. The repo's own .git/config still applies (see README).
+GIT_SAFE_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_PAGER": "cat"}
 UNSAFE_REVIEWER = _REVIEWER_BASE + " --permission-mode bypassPermissions"
 DEFAULT_JUDGE = "claude -p --output-format text --model sonnet"
 JUDGE_PROMPT = Path(__file__).resolve().parent.parent / "skills" / "review-eval" / "references" / "judge-prompt.md"
@@ -466,14 +475,15 @@ def run_example(row, outdir, cmd_template, adapter, timeout):
     wt = Path(row["worktree"])
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "-C", str(wt), "reset", "--hard", "-q"], capture_output=True)
-    subprocess.run(["git", "-C", str(wt), "clean", "-fdxq"], capture_output=True)
+    env = {**os.environ, **GIT_SAFE_ENV}
+    subprocess.run(["git", "-C", str(wt), "reset", "--hard", "-q"], capture_output=True, env=env)
+    subprocess.run(["git", "-C", str(wt), "clean", "-fdxq"], capture_output=True, env=env)
     fields = {"worktree": str(wt), "base": row["review_base"], "head": row["review_head"], "id": row["id"],
               "out": str(outdir), "diff": row["diff"]}
     argv = [tok.format_map(fields) for tok in shlex.split(cmd_template)]
     t0, timed_out, code = time.monotonic(), False, None
     try:
-        p = subprocess.run(argv, cwd=wt, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(argv, cwd=wt, capture_output=True, text=True, timeout=timeout, env=env)
         stdout, stderr, code = p.stdout, p.stderr, p.returncode
     except subprocess.TimeoutExpired as e:
         timed_out = True

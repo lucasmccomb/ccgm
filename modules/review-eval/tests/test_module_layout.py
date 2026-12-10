@@ -49,9 +49,23 @@ class DefaultReviewerTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
         tools = argv[argv.index("--allowedTools") + 1].split(",")
         self.assertIn("Edit(.context/**)", tools)
-        self.assertIn("Bash(git *)", tools)
         self.assertNotIn("Write", tools)
         self.assertNotIn("Bash", tools)
+
+    def test_default_command_allows_only_read_only_git_and_denies_config_forms(self):
+        argv = shlex.split(self.m.DEFAULT_REVIEWER)
+        tools = argv[argv.index("--allowedTools") + 1].split(",")
+        git_rules = [t for t in tools if t.startswith("Bash")]
+        self.assertEqual(sorted(git_rules), sorted(f"Bash(git {s}:*)" for s in
+                                                   ("diff", "log", "show", "rev-parse", "blame")))
+        self.assertFalse([t for t in tools if t in ("Bash(git *)", "Bash(git:*)", "Bash(*)")])
+        denied = argv[argv.index("--disallowedTools") + 1].split(",")
+        for rule in ("Bash(git config:*)", "Bash(git -c:*)", "Bash(git --exec-path:*)"):
+            self.assertIn(rule, denied)
+
+    def test_git_safe_env_disables_system_and_user_config_and_pager(self):
+        self.assertEqual(self.m.GIT_SAFE_ENV, {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null",
+                                               "GIT_PAGER": "cat"})
 
     def test_unsafe_reviewer_is_the_only_one_with_bypass(self):
         self.assertIn("bypassPermissions", self.m.UNSAFE_REVIEWER)

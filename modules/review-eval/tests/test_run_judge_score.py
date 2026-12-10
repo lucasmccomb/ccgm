@@ -291,6 +291,13 @@ class PipelineTests(unittest.TestCase):
         self.assertTrue(meta["timed_out"])
         self.assertEqual(meta["stages"]["final"]["status"], "failed")
 
+    def test_reviewer_subprocess_env_carries_the_git_safety_vars(self):
+        dump = f"{sys.executable} -c 'import json,os,sys; json.dump(dict(os.environ), open(sys.argv[1] + \"/env.json\", \"w\"))' {{out}}"
+        cli("run", "--evalset", self.out, "--run-id", "renv", "--reviewer", dump, "--only", "a")
+        env = json.loads((self.out / "runs" / "renv" / "a" / "env.json").read_text())
+        self.assertEqual((env["GIT_CONFIG_NOSYSTEM"], env["GIT_CONFIG_GLOBAL"], env["GIT_PAGER"]),
+                         ("1", "/dev/null", "cat"))
+
     def test_run_id_cannot_be_reused(self):
         args = ("run", "--evalset", self.out, "--run-id", "r4", "--reviewer", self.reviewer("ok"), "--only", "a")
         self.assertEqual(cli(*args).returncode, 0)

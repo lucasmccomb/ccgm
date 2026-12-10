@@ -97,10 +97,14 @@ A candidate qualifies when its window is fully observed (its date plus the windo
 `--reviewer` is a command template. Fields: `{worktree}`, `{base}`, `{head}`, `{id}`, `{out}`, `{diff}`. The command runs with the worktree as its working directory. The default runs ce-review headless:
 
 ```
-claude -p "/ce-review mode:headless base:{base} head:{head}" --output-format json --setting-sources user --strict-mcp-config --permission-mode dontAsk --allowedTools "Read,Grep,Glob,Agent,Task,Skill,Edit(.context/**),Bash(git *)"
+claude -p "/ce-review mode:headless base:{base} head:{head}" --output-format json --setting-sources user --strict-mcp-config --permission-mode dontAsk --allowedTools "Read,Grep,Glob,Agent,Task,Skill,Edit(.context/**),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git rev-parse:*),Bash(git blame:*)" --disallowedTools "Bash(git config:*),Bash(git -c:*),Bash(git --exec-path:*),Bash(git --config-env:*)"
 ```
 
-The worktree holds code under evaluation, which may carry its own `.claude` settings, hooks and MCP servers. The default loads only user settings (`--setting-sources user`), skips all MCP servers, denies any tool outside the allow list (`dontAsk`), and limits file writes to the `.context` artifact directory. The path rule is `Edit(.context/**)`: in `claude` 2.1.325 it covers the Write tool, while `Write(.context/**)` denied every write. `Bash(git *)` still lets the reviewer run any git subcommand.
+The worktree holds code under evaluation, which may carry its own `.claude` settings, hooks and MCP servers. The default loads only user settings (`--setting-sources user`), skips all MCP servers, denies any tool outside the allow list (`dontAsk`), and limits file writes to the `.context` artifact directory. The path rule is `Edit(.context/**)`: in `claude` 2.1.325 it covers the Write tool, while `Write(.context/**)` denied every write.
+
+Git is limited to `diff`, `log`, `show`, `rev-parse` and `blame`. A bare `git *` rule would let the reviewer run commands through `git -c core.pager=...`, `git -c alias.x='!cmd'`, `--exec-path` or `git config`. Probing `claude` 2.1.325 showed the prefix rules already refuse `git -c` and `--exec-path`, but `git config core.pager '!cmd'` ran and wrote the repo config, so the deny list names those forms. The runner also starts the reviewer, and its own `git reset` and `git clean`, with `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` and `GIT_PAGER=cat`, so no system or user git config applies.
+
+The repo's own `.git/config` still applies, and a hostile one can run commands (for example `core.fsmonitor`, or `diff.external` with `git show --ext-diff`). `build --isolate` makes a fresh repo with no inherited config, which closes this for the reviewer. Run untrusted eval sets in a sandbox (container or VM) regardless.
 
 `run --unsafe-bypass` swaps in `--permission-mode bypassPermissions` for the default command. Use it only inside a container or VM that holds nothing you need. It cannot modify a custom `--reviewer`; put the flags you want in that command.
 
