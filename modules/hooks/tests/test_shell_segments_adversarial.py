@@ -317,6 +317,43 @@ MORE_READERS = [
     row("grep-combined-bad-letter", "echo x | grep -rf p", "feat", AT_LEAST_ASK),
     row("uniq-two-files", "sort | uniq -c in.txt out.txt", "feat", AT_LEAST_ASK),
 ]
+# 16. Fail closed: a quoted argument holding a shell metacharacter makes
+#     the segment ambiguous unless the command is an allowlisted reader or
+#     the message/title/body value of git commit or gh pr|issue. The
+#     payload-runner list stays as a second layer.
+FAIL_CLOSED = [
+    *both_modes("failclosed-python-versioned-commit-main", "python3.12 -c 'x=1; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-node-eval-eq-commit-main", "node --eval='true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-node-print-eq-commit-main", "node --print='true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-fish-c-commit-main", "fish -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-csh-c-commit-main", "csh -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-busybox-sh-c-commit-main", "busybox sh -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-awk-program-commit-main", "awk 'BEGIN{x=1}; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-php-r-commit-main", "php -r 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-lua-e-commit-main", "lua -e 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-bun-e-commit-main", "bun -e 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-deno-eval-commit-main", "deno eval 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-flock-sh-c-commit-main", "flock /tmp/l sh -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-chroot-sh-c-commit-main", "chroot / sh -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-nsenter-sh-c-commit-main", "nsenter -t 1 sh -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-git-alias-bang-commit-main", "git -c alias.x='!true; git commit -m x' x", "main", "deny", "deny"),
+    *both_modes("failclosed-sudo-Es-commit-main", "sudo -Es 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-sudo-login-commit-main", "sudo --login 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("failclosed-wrapper-unknown-opt-commit-main", "nice --weird 3 sh -c 'true; git commit -m x'", "main", "deny", "deny"),
+    # echo and printf only print; text that mentions a command is not run.
+    *both_modes("printonly-echo-dq-payload-mention", 'echo "true; git commit -m x"', "main", ("allow", "ask"), ("allow", "ask")),
+    # echo and printf only print; text that mentions a command is not run.
+    *both_modes("printonly-printf-sq-payload-mention", "printf '%s' 'true; git commit -m x'", "main", ("allow", "ask"), ("allow", "ask")),
+    row("runner-python-versioned-ambiguous", "python3.12 -c 'print(1)'", "feat", AT_LEAST_ASK),
+    row("runner-node-eval-eq-ambiguous", "node --eval='console.log(1)'", "feat", AT_LEAST_ASK),
+    row("runner-sudo-cluster-ambiguous", "sudo -Ei whoami", "feat", AT_LEAST_ASK),
+    row("runner-wrapper-unknown-opt-ambiguous", "nice --weird 3 make", "feat", AT_LEAST_ASK),
+    row("runner-git-alias-bang-ambiguous", "git -c alias.x=!date x", "feat", AT_LEAST_ASK),
+    row("failclosed-commit-message-ok", 'git commit -m "#1217: fix (x); a | b"', "feat", ("allow", "ask", "pass")),
+    row("failclosed-commit-C-message-ok", 'git -C . commit -m "#1217: a; b"', "feat", ("allow", "ask", "pass")),
+    row("failclosed-gh-title-body-ok", "gh pr create --title 'a; b' --body 'c | d'", "feat", ("allow", "ask", "pass")),
+    row("failclosed-grep-pattern-ok", "grep -E 'a|b' file.txt", "feat", ("allow", "ask", "pass")),
+]
 # Each hook call in a CAPS row must finish inside this bound (seconds).
 HOOK_BOUND = 1.0
 # Lexer-level shapes; each must return within the wall-clock bound.
@@ -373,6 +410,9 @@ class Test01AdversarialRows(tc.TableCase):
 
     def test_when_in_doubt_ambiguous(self):
         self.check_rows(DOUBT)
+
+    def test_quoted_metacharacters_fail_closed(self):
+        self.check_rows(FAIL_CLOSED)
 
     def test_payload_runners_are_ambiguous(self):
         self.check_rows(PAYLOADS)
