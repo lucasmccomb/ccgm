@@ -804,10 +804,10 @@ class LockfileTests(LockfileCase):
                  "tiny": ("2.0.0", {"@scope/tinier": "^1"}), "@scope/tinier": ("1.0.0", {})}
         self.assert_passes(self.npm_case(after))
 
-    def test_new_install_path_passes_and_changed_existing_path_is_weakening(self):
-        # A new registry entry at a new path may be added; it cannot change what is installed.
+    def test_unreachable_or_changed_package_is_weakening(self):
+        # A new key must be reachable from an allowed dependency.
         after = {**self.BASE_NPM, "left-pad": ("1.3.0", {}), "stray": ("1.0.0", {})}
-        self.assert_passes(self.npm_case(after))
+        self.assert_lockfile_weakened(self.npm_case(after), "package-lock.json")
         base = {**self.BASE_NPM, "other": ("1.0.0", {})}
         manifest = json.dumps({"name": "x", "dependencies": {}}) + "\n"
         r = self.change({"package.json": manifest, "package-lock.json": npm_lock(base)},
@@ -1116,6 +1116,71 @@ class LockfileWholeEntryTests(LockfileRawCase):
                         allowed_dependencies={"pyproject.toml": ["requests"]},
                         allowed_lockfiles=["poetry.lock"])
         self.assert_lockfile_weakened(r, "poetry.lock")
+
+
+class LockfileResolutionTests(LockfileRawCase):
+    """Second review of the whole-entry rework: reachability, shadowing, install scripts, bins."""
+
+    MOCHA, DEBUG = LockfileWholeEntryTests.MOCHA, LockfileWholeEntryTests.DEBUG
+
+    def entry(self, name, version="1.0.0", **extra):
+        tail = name.rsplit("/", 1)[-1]
+        return {"version": version, "resolved": f"{NPM}/{name}/-/{tail}-{version}.tgz",
+                "integrity": f"sha512-{tail}{version}", **extra}
+
+    def test_install_script_on_a_new_package_is_weakening(self):
+        def unreachable(p):
+            p["node_modules/evil"] = self.entry("evil", hasInstallScript=True)
+
+        def reachable(p):
+            p["node_modules/left-pad"]["dependencies"] = {"evil": "^1.0.0"}
+            p["node_modules/evil"] = self.entry("evil", hasInstallScript=True)
+        for name, fn in (("unreachable", unreachable), ("reachable", reachable)):
+            with self.subTest(name):
+                self.assert_lockfile_weakened(self.npm_raw(fn), "package-lock.json")
+
+    def test_install_script_on_an_allowed_package_passes(self):
+        def allowed(p):
+            p["node_modules/left-pad"]["hasInstallScript"] = True
+        self.assert_passes(self.npm_raw(allowed))
+
+    def test_new_key_under_a_runner_is_weakening(self):
+        base = {"node_modules/mocha": self.MOCHA}
+
+        def nest(p):
+            p["node_modules/left-pad"]["dependencies"] = {"ms": "^2.0.0"}
+            p["node_modules/mocha/node_modules/ms"] = self.entry("ms", "2.0.0")
+        self.assert_lockfile_weakened(self.npm_raw(nest, base), "package-lock.json")
+
+    def test_new_key_that_shadows_an_existing_resolution_is_weakening(self):
+        # debug (not allowed) resolves ms to node_modules/ms at base. A new
+        # node_modules/debug/node_modules/ms, reachable through left-pad -> debug,
+        # would change what debug loads.
+        base = {"node_modules/debug": self.DEBUG, "node_modules/ms": self.entry("ms", "2.1.3")}
+
+        def shadow(p):
+            p["node_modules/left-pad"]["dependencies"] = {"debug": "^4.3.7"}
+            p["node_modules/debug/node_modules/ms"] = self.entry("ms", "2.0.0")
+        self.assert_lockfile_weakened(self.npm_raw(shadow, base), "package-lock.json")
+
+    def test_allowed_package_may_not_claim_a_runner_bin(self):
+        base = {"node_modules/mocha": self.MOCHA}
+
+        def claim(p):
+            p["node_modules/left-pad"]["bin"] = {"mocha": "cli.js"}
+
+        def claim_string(p):
+            p["node_modules/left-pad"]["bin"] = {"_mocha": "cli.js"}
+        for name, fn in (("mocha", claim), ("_mocha", claim_string)):
+            with self.subTest(name):
+                self.assert_lockfile_weakened(self.npm_raw(fn, base), "package-lock.json")
+
+    def test_allowed_package_with_its_own_bin_passes(self):
+        base = {"node_modules/mocha": self.MOCHA}
+
+        def own(p):
+            p["node_modules/left-pad"]["bin"] = {"left-pad": "cli.js"}
+        self.assert_passes(self.npm_raw(own, base))
 
 
 class LockfileGrammarTests(LockfileRawCase):

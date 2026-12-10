@@ -36,6 +36,7 @@ import datetime
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -933,6 +934,82 @@ def poetry_packages(data):
     return out
 
 
+def npm_resolve(requirer, name, keys):
+    """The install path node loads `name` from when required at `requirer`:
+    the nearest node_modules/<name> going up the directory tree, or None."""
+    d = requirer
+    while True:
+        candidate = f"{d}/node_modules/{name}" if d else f"node_modules/{name}"
+        if candidate in keys:
+            return candidate
+        if not d:
+            return None
+        d = posixpath.dirname(d)
+
+
+def npm_requires(entry):
+    """Dependency names an npm entry requires through its three install edges."""
+    return [n for t in ("dependencies", "optionalDependencies", "peerDependencies")
+            for n in (entry.get(t) or {})]
+
+
+def npm_reachable(locked, roots):
+    """Install paths at HEAD reachable from the allowed names by node's resolution."""
+    keys = set(locked.entries)
+    requirers = [""] + [k for k in locked.fixed if "node_modules/" not in k]
+    todo = [p for r in requirers for n in roots if (p := npm_resolve(r, n, keys))]
+    seen = set()
+    while todo:
+        path = todo.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        todo.extend(p for n in npm_requires(locked.entries[path][1])
+                    if (p := npm_resolve(path, n, keys)))
+    return seen
+
+
+def npm_bin_names(name, entry):
+    b = entry.get("bin")
+    if isinstance(b, str):
+        return {name.rsplit("/", 1)[-1]}
+    return set(b) if isinstance(b, dict) else set()
+
+
+def npm_problem(old, new, roots, runner):
+    """npm rules on top of the whole-entry comparison: reachability, shadowing,
+    install scripts, runner ancestors and runner bin names."""
+    old_keys, new_keys = set(old.entries), set(new.entries)
+    added, removed = new_keys - old_keys, old_keys - new_keys
+    for key in sorted(added | removed):
+        ancestors = key.split("node_modules/")[1:-1]
+        if any(runner.match(a.rstrip("/")) for a in ancestors):
+            return f"adds or removes {key} under a runner package"
+    reachable = npm_reachable(new, roots)
+    for key in sorted(added):
+        if key not in reachable:
+            return f"adds {key}, which no allowed dependency reaches"
+    runner_bins = set().union(*[npm_bin_names(n, e) for n, e in old.entries.values()
+                                if runner.match(n)] or [set()])
+    for key in sorted(new_keys):
+        name, entry = new.entries[key]
+        if key in old_keys and canonical(old.entries[key][1]) == canonical(entry):
+            continue
+        if entry.get("hasInstallScript") and name not in roots:
+            return f"{key} has an install script, and {name} is not an allowed dependency"
+        clash = npm_bin_names(name, entry) & runner_bins
+        if clash:
+            return f"{key} declares the runner bin {', '.join(sorted(clash))}"
+    # A new key may not change how an existing, non-allowed requirer resolves a name.
+    requirers = [(k, e) for k, (n, e) in old.entries.items() if n not in roots and k in new_keys]
+    for key, entry in requirers:
+        for dep in npm_requires(entry):
+            was, now = npm_resolve(key, dep, old_keys), npm_resolve(key, dep, new_keys)
+            if was and now != was and now in added:
+                return f"{now} shadows {was} for {key}"
+    return None
+
+
 LOCK_READERS = {"npm": npm_packages, "uv": uv_packages, "poetry": poetry_packages}
 
 
@@ -1085,7 +1162,7 @@ def lockfile_change_problem(root, base, head, path, allowed):
                 return f"{key} has no integrity hash"
             if "bin" in entry and name not in roots:
                 return f"adds {key} with a bin, and {name} is not an allowed dependency"
-    return None
+    return npm_problem(old, new, roots, runner) if kind == "npm" else None
 
 
 # Top-level module or package names a test runner imports by name. A file or
