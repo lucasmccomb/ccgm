@@ -38,6 +38,10 @@ or not the config exists:
    `~`, `$HOME`, `${HOME}`, `~/.claude` or `$HOME/.claude` (with or without a
    trailing `/` or `/*`), or resolves against the hook's cwd to the home
    directory, `~/.claude`, the config's directory, or an ancestor of any.
+A segment the hook cannot read is denied when its text contains `~`, `$HOME`,
+`${HOME}`, `.claude` or the home path. Each argument is checked as written, after
+`=` and after a short flag (`-C~/x`). A glob or brace pattern that spells the
+config file name is within the stated ceiling.
 `ccgm-machine-id --write-runner` is denied. The bring-up runs it outside a
 Claude Bash call.
 
@@ -191,9 +195,20 @@ def _protected(config: Path) -> list[str]:
     return [home, os.path.join(home, ".claude"), os.path.dirname(os.path.realpath(config))]
 
 
+def _forms(arg: str) -> list[str]:
+    """An argument as written, the value after `=` (`--opt=~/x`) and the value
+    after a short flag with an attached argument (`-C~/x`)."""
+    out = [arg]
+    if "=" in arg:
+        out.append(arg.split("=", 1)[1])
+    if re.match(r"-[A-Za-z].", arg):
+        out.append(arg[2:])
+    return out
+
+
 def _takes_protected_dir(argv: list[str], config: Path, cwd: str) -> bool:
     protected = _protected(config)
-    for arg in argv[1:]:
+    for arg in (form for a in argv[1:] for form in _forms(a)):
         if HOME_ARG.fullmatch(arg):
             return True
         path = os.path.join(cwd, _expand(arg))
@@ -205,6 +220,11 @@ def _takes_protected_dir(argv: list[str], config: Path, cwd: str) -> bool:
             if any(p == real or p.startswith(real.rstrip(os.sep) + os.sep) for p in protected):
                 return True
     return False
+
+
+def _mentions_home(text: str) -> bool:
+    home = os.path.expanduser("~")
+    return any(m in text for m in ("~", "$HOME", "${HOME}", ".claude", home, os.path.realpath(home)))
 
 
 def self_protect_hit(command: str, config: Path, cwd: str) -> bool:
@@ -224,10 +244,12 @@ def self_protect_hit(command: str, config: Path, cwd: str) -> bool:
     segments, coarse_only, ambiguous = policy_segments(command)
     for segment in segments + coarse_only:
         words = segment_words(segment)
-        if words is None:
+        normal = None if words is None else command_words(["$" if w.value is None else w.value for w in words])
+        if normal is None:  # unreadable: fail closed when it names home or .claude
+            if _mentions_home(segment):
+                return True
             continue
-        normal = command_words(["$" if w.value is None else w.value for w in words])
-        if not (normal and normal[1]) or normal[1][0].rsplit("/", 1)[-1] in READ_ONLY:
+        if not normal[1] or normal[1][0].rsplit("/", 1)[-1] in READ_ONLY:
             continue
         if _takes_protected_dir(normal[1], config, cwd):
             return True

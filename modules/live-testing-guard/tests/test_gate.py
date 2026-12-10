@@ -343,6 +343,37 @@ class GateDecisionTest(TempDirCase):
                 got = self.gate.decide(command, uuid_provider=lambda: RUNNER, config_path=self.config, cwd=str(cwd))
                 self.assertIsNotNone(got, command)
 
+    def test_a_segment_the_hook_cannot_read_is_denied_when_it_mentions_home_or_dot_claude(self):
+        home = os.path.expanduser("~")
+        rows = [
+            "sudo -s ls ~", "sudo -i rm -x ~/y", "sudo -s rm $HOME/x", "sudo -s rm ${HOME}/x",
+            "sudo -i touch ~/.claude/x", f"sudo -s touch {home}/x", "env -S 'ls' rm ~/y",
+            "sudo --no-such-option rm ~/y", "timeout --no-such-option 5 rm $HOME",
+            "rm " + "a " * 10000 + "~/zzz", "rm " + "a " * 10000 + "$HOME/zzz",
+            "rm " + "a " * 10000 + "x/.claude/zzz", "rm " + "a " * 10000 + f"{home}/zzz",
+        ]
+        for command in rows:
+            with self.subTest(command=command[:60]):
+                self.assertIsNotNone(self.decide(command, RUNNER), command[:60])
+        for command in ("sudo -s ls", "sudo -i make", "rm " + "a " * 10000 + "zzz", "timeout --no-such-option 5 ls"):
+            with self.subTest(command=command[:60]):
+                self.assertIsNone(self.decide(command, RUNNER), command[:60])
+
+    def test_an_argument_is_checked_as_written_after_equals_and_after_a_short_flag(self):
+        rows = [
+            "git -C~ status", "git -C~/.claude status", "git -C$HOME status", "make -C${HOME}/.claude",
+            "tar --directory=~/.claude -xf x.tar", "tar --directory=~ -xf x.tar", "rsync --files-from=$HOME x y",
+            "cp --target-directory=~/.claude x", "find --path=$HOME/.claude/ x", "chmod --reference=~ x",
+            "tar -C~ -xf x.tar", "tar -C${HOME}/ -xf x.tar", "git --work-tree=$HOME/.claude status",
+        ]
+        for command in rows:
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command, RUNNER), command)
+        for command in ("git -C~/work status", "tar --directory=~/work -xf x.tar", "make -C~/proj",
+                        "cp --target-directory=~/.claude/x x", "git -C /tmp/y status"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, RUNNER), command)
+
     def test_ordinary_commands_on_files_under_dot_claude_stay_allowed(self):
         wt = self.claude / "worktrees" / "e4"
         wt.mkdir(parents=True)
