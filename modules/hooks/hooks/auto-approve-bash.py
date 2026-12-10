@@ -286,6 +286,11 @@ _RESET_BLOCK_REASON = (
 
 
 def _smart_rule(segment: str) -> tuple[str | None, str | None]:
+    """Hard-block `git reset --hard` to a non-remote ref, however git is
+    reached. Allow a reset to `origin/` only when the segment starts
+    directly with `git reset`: a wrapper, an assignment (GIT_DIR=...), a
+    path to git or a git global option can change which repository or
+    which ref is reset, so those get no allow from this rule."""
     target = _reset_hard_target(segment)
     if target is None:
         # A segment the lexer cannot read with certainty (a payload runner,
@@ -295,7 +300,9 @@ def _smart_rule(segment: str) -> tuple[str | None, str | None]:
             return ("hard_block", _RESET_BLOCK_REASON)
         return (None, None)
     if target.startswith("origin/"):
-        return ("allow", "git reset --hard to remote ref (safe)")
+        if segment.split()[:2] == ["git", "reset"]:
+            return ("allow", "git reset --hard to remote ref (safe)")
+        return (None, None)
     return ("hard_block", _RESET_BLOCK_REASON)
 
 
@@ -374,6 +381,12 @@ def main() -> None:
         if smart_decision == "hard_block":
             hook_utils.hard_block(smart_reason or "destructive smart-rule matched")
 
+    # Deny patterns run before any smart allow: a segment a deny pattern
+    # matches loses its reset-to-remote allow, in every mode.
+    allow_patterns, deny_patterns = load_settings()
+    denied = [segment_decision(seg, [], deny_patterns) for seg in lexed]
+    smart = [(None, None) if d[0] == "deny" else s for s, d in zip(smart, denied)]
+
     # 2. Bypass mode: skip pattern matching. A reset-to-remote allow approves
     #    only its own segment, and an ambiguous command is never allowed.
     if hook_utils.is_bypass_mode(input_data):
@@ -385,7 +398,6 @@ def main() -> None:
         sys.exit(0)
 
     # 3. Pattern matching against settings.json allow/deny lists, per segment.
-    allow_patterns, deny_patterns = load_settings()
     decision, reason = chain_decision([
         (d, r) if d == "allow" else segment_decision(seg, allow_patterns, deny_patterns)
         for seg, (d, r) in zip(lexed, smart)

@@ -398,6 +398,45 @@ RESET_FORMS = [
     *both_modes("reset-wrapped-origin-ok", 'env X=1 git reset --hard origin/main', "feat", ("allow", "ask", "pass"), ("allow", "ask")),
     *both_modes("reset-mention-not-blocked", "echo 'git reset --hard HEAD~1'", "feat", ("allow", "ask"), ("allow", "ask")),
 ]
+# 19. The reset-to-origin smart allow applies only to a segment that starts
+#     directly with `git reset`: no wrapper, assignment, path or global
+#     option. The row harness reads a silent pass as allow, so these check
+#     the explicit permissionDecision each hook emits.
+ORIGIN_RESET_NO_ALLOW = [
+    'sudo git reset --hard origin/main',
+    'GIT_DIR=.git git reset --hard origin/main',
+    'env X=1 git reset --hard origin/main',
+    'git -C . reset --hard origin/main',
+    '/usr/bin/git reset --hard origin/main',
+    'nohup git reset --hard origin/main',
+    'git --git-dir=.git reset --hard origin/main',
+    'timeout 5 git reset --hard origin/main',
+    'command git reset --hard origin/main',
+]
+ORIGIN_RESET_ALLOW = 'git reset --hard origin/main'
+AAB = tc.HOOKS_DIR / "auto-approve-bash.py"
+
+
+def emitted(script, cmd, mode="default", repo="feat"):
+    """The explicit decision a hook prints: allow, ask, deny, exit2 or none."""
+    import json
+    import subprocess
+    path = tc._STATE["repos"][repo]
+    payload = json.dumps({"session_id": "chained-test", "tool_name": "Bash",
+                          "tool_input": {"command": cmd}, "permission_mode": mode,
+                          "cwd": str(path)})
+    proc = subprocess.run([sys.executable, str(script)], input=payload, cwd=str(path),
+                          capture_output=True, text=True, env=tc._STATE["env"], timeout=60)
+    if proc.returncode == 2:
+        return "exit2"
+    for line in proc.stdout.splitlines():
+        try:
+            return json.loads(line)["hookSpecificOutput"]["permissionDecision"]
+        except (ValueError, KeyError, TypeError):
+            continue
+    return "none"
+
+
 # Each hook call in a CAPS row must finish inside this bound (seconds).
 HOOK_BOUND = 1.0
 # Lexer-level shapes; each must return within the wall-clock bound.
@@ -457,6 +496,31 @@ class Test01AdversarialRows(tc.TableCase):
 
     def test_hard_reset_through_wrappers(self):
         self.check_rows(RESET_FORMS)
+
+    def test_origin_reset_allow_needs_bare_git(self):
+        for cmd in ORIGIN_RESET_NO_ALLOW:
+            for mode in ("default", BYPASS):
+                for script in (tc.DISPATCH, AAB):
+                    with self.subTest(cmd=cmd, mode=mode, hook=script.name):
+                        self.assertNotEqual(emitted(script, cmd, mode), "allow")
+        for mode in ("default", BYPASS):
+            for script in (tc.DISPATCH, AAB):
+                with self.subTest(cmd=ORIGIN_RESET_ALLOW, mode=mode, hook=script.name):
+                    self.assertEqual(emitted(script, ORIGIN_RESET_ALLOW, mode), "allow")
+
+    def test_deny_pattern_beats_origin_reset_allow(self):
+        import json
+        settings = tc._STATE["home"] / ".claude" / "settings.json"
+        saved = settings.read_text()
+        data = json.loads(saved)
+        data["permissions"]["deny"].append("Bash(git reset:*)")
+        settings.write_text(json.dumps(data))
+        try:
+            for script in (tc.DISPATCH, AAB):
+                with self.subTest(hook=script.name):
+                    self.assertIn(emitted(script, ORIGIN_RESET_ALLOW), ("deny", "exit2"))
+        finally:
+            settings.write_text(saved)
 
     def test_one_quote_parser_and_git_config(self):
         self.check_rows(ONE_QUOTE)

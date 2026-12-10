@@ -182,7 +182,9 @@ def force_branch_delete_check(data: dict) -> "hd.Result":
 def smart_rules_check(data: dict) -> "hd.Result":
     """git reset --hard smart-rule: allow remote-ref resets, hard-block others.
 
-    The allow covers this segment only; the chain rule decides the rest.
+    The allow covers this segment only; the chain rule decides the rest. This
+    check short-circuits, so a segment a settings deny pattern matches gets
+    no allow here and pattern_check denies it (deny before smart allow).
     """
     aab = _load_hook("aab", "auto-approve-bash.py")
     command = _command(data)
@@ -192,6 +194,9 @@ def smart_rules_check(data: dict) -> "hd.Result":
     if decision == "hard_block":
         return hd.Result(hd.HARD_BLOCK, reason or "destructive smart-rule matched")
     if decision == "allow":
+        _, deny_patterns = _settings()
+        if aab.segment_decision(command, [], deny_patterns)[0] == "deny":
+            return hd.Result()
         return hd.Result(hd.ALLOW, reason or "smart-rule allow")
     return hd.Result()
 
