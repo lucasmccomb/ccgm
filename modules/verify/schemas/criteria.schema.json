@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ccgm/verify/criteria.schema.json",
+  "title": "Criteria file",
+  "description": "specs/<unit>.json. Every criterion has a verify command or a rubric. ccgm-verify-criteria lint adds the rules a schema cannot state: unique ids, at least one kind negative, and a verify or rubric on each criterion.",
+  "type": "object",
+  "required": ["unit", "criteria", "protected_paths"],
+  "properties": {
+    "unit": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+    "spec_sha256": {"type": "string", "description": "Informational. launch records the authoritative hash."},
+    "criteria": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "text"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1},
+          "text": {"type": "string", "minLength": 1},
+          "kind": {"enum": ["negative", "judge"]},
+          "verify": {
+            "type": "object",
+            "required": ["cmd", "expect_exit"],
+            "properties": {
+              "cmd": {"type": "string", "minLength": 1},
+              "expect_exit": {"type": "integer"}
+            }
+          },
+          "rubric": {"type": "string", "minLength": 1}
+        },
+        "anyOf": [{"required": ["verify"]}, {"required": ["rubric"]}]
+      }
+    },
+    "protected_paths": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"type": "string", "minLength": 1}
+    },
+    "setup": {"type": "string", "minLength": 1, "description": "Runs in the fresh worktree before the criteria, for example npm ci. Read from the spec at the launch base only."},
+    "allowed_dependencies": {
+      "type": "object",
+      "additionalProperties": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+      "description": "Maps a package.json or pyproject.toml path to the dependency names the branch may add or change there. Read from the spec at the launch base only."
+    }
+  }
+}
