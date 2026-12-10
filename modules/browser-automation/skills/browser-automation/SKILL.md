@@ -87,6 +87,8 @@ description: >
 
 ## UI Verification (Browser Automation)
 
+First stop: the repo's `verify` skill (`.claude/skills/verify/`, or `verify-<area>` nearest the changed files). It already boots the app and drives the changed path. If none exists, run `/verify-setup`.
+
 **IMPORTANT**: When working on UI features or bug fixes, verify the changes work in the actual browser after deployment. Don't rely solely on tests passing.
 
 **Note**: This section covers **verification** (confirming fixes work). For **debugging** (diagnosing what's wrong), prefer MCP tools and CLI over browser automation.

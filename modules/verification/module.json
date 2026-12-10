@@ -8,7 +8,9 @@
   "files": {
     "rules/verification.md": { "target": "rules/verification.md", "type": "rule", "template": false },
     "rules/config-change-detection.md": { "target": "rules/config-change-detection.md", "type": "rule", "template": false },
-    "bin/ccgm-verify-baseline": { "target": "bin/ccgm-verify-baseline", "type": "script", "template": false }
+    "bin/ccgm-verify-baseline": { "target": "bin/ccgm-verify-baseline", "type": "script", "template": false },
+    "commands/verify-setup.md": { "target": "commands/verify-setup.md", "type": "command", "template": false },
+    "lib/verify-setup-platforms.md": { "target": "lib/verify-setup-platforms.md", "type": "doc", "template": false }
   },
   "tags": ["verification", "quality", "evidence", "completion"],
   "configPrompts": []
