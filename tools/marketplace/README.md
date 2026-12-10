@@ -14,7 +14,7 @@ This is repo tooling under `tools/marketplace/`. It is not an installable module
 
 ## Why a marketplace projection
 
-Claude Code plugins ship commands, agents, skills, hooks, and output styles — but a plugin's `CLAUDE.md` is **not** loaded as context, and a plugin can only contribute the `agent`/`subagentStatusLine` settings keys. So:
+Claude Code plugins ship commands, agents, skills, hooks, and output styles. A plugin's `CLAUDE.md` is **not** loaded as context. A plugin can only contribute the `agent`/`subagentStatusLine` settings keys. So:
 
 - **Commands / agents / skills / output styles** map cleanly to native plugin components.
 - **Rules** (`rules/*.md`), which the bash path auto-loads, are bridged by the SessionStart rule-injection hook.
@@ -55,6 +55,6 @@ The bash installer (`start.sh`) is canonical. The marketplace is an additive pro
 
 ## Rules of the road
 
-- Never hand-edit `marketplace.json` or any `plugin.json`. Edit `module.json` and run the generator.
+- Never hand-edit `marketplace.json` or any `plugin.json`. The generator writes them from `module.json`.
 - Never change the bash path to suit the plugin path. The bash installer is canonical.
 - After a module change, run the generator and commit its output in the same change.
