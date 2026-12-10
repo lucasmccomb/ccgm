@@ -62,10 +62,10 @@ class AllowedDependencyTests(ForgeryCase):
 
     def test_npm_specs_must_be_semver_ranges_or_tags(self):
         good = ["1.2.3", "^1.2.3", "~1.2", ">=1.0.0 <2.0.0", "1.x || 2.*", "1.2.3 - 2.3.4",
-                "*", "latest", "next", "v1.2.3", "1.2.3-beta.1"]
+                "*", "latest", "next", "beta", "canary-2", "v1.2.3", "1.2.3-beta.1"]
         bad = [".foo", "~/x", "/abs", "./rel", "file:../x", "link:../x", "workspace:*",
                "github:a/b", "git+https://x/y.git", "https://x/y.tgz", "npm:left-pad@1",
-               "a/b", "", "1.2.3; rm -rf /"]
+               "a/b", "", "1.2.3; rm -rf /", "foo.tgz", "x.tar.gz", "a.b", "my_tag"]
         for spec in good:
             with self.subTest(good=spec):
                 self.assert_passes(self.npm(["a"], {}, {"a": spec}))
@@ -127,6 +127,34 @@ class AllowedDependencyTests(ForgeryCase):
             with self.subTest(added):
                 self.assert_weakened(self.change({"pyproject.toml": ["requests"]}, "pyproject.toml",
                                                  base, base + added + "\n"), "pyproject.toml")
+
+    def optional(self, names, before, after):
+        doc = lambda groups: ('[project]\nname = "x"\ndependencies = []\n\n'
+                              '[project.optional-dependencies]\n'
+                              + "".join(f"{g} = {json.dumps(e)}\n" for g, e in groups))
+        return self.change({"pyproject.toml": names}, "pyproject.toml", doc(before), doc(after))
+
+    def test_optional_groups_are_keyed_by_name(self):
+        a, b = ("a", ["requests>=2"]), ("b", ["black>=24"])
+        # Reordering the groups changes nothing.
+        self.assert_passes(self.optional(["requests"], [a, b], [b, a, ]))
+        # A listed name may change inside its group.
+        self.assert_passes(self.optional(["requests"], [a, b], [("a", ["requests>=2.31"]), b]))
+        # Renaming or adding a group is weakening, even with the same entries.
+        for after in ([("c", ["requests>=2"]), b], [a, b, ("d", ["requests>=2"])]):
+            with self.subTest(after):
+                self.assert_weakened(self.optional(["requests"], [a, b], after), "pyproject.toml")
+
+    def test_names_that_normalize_alike_are_weakening(self):
+        base = '[tool.poetry.dependencies]\npython = "^3.11"\n'
+        for added in ('requests = "^2"\nRequests = "^3"\n', 'req-uests = "^2"\nreq_uests = "^2"\n'):
+            with self.subTest(added):
+                names = ["requests", "req-uests"]
+                self.assert_weakened(self.change({"pyproject.toml": names}, "pyproject.toml",
+                                                 base, base + added), "pyproject.toml")
+        dup = '[project]\nname = "x"\ndependencies = ["requests>=2", "Requests>=3"]\n'
+        self.assert_weakened(self.change({"pyproject.toml": ["requests"]}, "pyproject.toml",
+                                         dup, dup.replace(">=3", ">=4")), "pyproject.toml")
 
     def test_lint_rejects_a_bad_allowed_dependencies_map(self):
         for bad in (["package.json"], {"setup.cfg": ["a"]}, {"/abs/package.json": ["a"]},

@@ -624,7 +624,8 @@ _PARTIAL = (rf"v?{_XR}(?:\.{_XR}(?:\.{_XR}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)
 _SIMPLE = rf"(?:(?:<=|>=|<|>|=|~>?|\^)\s*)?{_PARTIAL}"
 _RANGE = rf"(?:{_PARTIAL}\s+-\s+{_PARTIAL}|{_SIMPLE}(?:\s+{_SIMPLE})*)"
 NPM_RANGE = re.compile(rf"^\s*{_RANGE}(?:\s*\|\|\s*{_RANGE})*\s*$")
-NPM_TAG = re.compile(r"^[A-Za-z][A-Za-z0-9._-]*$")
+# No dots or underscores: npm reads a value like foo.tgz as a local file.
+NPM_TAG = re.compile(r"^[A-Za-z][A-Za-z0-9-]*$")
 # PEP 508 with a version: name, plain extras, one or more specifiers, plain
 # markers. No '@' (direct reference), no '/' or ':' anywhere.
 _SPEC = r"(?:===|~=|==|!=|<=|>=|<|>)\s*[A-Za-z0-9.*+!_-]+"
@@ -673,26 +674,40 @@ def npm_changes(doc):
 
 
 def python_tables(doc):
-    """{name: entry} per dependency container; None when a container is malformed."""
+    """{container: (kind, {normalized name: entry})}; None when a container is
+    malformed or holds two names that normalize alike.
+
+    Containers are keyed by name: "dependencies", "optional:<group>" and
+    "poetry", so reordering optional groups changes nothing and renaming one
+    changes the key set."""
     project = doc.get("project") or {}
-    poetry = ((doc.get("tool") or {}).get("poetry") or {}).get("dependencies") or {}
-    optional = project.get("optional-dependencies") or {} if isinstance(project, dict) else None
-    if not isinstance(project, dict) or not isinstance(optional, dict) or not isinstance(poetry, dict):
+    if not isinstance(project, dict):
         return None
-    tables = []
-    for entries in [project.get("dependencies") or [], *optional.values()]:
+    optional = project.get("optional-dependencies") or {}
+    poetry = ((doc.get("tool") or {}).get("poetry") or {}).get("dependencies") or {}
+    if not isinstance(optional, dict) or not isinstance(poetry, dict):
+        return None
+    lists = {"dependencies": project.get("dependencies") or [],
+             **{f"optional:{g}": e for g, e in optional.items()}}
+    containers = {}
+    for key, entries in lists.items():
         if not isinstance(entries, list):
             return None
         table = {}
         for e in entries:
             m = PEP508.match(e) if isinstance(e, str) else None
-            key = py_name(m.group(1)) if m else f"\0invalid:{e!r}"
-            if key in table:
-                return None  # a name listed twice cannot be compared entry by entry
-            table[key] = e
-        tables.append(("pep508", table))
-    tables.append(("poetry", {py_name(k): v for k, v in poetry.items()}))
-    return tables
+            name = py_name(m.group(1)) if m else f"\0invalid:{e!r}"
+            if name in table:
+                return None
+            table[name] = e
+        containers[key] = ("pep508", table)
+    table = {}
+    for k, v in poetry.items():
+        if py_name(k) in table:
+            return None
+        table[py_name(k)] = v
+    containers["poetry"] = ("poetry", table)
+    return containers
 
 
 def dependency_change_ok(root, base, head, path, names):
@@ -719,12 +734,10 @@ def dependency_change_ok(root, base, head, path, names):
     else:
         allowed = {py_name(n) for n in names}
         ot, nt = python_tables(old), python_tables(new)
-        if ot is None or nt is None:
-            return False
+        if ot is None or nt is None or set(ot) != set(nt):
+            return False  # duplicate names, or optional groups added, removed or renamed
         valid = {"pep508": lambda e: bool(PEP508.match(e)), "poetry": poetry_spec_ok}
-        pairs = [(o, n, valid[kind]) for (kind, o), (_, n) in zip(ot, nt)]
-        if len(ot) != len(nt):
-            return False  # optional-dependency groups added or removed
+        pairs = [(ot[k][1], nt[k][1], valid[ot[k][0]]) for k in ot]
     for o, n, valid in pairs:
         changed = changed_entries(o, n, valid)
         if changed is None or not changed <= allowed:
