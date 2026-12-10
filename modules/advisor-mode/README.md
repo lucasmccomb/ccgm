@@ -44,7 +44,7 @@ left by sessions that died are swept at the next session start.
 | File | Role |
 |------|------|
 | `commands/advisor.md` | `/advisor` toggles this session; explicit `on\|off\|status` accepted — `status` also lists every session in the mode |
-| `rules/advisor-mode.md` | The posture contract: loop, delegation ladder, floor, review contract |
+| `skills/advisor-mode/SKILL.md` | The posture contract: loop, delegation ladder, floor, review contract. A skill, not a rule, so it loads only when the mode is on; the per-turn posture injection names it |
 | `hooks/advisor-guard.py` | PreToolUse exit-2 gate: file writes confined to work-product paths; Bash default-deny with read-only + orchestration allowlist |
 | `hooks/advisor-posture.py` | UserPromptSubmit injection while this session's flag exists; also names the session id |
 | `hooks/advisor-session-start.py` | SessionStart: creates this session's flag, migrates the legacy global file, sweeps dead sessions' flags |
@@ -97,7 +97,8 @@ variable.
 
 ```bash
 cp commands/advisor.md ~/.claude/commands/
-cp rules/advisor-mode.md ~/.claude/rules/
+mkdir -p ~/.claude/skills/advisor-mode
+cp skills/advisor-mode/SKILL.md ~/.claude/skills/advisor-mode/
 cp hooks/advisor-guard.py hooks/advisor-posture.py ~/.claude/hooks/
 cp hooks/advisor-session-start.py hooks/advisor-session-end.py ~/.claude/hooks/
 # merge settings.partial.json into ~/.claude/settings.json

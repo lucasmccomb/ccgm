@@ -16,9 +16,9 @@
       "type": "command",
       "template": false
     },
-    "rules/advisor-mode.md": {
-      "target": "rules/advisor-mode.md",
-      "type": "rule",
+    "skills/advisor-mode/SKILL.md": {
+      "target": "skills/advisor-mode/SKILL.md",
+      "type": "skill",
       "template": false
     },
     "hooks/advisor-guard.py": {

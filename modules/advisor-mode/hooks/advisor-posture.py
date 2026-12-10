@@ -39,7 +39,9 @@ CONTEXT = (
     "costs real overhead — and copy any safety-critical session constraints "
     "into every spec, because subagents do not inherit them. Trivial or "
     "conversational turns: just answer directly. A guard denial means "
-    "delegate it, never shell-trick around it. /advisor off ends the mode."
+    "delegate it, never shell-trick around it. The autonomy rule's \"do it "
+    "yourself\" means a dispatched agent does it; never hand the user steps. "
+    "The advisor-mode skill holds the full contract. /advisor off ends the mode."
 )
 
 TRAILER = (

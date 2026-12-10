@@ -11,9 +11,9 @@
       "type": "skill",
       "template": false
     },
-    "rules/fix-first-review.md": {
-      "target": "rules/fix-first-review.md",
-      "type": "rule",
+    "skills/fix-first-review/SKILL.md": {
+      "target": "skills/fix-first-review/SKILL.md",
+      "type": "skill",
       "template": false
     }
   },

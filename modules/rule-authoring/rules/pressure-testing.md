@@ -1,3 +1,8 @@
+---
+paths:
+  - "**/rules/*.md"
+  - "**/.claude/rules/**"
+---
 # Pressure-Testing Rules
 
 A rule is validated by adversarial scenarios, not by reading it out loud. A rule that has never been run against an agent under realistic stress is a hypothesis.

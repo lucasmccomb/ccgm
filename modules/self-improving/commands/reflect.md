@@ -2,7 +2,7 @@
 
 Run the self-improving reflection loop for the current session. This command runs inline (not delegated to a subagent) to preserve full session context.
 
-Learnings are written to the schema-validated JSONL store at `~/.claude/learnings/{project-slug}/learnings.jsonl`; a pointer line is appended to MEMORY.md as a human-readable index.
+Learnings are written to the schema-validated JSONL store at `~/.claude/learnings/{project-slug}/learnings.jsonl`. Claude Code's auto-memory (`~/.claude/projects/*/memory/`) belongs to the harness and holds facts about the user, the project and references, under the harness's own instructions. This command never writes there.
 
 ---
 
@@ -94,19 +94,9 @@ Set confidence honestly:
 
 For learnings that apply across projects, set `--project _global`.
 
-### Phase 6: Dual-Write the MEMORY.md Index (optional)
-
-If a legacy MEMORY.md exists at `~/.claude/projects/*/memory/MEMORY.md`, append a one-line pointer so the human-readable index stays current:
-
-```markdown
-- [{type}] {short title} — id: {id} ({date})
-```
-
-The JSONL is the source of truth; MEMORY.md is a rendered view. If the two disagree, trust the JSONL.
-
 If nothing from the checklist warrants a learning entry, that is fine. Report "No patterns worth capturing from this session" and move on.
 
-### Phase 7: Report
+### Phase 6: Report
 
 Briefly state what was captured:
 - Number of learnings written (0 is valid)

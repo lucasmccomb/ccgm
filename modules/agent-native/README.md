@@ -11,7 +11,7 @@ The module installs four things: a rule file with the four principles, a self-ev
 3. **Composability** - New features become new prompts, not new code.
 4. **Emergent Capability** - The agent accomplishes things the product team did not explicitly design for.
 
-Full discussion with design-time guidance, runtime guidance, anti-patterns, and scope guidance in `rules/agent-native.md`.
+Full discussion with design-time guidance, runtime guidance, anti-patterns, and scope guidance in the `agent-native` skill (`skills/agent-native/SKILL.md`). It is a skill rather than an always-loaded rule, so it loads only when the work is agent-facing design.
 
 ## What This Module Provides
 
@@ -19,8 +19,8 @@ Files installed globally to `~/.claude/`:
 
 | Source | Target | Purpose |
 |--------|--------|---------|
-| `rules/agent-native.md` | `rules/agent-native.md` | Four principles with one section each plus design, runtime, and audit guidance |
-| `rules/agent-native-self-eval.md` | `rules/agent-native-self-eval.md` | Self-eval / red-team rubric: reference surface spec, parallel red-team procedure, pass criteria, and scoring |
+| `skills/agent-native/SKILL.md` | `skills/agent-native/SKILL.md` | Four principles with one section each plus design, runtime, and audit guidance |
+| `skills/agent-native/references/self-eval.md` | `skills/agent-native/references/self-eval.md` | Self-eval / red-team rubric: reference surface spec, parallel red-team procedure, pass criteria, and scoring |
 | `skills/agent-native-audit/SKILL.md` | `skills/agent-native-audit/SKILL.md` | `/agent-native-audit` - score a codebase with specific counts and concrete fixes |
 | `agents/reviewers/agent-native-reviewer.md` | `agents/reviewers/agent-native-reviewer.md` | Reviewer persona for `/ce-review` and standalone diff review |
 
@@ -29,15 +29,15 @@ Files installed globally to `~/.claude/`:
 ```bash
 # From the CCGM repo root:
 
-mkdir -p ~/.claude/rules
+mkdir -p ~/.claude/skills/agent-native/references
 mkdir -p ~/.claude/skills/agent-native-audit
 mkdir -p ~/.claude/agents/reviewers
 
-cp modules/agent-native/rules/agent-native.md \
-   ~/.claude/rules/agent-native.md
+cp modules/agent-native/skills/agent-native/SKILL.md \
+   ~/.claude/skills/agent-native/SKILL.md
 
-cp modules/agent-native/rules/agent-native-self-eval.md \
-   ~/.claude/rules/agent-native-self-eval.md
+cp modules/agent-native/skills/agent-native/references/self-eval.md \
+   ~/.claude/skills/agent-native/references/self-eval.md
 
 cp modules/agent-native/skills/agent-native-audit/SKILL.md \
    ~/.claude/skills/agent-native-audit/SKILL.md
@@ -77,11 +77,11 @@ The reviewer returns a structured critique with a verdict (approve / approve-wit
 
 ### Self-eval / red-team a surface
 
-Use `rules/agent-native-self-eval.md` to score whether a surface is genuinely agent-native and resilient. It defines a reference test surface (a small social-feed system with 12 minimum tools), a parallel red-team procedure that dispatches N agents against the deployed surface per the `subagent-patterns` dispatch model, and a pass/fail scorecard (zero exploits, >= 85% parity, >= 3/5 emergent prompts, zero granularity violations, error-quality spot-check). A red-team-free manual checklist is included for solo evaluation. The rubric doubles as a consistent standard for assessing agentic engineering work.
+Use `skills/agent-native/references/self-eval.md` to score whether a surface is genuinely agent-native and resilient. It defines a reference test surface (a small social-feed system with 12 minimum tools), a parallel red-team procedure that dispatches N agents against the deployed surface per the `subagent-patterns` dispatch model, and a pass/fail scorecard (zero exploits, >= 85% parity, >= 3/5 emergent prompts, zero granularity violations, error-quality spot-check). A red-team-free manual checklist is included for solo evaluation. The rubric doubles as a consistent standard for assessing agentic engineering work.
 
-### Use the rule as design guidance
+### Use the skill as design guidance
 
-Reference `rules/agent-native.md` when writing a system prompt for an AI assistant layer, when RFC-ing a new product surface, or when sketching the tool signature for a new feature. The design-time, runtime, and anti-patterns sections are structured for that use.
+Load the `agent-native` skill when writing a system prompt for an AI assistant layer, when RFC-ing a new product surface, or when sketching the tool signature for a new feature. The design-time, runtime, and anti-patterns sections are structured for that use.
 
 ## Dependencies
 

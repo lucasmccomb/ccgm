@@ -1,10 +1,6 @@
 # Subagent Patterns
 
-How to decompose work and delegate it to subagents (the Agent tool).
-
-## When to Use Subagents
-
-Use them when a task has three or more independent subtasks that can run in parallel, when research spans several files or systems at once, when verbose intermediate results would pollute the main context, or when several issues or PRs need independent completion. Do not use them for simple reads or searches (use Glob, Grep, Read), for sequential steps where each depends on the previous result, or for work that needs the conversation with the user.
+How to decompose work and delegate it to subagents (the Agent tool). When several independent issues or PRs need completion, run them in parallel.
 
 ## Task Decomposition
 

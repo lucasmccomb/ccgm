@@ -20,7 +20,7 @@ another's. This hook owns three jobs, in order:
      A flag whose transcript has not been touched in three days is removed
      too — including a session that is still alive but has been idle that
      long, which loses its gate until it runs `/advisor on` again (recorded
-     as a known gap in rules/advisor-mode.md). The current session's flag is
+     as a known gap in skills/advisor-mode/SKILL.md). The current session's flag is
      never touched; when no session id resolves there is no current session
      to exempt, so GC runs over every flag, which only reaches flags the
      rules above would sweep anyway.

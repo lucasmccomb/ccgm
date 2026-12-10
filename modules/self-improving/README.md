@@ -13,7 +13,7 @@ The reflection loop methodology with prescriptive trigger points:
 1. **Extract Experience** - After each task, identify what worked, what failed, and what surprised you
 2. **Identify Patterns** - Distill specific experiences into general reusable rules
 3. **Update Memory** - Log confirmed patterns to `~/.claude/learnings/{project-slug}/learnings.jsonl` via `ccgm-learnings-log`
-4. **Consolidate** - Periodically dedup, retire stale anchors, and reconcile with the legacy MEMORY.md
+4. **Consolidate** - Periodically dedup and retire stale anchors
 
 Includes a reflection checklist, mandatory trigger points, type vocabulary, and confidence tracking.
 
@@ -33,8 +33,8 @@ Full schema and model: `skills/learnings-store/SKILL.md`.
 
 | Command | Description |
 |---------|-------------|
-| `/reflect` | Run the reflection checklist inline; dual-writes learnings to JSONL and MEMORY.md index |
-| `/consolidate` | Review the JSONL store and legacy MEMORY.md; dedup, deprecate stale, reconcile |
+| `/reflect` | Run the reflection checklist inline; writes learnings to the JSONL store |
+| `/consolidate` | Review the JSONL store; dedup, deprecate stale, flag contradictions |
 | `/retro` | Generate a retrospective from git history over a time window (default 7d); supports `/retro global` across all repos |
 
 ### Bin
@@ -54,11 +54,9 @@ Full schema and model: `skills/learnings-store/SKILL.md`.
 | `precompact-reflection.py` | PreCompact | Reminds agent to capture patterns before context compaction |
 | `learnings-inject.py` | SessionStart | Opt-in (env-gated), prefix-cache-safe: surfaces top-ranked learnings for the current project at fresh session start only (never on resume/compact) |
 
-## Migration from MEMORY.md
+## Relationship to Auto-Memory
 
-The learnings store runs in parallel with the legacy `~/.claude/projects/*/memory/MEMORY.md` flow. `/reflect` dual-writes: structured entries to the JSONL (source of truth), pointer lines to MEMORY.md (rendered index). No automatic import of legacy entries - port manually via `ccgm-learnings-log --from-json ...` if worth keeping.
-
-The JSONL wins any disagreement. MEMORY.md is treated as a derived view that can be regenerated.
+Claude Code's own auto-memory (`~/.claude/projects/*/memory/`) belongs to the harness and holds facts about the user, the project and references. The learnings store holds generalized engineering patterns. `/reflect` and `/consolidate` never write into auto-memory; earlier versions appended pointer lines to its `MEMORY.md` and deleted entries they migrated, which broke the harness's index format.
 
 ## Cross-Module Integration
 
@@ -119,7 +117,7 @@ export PATH="$HOME/.claude/bin:$PATH"
 |------|------|-------------|
 | `rules/self-improving.md` | rule | Reflection loop, trigger points, checklist, learnings store usage, confidence tracking |
 | `skills/learnings-store/SKILL.md` | skill | Full schema, type vocabulary, decay formula, sanitizer, migration notes |
-| `commands/reflect.md` | command | Inline structured reflection workflow; dual-writes JSONL + MEMORY.md |
+| `commands/reflect.md` | command | Inline structured reflection workflow; writes the JSONL store |
 | `commands/consolidate.md` | command | Learnings maintenance via subagent (dedup, deprecate, reconcile) |
 | `commands/retro.md` | command | Windowed git-history retrospective; surfaces candidates for /reflect |
 | `bin/ccgm-learnings-log` | script | CLI to append, verify, contradict, deprecate, configure learnings |

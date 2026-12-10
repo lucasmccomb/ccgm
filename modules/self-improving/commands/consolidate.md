@@ -1,5 +1,5 @@
 ---
-description: Maintain the learnings store via delta-first ops (supersede over rewrite) - dedup, retire stale entries, reconcile with legacy MEMORY.md
+description: Maintain the learnings store via delta-first ops (supersede over rewrite) - dedup, retire stale entries, flag contradictions
 allowed-tools: Agent
 ---
 
@@ -18,7 +18,7 @@ After the agent completes, relay its report to the user exactly as received.
 
 ## Workflow Instructions
 
-Review the JSONL learnings store AND any legacy MEMORY.md files. Dedup, flag contradictions, retire stale entries, and keep the store tight.
+Review the JSONL learnings store. Dedup, flag contradictions, retire stale entries, and keep the store tight. Claude Code's auto-memory (`~/.claude/projects/*/memory/`) belongs to the harness and holds facts about the user, the project and references, under the harness's own instructions. Do not read, migrate, edit or delete its files.
 
 ### 0. Delta-First Policy (ACE) — read before touching anything
 
@@ -45,8 +45,6 @@ ccgm-learnings-search --list-projects
 # Dump current project (incl stale)
 ccgm-learnings-search --include-stale --max 200 --budget 100000 --format jsonl
 ```
-
-Also read any legacy MEMORY.md at `~/.claude/projects/*/memory/MEMORY.md` and the linked topic files. Note which entries exist only in MEMORY.md (not yet migrated).
 
 ### 2. Categorize Issues
 
@@ -118,20 +116,17 @@ PY
 
 If the guard rejects (exit 1), do **not** rewrite — flag the entry in the report under "Unresolved" for human review.
 
-For MEMORY.md entries worth keeping, port them via `ccgm-learnings-log --from-json '...'` and then remove the stale markdown.
-
 ### 4. Report
 
 ```
 ## Learnings Consolidation Report
 
-- **Entries reviewed**: N (JSONL) + N (MEMORY.md)
+- **Entries reviewed**: N
 - **Verifications**: N (counter delta — refreshed last_verified)
 - **Contradictions recorded**: N (counter delta)
 - **Superseded**: N (list old_id → new_id + one-line reason)   <- prefer this for content/anchor changes
 - **Deprecated**: N (list ids + one-line reason; only where no replacement existed)
 - **Whole-entry rewrites**: N (each one passed the compact_preserves_facts guard)
-- **Migrated from MEMORY.md**: N
 - **Rewrites rejected by fact-guard**: N (list ids; flagged for human review)
 - **Unresolved**: (any patterns that need human input)
 ```

@@ -438,7 +438,7 @@ When `--autonomous` is active, use these defaults in place of the user's answers
 
 ### 0.5.0 Menu-Gen Test
 
-Before confirming what to build, ask whether it needs to exist at all. See `modules/code-quality/rules/menu-gen-test.md` for the full rule.
+Before confirming what to build, ask whether it needs to exist at all. Load the `menu-gen-test` skill for the full check.
 
 Forcing question: **Could this be a single prompt + multimodal call instead of an app/script/feature? If yes, why are we building anything?**
 

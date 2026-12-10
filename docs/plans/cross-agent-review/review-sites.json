@@ -80,7 +80,7 @@
     {
       "name": "Agent-native / launch",
       "sources": [
-        "modules/agent-native/rules/agent-native-self-eval.md",
+        "modules/agent-native/skills/agent-native/references/self-eval.md",
         "modules/agent-native/skills/agent-native-audit/SKILL.md",
         "modules/launch/skills/launch/SKILL.md"
       ],
@@ -133,7 +133,7 @@
     "anchor_module_count": 79
   },
   "anchor_dependencies": [
-    "modules/advisor-mode/rules/advisor-mode.md",
+    "modules/advisor-mode/skills/advisor-mode/SKILL.md",
     "modules/advisor-mode/hooks/advisor-guard.py",
     ".github/workflows/test.yml"
   ]

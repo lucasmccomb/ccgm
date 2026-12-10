@@ -1,6 +1,6 @@
 # Commands Reference
 
-CCGM installs slash commands as `.md` files in `~/.claude/commands/` and skills as `SKILL.md` files in `~/.claude/skills/`. Type `/name` in a Claude Code session to run one. The catalog lists <!-- ccgm:generated command-count -->104<!-- /ccgm:generated command-count --> commands and skills, grouped by the module that installs them.
+CCGM installs slash commands as `.md` files in `~/.claude/commands/` and skills as `SKILL.md` files in `~/.claude/skills/`. Type `/name` in a Claude Code session to run one. The catalog lists <!-- ccgm:generated command-count -->109<!-- /ccgm:generated command-count --> commands and skills, grouped by the module that installs them.
 
 Unlike commands, skills may carry supporting assets (sub-docs, scripts, reference material) next to the `SKILL.md` entry point. A few names ship as both a command and a skill; the catalog counts each name once per module.
 
@@ -18,6 +18,7 @@ The tables are generated from each file's frontmatter `description` (first sente
 | Name | Description |
 |------|-------------|
 | `/advisor` | Toggle advisor mode for THIS session - the orchestrator delegates implementation to cheaper agents and reviews their work; a hard PreToolUse gate blocks its own edits while the mode is on |
+| `/advisor-mode` | Full contract for advisor mode: what the orchestrator does and never does, the spec, dispatch, review, triage and merge loop, the delegation ladder, the escape hatches and the guard's known gaps. |
 
 ### agent-manager
 
@@ -29,6 +30,7 @@ The tables are generated from each file's frontmatter `description` (first sente
 
 | Name | Description |
 |------|-------------|
+| `/agent-native` | Principles for surfaces an LLM agent drives as a first-class user: parity, granularity, composability and emergent capability, with design, runtime and audit guidance. |
 | `/agent-native-audit` | Audit a codebase against the four agent-native principles (parity, granularity, composability, emergent capability) and return a scored report with concrete counts and fix recommendations. |
 
 ### argus
@@ -96,6 +98,13 @@ The tables are generated from each file's frontmatter `description` (first sente
 | `/dispatch-status` | Check the status of dispatched agents across all cloud VMs |
 | `/dispatch-stop` | Stop all dispatched agents and optionally destroy cloud VMs |
 | `/vm-manage` | Manage Hetzner Cloud VMs for agent dispatch - create, destroy, status, health checks, and SSH access |
+
+### code-quality
+
+| Name | Description |
+|------|-------------|
+| `/menu-gen-test` | Intake check before building an app, script, feature or workflow: could one prompt or multimodal call do the job instead, and if so, what justifies building anything? |
+| `/spec-is-the-artifact` | Write the spec before the code, and fix the spec first when behavior drifts from it. |
 
 ### commands-core
 
@@ -281,6 +290,7 @@ The tables are generated from each file's frontmatter `description` (first sente
 
 | Name | Description |
 |------|-------------|
+| `/fix-first-review` | Output format for any review that proposes fixes to a diff: apply mechanical fixes and report them as AUTO-FIXED, and batch judgment calls into one NEEDS INPUT question. |
 | `/scope-drift` | Before reviewing code quality, compare stated intent (PR body, commit messages, TODOs, plan files) against the actual diff. |
 
 ### relevance-injection
@@ -311,7 +321,7 @@ The tables are generated from each file's frontmatter `description` (first sente
 
 | Name | Description |
 |------|-------------|
-| `/consolidate` | Maintain the learnings store via delta-first ops (supersede over rewrite) - dedup, retire stale entries, reconcile with legacy MEMORY.md |
+| `/consolidate` | Maintain the learnings store via delta-first ops (supersede over rewrite) - dedup, retire stale entries, flag contradictions |
 | `/learnings-store` | Schema, CLI, confidence decay, supersede chains, dwell window, git sync, and rollback for the personal learnings store at ~/.claude/learnings. |
 | `/reflect` | Structured Reflection |
 | `/retro` | Generate a retrospective from git history over a time window (default last 7 days) |

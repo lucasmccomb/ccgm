@@ -6,7 +6,7 @@ description: >
 
 # Learnings Store
 
-Structured, schema-validated, append-only JSONL store for personal, cross-project learnings. Replaces the narrative-only `MEMORY.md` flow with a queryable store that supports confidence decay, staleness detection, and token-budgeted injection into command context.
+Structured, schema-validated, append-only JSONL store for personal, cross-project learnings. A queryable store that supports confidence decay, staleness detection, and token-budgeted injection into command context.
 
 This is the **personal** counterpart to `compound-knowledge` (which is team-shared per-repo under `docs/solutions/`). Do not conflate the two. Compound-knowledge entries are committed and code-reviewed; learnings stay under `~/.claude/learnings/` and never leave your machine unless you explicitly opt-in.
 
@@ -21,7 +21,7 @@ Narrative markdown decays silently. A bullet from 2023 looks the same as a bulle
 3. **Injection is safe.** The write path sanitizes instruction-like patterns so pasted prompts cannot be replayed as instructions later.
 4. **Search is ranked.** Keyword + tag + type + confidence rank results; a token budget caps what gets injected into each command.
 
-MEMORY.md still exists as an index and human-readable rendered view, but the JSONL is the source of truth.
+Claude Code's auto-memory (`~/.claude/projects/*/memory/`) belongs to the harness and holds facts about the user, the project and references, under the harness's own instructions. The store holds generalized engineering patterns. Neither writes into the other.
 
 ---
 
@@ -390,13 +390,8 @@ Instead, `revert` computes the exact set of lines commit `<sha>` **added** (`git
 
 ---
 
-## Migration from MEMORY.md
+## Relationship to Auto-Memory
 
-The legacy flow wrote narrative markdown to `~/.claude/projects/*/memory/MEMORY.md`. The new flow:
-
-- **Dual-write during transition.** `/reflect` writes to the JSONL AND appends a pointer line to MEMORY.md for human browsing. Over time, MEMORY.md becomes a thin index rather than a content store.
-- **JSONL is truth.** If the two disagree, the JSONL wins. MEMORY.md is treated as a rendered view that can be regenerated.
-- **No automatic import.** Old MEMORY.md entries stay where they are; import them manually (via `ccgm-learnings-log --from-json ...`) only for the ones you actually want to keep.
-- **`/consolidate` reads both.** The consolidation pass dedupes across the JSONL and flags stale MEMORY.md entries for retirement.
+Claude Code writes its own auto-memory to `~/.claude/projects/*/memory/` (a `MEMORY.md` index plus one file per fact). That store belongs to the harness: facts about the user, the project and references. The learnings store holds generalized engineering patterns. `/reflect` and `/consolidate` never read, write, migrate or delete auto-memory files; the dreaming module's `reconcile_automemory.py` compares the two read-only.
 
 See `self-improving.md` for the reflection loop that feeds the store.

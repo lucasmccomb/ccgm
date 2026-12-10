@@ -1,6 +1,13 @@
+---
+paths:
+  - "**/rules/*.md"
+  - "**/.claude/rules/**"
+---
 # Rule Authoring
 
-A rule is not done until it holds under pressure. A rule that reads well in isolation but fails the first time an agent has a good excuse to skip it is a suggestion. Pressure-test every discipline rule against realistic rationalizations before it ships, and keep the shipped text lean: every rule loads into every session and every subagent, so each sentence is paid for on every request.
+A rule is not done until it holds under pressure. A rule that reads well in isolation but fails the first time an agent has a good excuse to skip it is a suggestion. Pressure-test every discipline rule against realistic rationalizations before it ships, and keep the shipped text lean: every rule without `paths:` loads into every session and every subagent, so each sentence is paid for on every request.
+
+Guidance that applies during one activity (reviewing a diff, authoring rules, project intake, one stack) does not belong in an always-loaded rule: make it a skill, or give the rule `paths:` frontmatter.
 
 ## Scope
 

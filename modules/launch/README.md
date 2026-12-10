@@ -44,7 +44,7 @@ cp modules/launch/examples/sample-spec.md ~/.claude/skills/launch/examples/sampl
 /launch path/to/spec.md mode:dry-run
 ```
 
-The skill expects a one-page spec in the format documented by `code-quality/rules/spec-is-the-artifact.md`: **Problem / Deliverables / Constraints / Done-when**. The skill is flexible to whatever the user provides — if a section is missing, it asks once and continues.
+The skill expects a one-page spec in the format documented by the `spec-is-the-artifact` skill (`code-quality/skills/spec-is-the-artifact/SKILL.md`): **Problem / Deliverables / Constraints / Done-when**. The skill is flexible to whatever the user provides — if a section is missing, it asks once and continues.
 
 ### Example flow
 
@@ -70,7 +70,7 @@ Per `git-workflow.md`: no `Co-Authored-By` Claude/AI/Anthropic trailers, no "Gen
 
 ### Spec is the input contract
 
-The skill takes a spec. It does not generate a spec. If the spec is missing details the skill needs (project name, framework, secrets), the skill asks once and continues — it does not silently invent. See `modules/code-quality/rules/spec-is-the-artifact.md`.
+The skill takes a spec. It does not generate a spec. If the spec is missing details the skill needs (project name, framework, secrets), the skill asks once and continues — it does not silently invent. See `modules/code-quality/skills/spec-is-the-artifact/SKILL.md`.
 
 ## Scope
 
@@ -100,7 +100,7 @@ The skill takes a spec. It does not generate a spec. If the spec is missing deta
 ## What `/launch` Is Not
 
 - **Not a replacement for `/cpm`.** `/launch` is for the initial creation of a project. Once the project exists and Pages is auto-deploying, ongoing changes go through `/cpm` (commit, PR, merge).
-- **Not a replacement for the agent-native self-eval rubric.** `/launch` produces a deployed site. The agent-native self-eval / red-team rubric (`rules/agent-native-self-eval.md`, from the `agent-native` module) evaluates whether that site (or any other system) satisfies the four agent-native principles. If you want a launched site that also passes that evaluation, run `/launch` first, then apply the rubric against the result.
+- **Not a replacement for the agent-native self-eval rubric.** `/launch` produces a deployed site. The agent-native self-eval / red-team rubric (`skills/agent-native/references/self-eval.md`, from the `agent-native` module) evaluates whether that site (or any other system) satisfies the four agent-native principles. If you want a launched site that also passes that evaluation, run `/launch` first, then apply the rubric against the result.
 - **Not a planning tool.** If the spec needs to be designed first, use `/brainstorm` and `/xplan` to produce the spec, then feed it to `/launch`.
 
 ## Design Decisions

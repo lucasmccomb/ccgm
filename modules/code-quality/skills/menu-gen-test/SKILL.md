@@ -1,3 +1,9 @@
+---
+name: menu-gen-test
+description: >
+  Intake check before building an app, script, feature or workflow: could one prompt or multimodal call do the job instead, and if so, what justifies building anything? Includes the dissolvability score. Load at project intake (/xplan, /research, /ideate) or before committing to build something new.
+---
+
 # Menu-Gen Test: Apps That Shouldn't Exist
 
 Before committing to build anything — a new app, a script, a feature, a workflow — ask one question first:

@@ -54,7 +54,7 @@ Sanitize user input before rendering (DOMPurify for HTML), validate uploads (MIM
 
 ## Build Verification
 
-Do not run lint, type-check, tests, or build after every code change. Run the full verification suite once, immediately before pushing, and never push failing tests, type errors, or lint errors. If the repo has a `.husky/pre-push` hook it runs automatically; otherwise run the same checks CI runs:
+Run the single test the current change needs as often as the TDD cycle asks. Run the full verification suite (lint, type-check, every test, build) once, immediately before pushing, not after every change, and never push failing tests, type errors, or lint errors. If the repo has a `.husky/pre-push` hook it runs automatically; otherwise run the same checks CI runs:
 
 ```bash
 npm run lint

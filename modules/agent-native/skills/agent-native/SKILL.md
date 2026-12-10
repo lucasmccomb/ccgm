@@ -1,3 +1,9 @@
+---
+name: agent-native
+description: >
+  Principles for surfaces an LLM agent drives as a first-class user: parity, granularity, composability and emergent capability, with design, runtime and audit guidance. Load when designing APIs, tools, data models or workflows an agent will call, or when reviewing a change to an agent-first app. For a red-team self-eval of a surface, read references/self-eval.md.
+---
+
 # Agent-Native Architecture
 
 Principles for building applications where an LLM agent is a first-class user, not an afterthought. Use these when designing product surfaces (APIs, tools, data models, workflows) that an agent must drive on behalf of a human.

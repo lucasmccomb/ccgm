@@ -99,7 +99,7 @@ Requires the `compound-knowledge` and `pr-review-toolkit` modules to be installe
 ## Dependencies
 
 - **`compound-knowledge`** - supplies the `learnings-researcher` agent used in Phase 1. If absent, Phase 1 is a no-op.
-- **`pr-review-toolkit`** - supplies the `scope-drift` skill used in Phase 2 and the `fix-first-review` rule used in Phase 6. If absent, a degraded in-line path is used.
+- **`pr-review-toolkit`** - supplies the `scope-drift` skill used in Phase 2 and the `fix-first-review` skill used in Phase 6. If absent, a degraded in-line path is used.
 - **`subagent-patterns`** - supplies the pass-paths-not-contents dispatch pattern used throughout.
 
 ## Relationship to Legacy Review Commands

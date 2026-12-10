@@ -377,7 +377,7 @@ if [ $dep_exit -eq 0 ]; then
 else
   fail "--add agent-native exited with code $dep_exit"
 fi
-if [ -e "$TEST5_HOME/.claude/rules/agent-native.md" ] && [ -e "$TEST5_HOME/.claude/rules/subagent-patterns.md" ]; then
+if [ -e "$TEST5_HOME/.claude/skills/agent-native/SKILL.md" ] && [ -e "$TEST5_HOME/.claude/rules/subagent-patterns.md" ]; then
   pass "--add resolves dependencies (agent-native + subagent-patterns installed)"
 else
   fail "--add did not resolve dependency subagent-patterns"

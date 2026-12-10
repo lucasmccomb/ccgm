@@ -107,7 +107,7 @@ copies disagreeing. match_backtick keeps its own escape loop and tracks no
 quote state — the shell's rule for a backtick span, applied with the unescape
 step above.
 
-KNOWN GAPS (documented in rules/advisor-mode.md): awk/heredoc bodies can
+KNOWN GAPS (documented in skills/advisor-mode/SKILL.md): awk/heredoc bodies can
 smuggle writes past the segment scan; wrapper commands are denied outright
 rather than unwrapped (env/xargs/shells); a relative path is resolved against
 this process's working directory rather than bash's, so after a `cd` it is
