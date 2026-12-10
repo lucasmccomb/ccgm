@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
 # CCGM - Retire modules that were removed from the repo.
 #
-# A module the install manifest lists but modules/ no longer holds is retired.
-# `update.sh --prune` removes what the install wrote for it, using the same
-# ownership rules as the rest of prune and uninstall:
-#   - a symlink into the CCGM checkout is CCGM's, live or dangling;
-#   - a copied file is CCGM's only while its sha256 still equals the hash the
-#     installer recorded in the manifest (fileHashes). A changed file, and a
-#     copied file with no recorded hash (an install from before fileHashes
-#     existed), is the user's: it stays and is reported;
-#   - hook registrations go through prune_settings_hooks.
-# Requires: lib/ui.sh, lib/modules.sh, lib/merge.sh sourced; jq.
+# A module is retired when the install manifest lists it, modules/<name> is gone
+# from the checkout, and the checkout's git history still shows what it shipped.
+# `update.sh --prune` removes what the install wrote for it:
+#   - a symlink into the checkout is CCGM's, live or dangling;
+#   - a copied file is CCGM's when its bytes match what the installer recorded
+#     (manifest fileHashes) or, with no recorded hash, match some version of
+#     modules/<name>/<src> in the checkout's git history;
+#   - a file that matches neither is the user's: it stays, stays listed in
+#     files[], and keeps the module in modules[], so the drift check keeps
+#     reporting it until the user removes it by hand;
+#   - the module's recorded settings merge is un-merged, except registrations
+#     of hook files that were kept.
+# Only files the module's last module.json in git history names are considered,
+# so a surviving module's dropped file is never touched.
+# Requires: lib/ui.sh, lib/modules.sh, lib/merge.sh sourced; jq; git.
 
 # --- sha256 of a file ---
 ccgm_sha256() {
@@ -21,14 +26,92 @@ ccgm_sha256() {
   fi
 }
 
-# --- Print the manifest's modules that modules/ no longer holds ---
+# --- Resolve a directory to its physical path ---
+_retire_realpath() { (cd -P "$1" 2>/dev/null && pwd -P); }
+
+# --- Does the manifest belong to this checkout? ---
+# Usage: retire_root_ok "$manifest" "$ccgm_root"
+# Retirement compares the manifest with modules/, so it is only sound when the
+# manifest was written by the checkout that runs the update.
+retire_root_ok() {
+  local recorded here rec_real
+  recorded=$(jq -r '.ccgmRoot // empty' "$1" 2>/dev/null)
+  [ -n "$recorded" ] || return 1
+  rec_real=$(_retire_realpath "$recorded") || return 1
+  here=$(_retire_realpath "$2") || return 1
+  [ "$rec_real" = "$here" ]
+}
+
+# --- Print the modules the manifest lists whose directory is missing ---
 # Usage: list_retired_modules "$manifest" "$ccgm_root"
+# Only modules with a module.json in git history count: without it nothing says
+# what the module installed.
 list_retired_modules() {
   local manifest="$1" root="$2" mod
   while IFS= read -r mod; do
-    [ -n "$mod" ] && [ ! -f "${root}/modules/${mod}/module.json" ] && printf '%s\n' "$mod"
+    [ -n "$mod" ] || continue
+    [ -d "${root}/modules/${mod}" ] && continue
+    _retire_history_json "$root" "$mod" >/dev/null 2>&1 && printf '%s\n' "$mod"
   done < <(jq -r '.modules[]?' "$manifest" 2>/dev/null)
   return 0
+}
+
+# --- The module's last module.json from git history ---
+_retire_history_json() {
+  local root="$1" mod="$2" sha
+  sha=$(git -C "$root" log -1 --format=%H -- "modules/${mod}/module.json" 2>/dev/null)
+  [ -n "$sha" ] || return 1
+  git -C "$root" show "${sha}^:modules/${mod}/module.json" 2>/dev/null
+}
+
+# --- Every blob id modules/<mod>/<src> had in git history ---
+_retire_blob_ids() {
+  local root="$1" mod="$2" src="$3" sha
+  while IFS= read -r sha; do
+    # The deleting commit has no blob; `|| true` keeps that from tripping set -e.
+    [ -n "$sha" ] && { git -C "$root" rev-parse -q --verify "${sha}:modules/${mod}/${src}" 2>/dev/null || true; }
+  done < <(git -C "$root" log --format=%H -- "modules/${mod}/${src}" 2>/dev/null)
+  return 0
+}
+
+# --- Print src|target|merge for each file the module's last module.json names ---
+_retire_history_files() {
+  _retire_history_json "$1" "$2" \
+    | jq -r '.files // {} | to_entries[] | "\(.key)|\(.value.target)|\(.value.merge // false)"'
+}
+
+# --- Absolute install paths of a retired module that the manifest lists ---
+# Usage: retired_module_files "$claude_dir" "$manifest" "$ccgm_root" "$mod"
+retired_module_files() {
+  local claude_dir="$1" manifest="$2" root="$3" mod="$4" src target merge f
+  while IFS='|' read -r src target merge; do
+    [ "$merge" = "true" ] && continue
+    f="${claude_dir}/${target}"
+    jq -e --arg f "$f" '(.files // []) | index($f) != null' "$manifest" >/dev/null 2>&1 && printf '%s\n' "$f"
+  done < <(_retire_history_files "$root" "$mod")
+  return 0
+}
+
+# --- Print the manifest with retired modules' files removed from files[] ---
+# prune_settings_hooks treats files[] as CCGM-owned; a kept retired file must
+# not count, or its registrations would be dropped as stale.
+manifest_without_retired_files() {
+  local claude_dir="$1" manifest="$2" root="$3" mod all='[]' list
+  while IFS= read -r mod; do
+    [ -n "$mod" ] || continue
+    list=$(retired_module_files "$claude_dir" "$manifest" "$root" "$mod" | jq -R . | jq -s .)
+    all=$(jq -c --argjson l "$list" '. + $l' <<<"$all")
+  done < <(list_retired_modules "$manifest" "$root")
+  jq --argjson r "$all" '.files = ((.files // []) - $r)' "$manifest"
+}
+
+# --- Treat a fileHashes that is not an object as absent, with one warning ---
+normalize_file_hashes() {
+  local manifest="$1" tmp
+  jq -e '(.fileHashes // {}) | type == "object"' "$manifest" >/dev/null 2>&1 && return 0
+  ui_warn "Manifest fileHashes is not an object; treating it as absent."
+  tmp=$(mktemp)
+  jq '.fileHashes = {}' "$manifest" > "$tmp" && mv "$tmp" "$manifest"
 }
 
 # --- Print {path: sha256} for the copied files this install owns ---
@@ -38,17 +121,17 @@ list_retired_modules() {
 # edit made since is not blessed; a carried file with no earlier hash gets none.
 # Every other regular file was written by this run and is hashed now.
 manifest_file_hashes_json() {
-  local old="$1" f h carried lines=""
+  local old="$1" f c h carried lines=""
   for f in ${INSTALLED_FILES[@]+"${INSTALLED_FILES[@]}"}; do
     [ -L "$f" ] && continue
     [ -f "$f" ] || continue
     carried=false
-    case "$(printf '\n%s\n' "${CARRIED_FILES[@]+"${CARRIED_FILES[@]}"}")" in *"
-$f
-"*) carried=true ;; esac
+    for c in ${CARRIED_FILES[@]+"${CARRIED_FILES[@]}"}; do
+      [ "$c" = "$f" ] && { carried=true; break; }
+    done
     if [ "$carried" = true ]; then
       h=""
-      [ -n "$old" ] && [ -f "$old" ] && h=$(jq -r --arg f "$f" '.fileHashes[$f] // empty' "$old" 2>/dev/null)
+      [ -n "$old" ] && [ -f "$old" ] && h=$(jq -r --arg f "$f" '(.fileHashes | objects)[$f] // empty' "$old" 2>/dev/null)
       [ -n "$h" ] || continue
     else
       h=$(ccgm_sha256 "$f")
@@ -59,70 +142,130 @@ $f
   printf '%s' "$lines" | jq -R -s '[split("\n")[] | select(length > 0) | split("\t") | {(.[0]): .[1]}] | add // {}'
 }
 
+# --- Remove empty directories left by removed files ---
+# Only the parents of removed files, never claude_dir or a standard install dir.
+_retire_rmdir_parents() {
+  local claude_dir="$1" f d d_rel top; shift
+  for f in "$@"; do
+    d=$(dirname "$f")
+    while [ "$d" != "$claude_dir" ] && [ "${d#"$claude_dir"/}" != "$d" ]; do
+      d_rel="${d#"$claude_dir"/}"; top="${d_rel%%/*}"
+      case "$d_rel" in commands|rules|hooks|lib|scripts|agents|skills) break ;; esac
+      rmdir "$d" 2>/dev/null || break
+      d=$(dirname "$d")
+    done
+  done
+}
+
 # --- Retire every module the manifest lists that modules/ no longer holds ---
 # Usage: retire_modules "$claude_dir" "$manifest" "$ccgm_root"
-# Files the manifest lists that no remaining module ships belong to the retired
-# modules (the manifest does not record the owning module, and a retired
-# module's own module.json is gone). Returns 0.
+# Returns 0 (skipping retirement) when the checkout is not the manifest's, git
+# history is missing, or a surviving module's file list cannot be read.
 retire_modules() {
   local claude_dir="$1" manifest="$2" root="$3"
-  local retired=() surviving=() mod target f
+  local retired=() surviving=() mod
   while IFS= read -r mod; do
     [ -n "$mod" ] && retired+=("$mod")
   done < <(list_retired_modules "$manifest" "$root")
   [ ${#retired[@]} -gt 0 ] || return 0
 
+  if ! retire_root_ok "$manifest" "$root"; then
+    ui_warn "Not retiring ${retired[*]}: this checkout ($root) is not the one that wrote the manifest ($(jq -r '.ccgmRoot // "none recorded"' "$manifest")). Run update.sh from that checkout."
+    return 0
+  fi
+
+  # Targets a surviving module still ships. An unreadable module aborts the run.
+  local shipped listing target
+  shipped=$(mktemp)
   while IFS= read -r mod; do
-    [ -n "$mod" ] && [ -f "${root}/modules/${mod}/module.json" ] && surviving+=("$mod")
-  done < <(jq -r '.modules[]?' "$manifest")
-
-  # Everything a remaining module still ships, plus the merge targets.
-  local shipped orphans
-  shipped=$(mktemp); orphans=$(mktemp)
-  for mod in ${surviving[@]+"${surviving[@]}"}; do
-    while IFS='|' read -r _ target _; do
-      printf '%s\n' "${claude_dir}/${target}"
-    done < <(get_module_files "$mod" 2>/dev/null)
-  done > "$shipped"
-  jq -r '.mergedFiles[]?.target' "$manifest" >> "$shipped"
-  jq -r --arg d "${claude_dir}/" '.files[]? | select(startswith($d))' "$manifest" \
-    | grep -vxF -f "$shipped" | grep -v '/settings\.json$' > "$orphans" || true
-
-  local removed=0 kept=0 hash
-  while IFS= read -r f; do
-    [ -n "$f" ] || continue
-    if [ -L "$f" ]; then
-      if _link_into_root "$f" "$root"; then
-        rm -f "$f"; removed=$((removed + 1))
-      else
-        ui_warn "Kept (a link CCGM did not make): ${f#"$claude_dir/"}"; kept=$((kept + 1))
-      fi
-    elif [ -f "$f" ]; then
-      hash=$(jq -r --arg f "$f" '.fileHashes[$f] // empty' "$manifest")
-      if [ -n "$hash" ] && [ "$hash" = "$(ccgm_sha256 "$f")" ]; then
-        rm -f "$f"; removed=$((removed + 1))
-      else
-        ui_warn "Kept (changed since install, or no recorded hash): ${f#"$claude_dir/"}"; kept=$((kept + 1))
-      fi
+    [ -n "$mod" ] && [ -d "${root}/modules/${mod}" ] || continue
+    if ! listing=$(get_module_files "$mod" 2>/dev/null); then
+      ui_warn "Cannot read the file list of module $mod; not retiring anything."
+      rm -f "$shipped"; return 0
     fi
-  done < "$orphans"
+    while IFS='|' read -r _ target _; do
+      [ -n "$target" ] && printf '%s\n' "${claude_dir}/${target}"
+    done <<<"$listing"
+  done < <(jq -r '.modules[]?' "$manifest") > "$shipped"
 
-  # Hook registrations first: ownership reads the manifest's files[].
-  [ -f "${claude_dir}/settings.json" ] \
-    && prune_settings_hooks "${claude_dir}/settings.json" "$claude_dir" "$root" "$manifest" ${surviving[@]+"${surviving[@]}"}
-
-  local retired_json orphans_json tmp
-  retired_json=$(printf '%s\n' "${retired[@]}" | jq -R . | jq -s .)
-  orphans_json=$(jq -R . < "$orphans" | jq -s .)
-  tmp=$(mktemp)
-  jq --argjson r "$retired_json" --argjson o "$orphans_json" \
-    '.modules -= $r | .files = ((.files // []) - $o) | .fileHashes = ((.fileHashes // {}) | with_entries(select(.key as $k | $o | index($k) | not)))' \
-    "$manifest" > "$tmp" && mv "$tmp" "$manifest"
-  rm -f "$shipped" "$orphans"
-
+  local src tgt merge f hash ids id mine tmp
   for mod in "${retired[@]}"; do
-    ui_success "Retired module no longer in the repo: $mod"
+    local removed=() kept=() kept_targets=() entry_partials=() partial_ids=()
+    while IFS='|' read -r src tgt merge; do
+      if [ "$merge" = "true" ]; then
+        [ "$tgt" = "settings.json" ] && partial_ids+=($(_retire_blob_ids "$root" "$mod" "$src"))
+        continue
+      fi
+      f="${claude_dir}/${tgt}"
+      grep -qxF -- "$f" "$shipped" && continue
+      jq -e --arg f "$f" '(.files // []) | index($f) != null' "$manifest" >/dev/null || continue
+      if [ -L "$f" ]; then
+        if _link_into_root "$f" "$root"; then removed+=("$f"); else kept+=("$f"); kept_targets+=("$tgt"); fi
+      elif [ -f "$f" ]; then
+        mine=false
+        hash=$(jq -r --arg f "$f" '.fileHashes[$f] // empty' "$manifest")
+        if [ -n "$hash" ]; then
+          [ "$hash" = "$(ccgm_sha256 "$f")" ] && mine=true
+        else
+          id=$(git hash-object -- "$f" 2>/dev/null)
+          while IFS= read -r ids; do
+            [ -n "$id" ] && [ "$ids" = "$id" ] && { mine=true; break; }
+          done < <(_retire_blob_ids "$root" "$mod" "$src")
+        fi
+        if [ "$mine" = true ]; then removed+=("$f"); else kept+=("$f"); kept_targets+=("$tgt"); fi
+      else
+        removed+=("$f")   # already gone: drop it from the manifest
+      fi
+    done < <(_retire_history_files "$root" "$mod")
+
+    for f in ${removed[@]+"${removed[@]}"}; do
+      [ -e "$f" ] || [ -L "$f" ] && rm -f "$f"
+    done
+    _retire_rmdir_parents "$claude_dir" ${removed[@]+"${removed[@]}"}
+
+    # Un-merge the module's recorded settings partial, keeping registrations of kept hook files.
+    local kept_json removed_json
+    kept_json=$(printf '%s\n' ${kept_targets[@]+"${kept_targets[@]}"} | jq -R . | jq -s 'map(select(length > 0))')
+    while IFS= read -r f; do
+      [ -n "$f" ] && [ -f "$f" ] || continue
+      id=$(git hash-object -- "$f" 2>/dev/null)
+      for ids in ${partial_ids[@]+"${partial_ids[@]}"}; do
+        [ "$ids" = "$id" ] && { entry_partials+=("$f"); break; }
+      done
+    done < <(jq -r '.mergedFiles[]?.partial' "$manifest")
+    for f in ${entry_partials[@]+"${entry_partials[@]}"}; do
+      tmp=$(mktemp)
+      jq --argjson k "$kept_json" '
+        if .hooks then
+          .hooks |= (with_entries(.value |= (map(.hooks |= map(select((.command // "") as $c | ($k | any(. as $t | $c | contains($t))) | not))
+                                                | select((.hooks | length) > 0)))))
+          | .hooks |= with_entries(select((.value | length) > 0))
+          | if (.hooks | length) == 0 then del(.hooks) else . end
+        else . end' "$f" > "$tmp"
+      jq -r --arg p "$f" '.mergedFiles[]? | select(.partial == $p) | .target' "$manifest" | sort -u | while IFS= read -r mt; do
+        unmerge_settings "$mt" "$tmp" || ui_warn "Could not un-merge $mt for $mod; left untouched."
+      done
+      rm -f "$tmp" "$f"
+    done
+
+    removed_json=$(printf '%s\n' ${removed[@]+"${removed[@]}"} | jq -R . | jq -s 'map(select(length > 0))')
+    local partials_json
+    partials_json=$(printf '%s\n' ${entry_partials[@]+"${entry_partials[@]}"} | jq -R . | jq -s 'map(select(length > 0))')
+    tmp=$(mktemp)
+    jq --arg m "$mod" --argjson rm "$removed_json" --argjson ps "$partials_json" --argjson keep "${#kept[@]}" '
+      (if $keep == 0 then .modules -= [$m] else . end)
+      | .files = ((.files // []) - $rm)
+      | .fileHashes = ((.fileHashes // {}) | with_entries(select(.key as $k | ($rm | index($k)) | not)))
+      | .mergedFiles = ((.mergedFiles // []) | map(select(.partial as $p | ($ps | index($p)) | not)))' \
+      "$manifest" > "$tmp" && mv "$tmp" "$manifest"
+
+    if [ ${#kept[@]} -eq 0 ]; then
+      ui_success "Retired module no longer in the repo: $mod (removed ${#removed[@]} file(s))"
+    else
+      ui_warn "Retired module $mod: removed ${#removed[@]} file(s), kept ${#kept[@]} modified; remove by hand:"
+      for f in "${kept[@]}"; do ui_warn "  Kept (modified): ${f#"$claude_dir/"}"; done
+    fi
   done
-  ui_info "Removed $removed file(s), kept $kept the user changed."
+  rm -f "$shipped"
   return 0
 }

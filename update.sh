@@ -116,12 +116,23 @@ _check_installed_drift() {
   fi
 
   # --- Check 4: Retired modules (installed, but removed from the repo) ---
-  local retired_mod
-  while IFS= read -r retired_mod; do
-    [ -z "$retired_mod" ] && continue
-    ui_warn "Retired module still installed: $retired_mod (removed from the repo; run update.sh --prune)"
-    drift_count=$((drift_count + 1))
-  done < <(list_retired_modules "$manifest" "$CCGM_ROOT")
+  local retired_mod f
+  if retire_root_ok "$manifest" "$CCGM_ROOT"; then
+    local kept_n
+    while IFS= read -r retired_mod; do
+      [ -z "$retired_mod" ] && continue
+      kept_n=0
+      while IFS= read -r f; do
+        { [ -e "$f" ] || [ -L "$f" ]; } && kept_n=$((kept_n + 1))
+      done < <(retired_module_files "${HOME}/.claude" "$manifest" "$CCGM_ROOT" "$retired_mod")
+      if [ "$kept_n" -gt 0 ]; then
+        ui_warn "Retired module $retired_mod: $kept_n file(s) kept, remove by hand"
+      else
+        ui_warn "Retired module still installed: $retired_mod (removed from the repo; run update.sh --prune)"
+      fi
+      drift_count=$((drift_count + 1))
+    done < <(list_retired_modules "$manifest" "$CCGM_ROOT")
+  fi
 
   # --- Report ---
   if [ $drift_count -eq 0 ]; then
@@ -415,6 +426,25 @@ _prune_only() {
   fi
 
   ui_header "Prune"
+  normalize_file_hashes "$manifest"
+  # Retired modules' files are not CCGM-owned for the hook prune below: retire_modules
+  # has already un-merged the registrations their install added, so any that remain
+  # are the user's (or belong to a kept file).
+  local owned_manifest retired_rels retired_mod f
+  owned_manifest=$(mktemp)
+  manifest_without_retired_files "$claude_dir" "$manifest" "$CCGM_ROOT" > "$owned_manifest"
+  retired_rels=""
+  while IFS= read -r retired_mod; do
+    [ -n "$retired_mod" ] || continue
+    while IFS= read -r f; do
+      case "$f" in "$claude_dir"/hooks/*) retired_rels="${retired_rels}${f#"$claude_dir/hooks/"}"$'\n' ;; esac
+    done < <(retired_module_files "$claude_dir" "$manifest" "$CCGM_ROOT" "$retired_mod")
+  done < <(list_retired_modules "$manifest" "$CCGM_ROOT")
+  if [ -n "$retired_rels" ]; then
+    CCGM_PRIOR_HOOK_LINKS=$(printf '%s\n' "${CCGM_PRIOR_HOOK_LINKS:-}" | grep -vxF -f <(printf '%s' "$retired_rels") || true)
+    export CCGM_PRIOR_HOOK_LINKS
+  fi
+
   repair_dangling_symlinks "$claude_dir"
   retire_modules "$claude_dir" "$manifest" "$CCGM_ROOT"
   local modules=() mod
@@ -422,7 +452,7 @@ _prune_only() {
     [ -n "$mod" ] && modules+=("$mod")
   done < <(jq -r '.modules[]?' "$manifest")
   _sync_modules "$claude_dir" "$manifest" ${modules[@]+"${modules[@]}"} || return 1
-  prune_settings_hooks "${claude_dir}/settings.json" "$claude_dir" "$CCGM_ROOT" "$manifest" ${modules[@]+"${modules[@]}"} \
+  prune_settings_hooks "${claude_dir}/settings.json" "$claude_dir" "$CCGM_ROOT" "$owned_manifest" ${modules[@]+"${modules[@]}"} \
     && ui_success "Pruned stale hook registrations"
 }
 
