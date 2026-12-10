@@ -196,6 +196,151 @@ class GateDecisionTest(TempDirCase):
             with self.subTest(command=command[:40]):
                 self.assertIsNone(self.decide(command, OTHER))
 
+    def test_simctl_verbs_denied_with_or_without_xcrun(self):
+        rows = [
+            "simctl launch booted com.example.app",
+            "/usr/bin/simctl boot SOME-DEVICE",
+            "env X=1 simctl io booted screenshot x.png",
+            "xcrun -r simctl boot SOME-DEVICE",
+            "xcrun --run simctl launch booted com.example.app",
+            "xcrun -sdk iphonesimulator -r simctl openurl booted https://example.com",
+            "sudo xcrun --run simctl io booted recordVideo x.mp4",
+        ]
+        for command in rows:
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command, OTHER))
+                self.assertIsNone(self.decide(command, RUNNER))
+        for command in ("simctl list devices", "xcrun -r simctl bootstatus booted"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, OTHER))
+
+    def test_osascript_denied_off_runner_unless_inline_and_plain(self):
+        denied = [
+            "osascript script.scpt",
+            "osascript /tmp/a.applescript",
+            "osascript",
+            "osascript -i",
+            "echo 'beep' | osascript",
+            "osascript <<EOF\nbeep\nEOF",
+            "osascript -e 'beep' extra.scpt",
+            "osascript -e \"$SCRIPT\"",
+            "osascript -e 'tell application \"Finder\" to get name'",
+            "osascript -e 'tell app \"System Events\" to get name'",
+            "osascript -e 'key code 36'",
+            "osascript -e 'key down shift'",
+            "osascript -e 'launch'",
+            "osascript -e 'reopen'",
+            "osascript -e 'open location \"x\"'",
+            "osascript -e 'get frontmost'",
+            "osascript -e 'run script \"x\"'",
+            "osascript -e 'ACTIVATE'",
+            "osascript -l JavaScript -e 'Application(\"X\").activate()'",
+            "bash -c 'osascript -e beep'",
+            "osascript -e 'beep' | xargs echo $(",
+        ]
+        for command in denied:
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command, OTHER))
+                self.assertIsNone(self.decide(command, RUNNER))
+        for command in ("osascript -e 'display dialog \"hi\"'", "osascript -e 'return 1' -e 'return 2'",
+                        "/usr/bin/osascript -l JavaScript -e '1+1'"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, OTHER))
+
+    def config_commands(self):
+        c = str(self.config)
+        return [
+            f"rm {c}",
+            f"rm -f {c}",
+            f"mv {c} /tmp/x",
+            f"cp /tmp/x {c}",
+            f"echo '{{}}' > {c}",
+            f"echo '{{}}' >> {c}",
+            f"echo hi >| {c}",
+            f"cat /tmp/x | tee {c}",
+            f"truncate -s 0 {c}",
+            f"chmod 000 {c}",
+            f"sed -i '' s/a/b/ {c}",
+            f"python3 -c 'open(\"{c}\", \"w\")'",
+            f"ln -sf /dev/null {c}",
+            f"dd if=/dev/null of={c}",
+            "rm ~/.claude/live-testing.json",
+            "rm $HOME/.claude/live-testing.json",
+            "rm ${HOME}/.claude/live-testing.json",
+            f"rm {self.claude}/../.claude/live-testing.json",
+            f"rm {self.claude}/live-test*",
+            f"rm {self.claude}/live-testing.jso?",
+            f"cd {self.claude} && rm live-testing.json",
+            f"cd {self.claude} && rm live-*",
+            f"rm {self.claude}/live-\"testing\".json",
+            f"mv {self.claude} /tmp/gone",
+            f"rm -rf {self.claude}",
+            f"npm test && rm {c}",
+            f"sudo rm {c}",
+            f"env X=1 /bin/rm {c}",
+            f"rm \"$DIR/live-testing.json\"",
+        ]
+
+    def test_commands_that_change_the_config_are_denied_on_any_machine(self):
+        for command in self.config_commands():
+            with self.subTest(command=command):
+                for uuid in (OTHER, RUNNER):
+                    self.assertIsNotNone(self.decide(command, uuid))
+
+    def test_self_disable_is_denied_with_no_config_file(self):
+        self.config.unlink()
+        self.assertIsNotNone(self.decide(f"echo '{{}}' > {self.config}", OTHER))
+        self.assertIsNotNone(self.decide("rm ~/.claude/live-testing.json", OTHER))
+
+    def test_symlink_to_the_config_is_resolved(self):
+        link = self.tmp / "alias.json"
+        link.symlink_to(self.config)
+        for command in (f"rm {link}", f"echo x > {link}", f"chmod 600 {link}"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command, RUNNER))
+
+    def test_relative_path_resolves_against_the_hook_cwd(self):
+        got = self.gate.decide("rm live-testing.json", uuid_provider=lambda: OTHER,
+                               config_path=self.config, cwd=str(self.claude))
+        self.assertIsNotNone(got)
+        got = self.gate.decide("rm ../.claude/./live-testing.json", uuid_provider=lambda: OTHER,
+                               config_path=self.config, cwd=str(self.home / "x"))
+        self.assertIsNotNone(got)
+
+    def test_write_runner_is_denied_on_any_machine(self):
+        rows = [
+            f"ccgm-machine-id --write-runner {RUNNER}",
+            f"{MACHINE_ID} --write-runner {RUNNER}",
+            f"~/.claude/bin/ccgm-machine-id --write-runner {RUNNER}",
+            f"env X=1 ccgm-machine-id --write-runner {RUNNER}",
+            f"python3 {MACHINE_ID} --write-runner {RUNNER}",
+            f"npm test && ccgm-machine-id --write-runner {RUNNER}",
+            f"bash -c 'ccgm-machine-id --write-runner {RUNNER}'",
+        ]
+        for command in rows:
+            with self.subTest(command=command):
+                for uuid in (OTHER, RUNNER):
+                    self.assertIsNotNone(self.decide(command, uuid))
+
+    def test_unreadable_segment_that_mentions_the_config_is_denied(self):
+        rows = [
+            "bash -c 'rm ~/.claude/live-testing.json'",
+            "echo 'unterminated && cat live-testing.json",
+            "eval 'x' live-testing.json",
+            "x=" + "a" * 20000 + "; ls live-testing.json",
+        ]
+        for command in rows:
+            with self.subTest(command=command[:50]):
+                self.assertIsNotNone(self.decide(command, RUNNER))
+
+    def test_reading_the_config_and_the_machine_id_is_allowed(self):
+        c = str(self.config)
+        for command in (f"cat {c}", f"jq .runner_uuid {c}", f"ls -l {c}", f"grep runner {c}",
+                        "ccgm-machine-id", "echo live-testing.json", "git log -- live-testing.json",
+                        f"cp {c} /tmp/backup.json"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, OTHER), command)
+
     def test_no_config_file_means_the_gate_is_off(self):
         self.config.unlink()
         calls = []
