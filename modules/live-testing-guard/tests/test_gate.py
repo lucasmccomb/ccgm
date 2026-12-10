@@ -374,6 +374,32 @@ class GateDecisionTest(TempDirCase):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, RUNNER), command)
 
+    def test_the_module_itself_can_be_tested_added_and_edited(self):
+        rows = [
+            "python3 -m unittest modules/live-testing-guard/tests/test_gate.py",
+            "git add modules/live-testing-guard/hooks/live-testing-gate.py",
+            "git add modules/live-testing-guard/ && git commit -m '#1: x'",
+            "sed -i '' s/a/b/ modules/live-testing-guard/rules/live-testing-guard.md",
+            "bash tests/test-modules.sh modules/live-testing-guard",
+            "cat modules/live-testing-guard/README.md | head",
+        ]
+        for command in rows:
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, RUNNER), command)
+        for command in ("rm ~/.claude/live-testing.json", "rm modules/live-testing-guard/x/../live-testing.json",
+                        "git add live-testing.json", "cat modules/live-testing-guard/x | tee live-testing.json"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command, RUNNER), command)
+
+    def test_cd_pwd_echo_and_printf_may_take_home_unless_they_redirect(self):
+        for command in ("cd ~", "cd ~/.claude", "cd $HOME", "pushd ~", "popd", "pwd", "echo ~", "echo $HOME",
+                        "printf %s ~/.claude", "cd ~ && npm test", "echo ~ | head"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, RUNNER), command)
+        for command in ("echo ~ > /tmp/x", "printf %s ~ >> /tmp/x", "cd ~ < /tmp/x", "rm ~", "cd ~ && rm -r ~/.claude"):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command, RUNNER), command)
+
     def test_ordinary_commands_on_files_under_dot_claude_stay_allowed(self):
         wt = self.claude / "worktrees" / "e4"
         wt.mkdir(parents=True)

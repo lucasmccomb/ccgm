@@ -30,11 +30,13 @@ and any `-l`, `-s` or `-i`, is denied.
 
 Config self-protection is two coarse text rules, on every machine and whether
 or not the config exists:
-1. A command whose text contains `live-testing` (any case) is denied. The one
+1. A command whose text contains `live-testing` (any case, not followed by
+   `-guard` or `-gate`) is denied. The one
    exception is a single plain segment whose program is `cat`, `head`, `tail`,
    `wc`, `stat`, `ls` or `file`, with no pipe, redirection, `$`, backtick, `;`
    or `&`.
-2. A segment whose program is not in READ_ONLY is denied when an argument is
+2. A segment whose program is not in READ_ONLY (or `cd`, `pushd`, `popd`, `pwd`,
+   `echo`, `printf` without a redirection) is denied when an argument is
    `~`, `$HOME`, `${HOME}`, `~/.claude` or `$HOME/.claude` (with or without a
    trailing `/` or `/*`), or resolves against the hook's cwd to the home
    directory, `~/.claude`, the config's directory, or an ancestor of any.
@@ -83,7 +85,9 @@ _STR = r'"[^"\\$`\n]*"'
 OSASCRIPT_ALLOWED = re.compile(
     rf"return\s+{_LIT}|display notification {_STR}(?: with title {_STR})?(?: subtitle {_STR})?")
 READ_ONLY = frozenset({"cat", "head", "tail", "wc", "stat", "ls", "file"})
-CONFIG_NAME_RE = re.compile(r"live-testing", re.I)
+# The module's own files (live-testing-guard, live-testing-gate) are not the config.
+CONFIG_NAME_RE = re.compile(r"live-testing(?!-(?:guard|gate))", re.I)
+HARMLESS = frozenset({"cd", "pushd", "popd", "pwd", "echo", "printf"})  # rule 2 only, without a redirection
 PLAIN_READ = re.compile(r"[|&;$`<>]")
 HOME_ARG = re.compile(r"(?:~|\$HOME|\$\{HOME\})(?:/\.claude)?(?:/\*?)?")
 OPEN_FLAG = re.compile(r"-[A-Za-z]*[ab][A-Za-z]*")
@@ -249,7 +253,8 @@ def self_protect_hit(command: str, config: Path, cwd: str) -> bool:
             if _mentions_home(segment):
                 return True
             continue
-        if not normal[1] or normal[1][0].rsplit("/", 1)[-1] in READ_ONLY:
+        name = normal[1][0].rsplit("/", 1)[-1] if normal[1] else ""
+        if not name or name in READ_ONLY or (name in HARMLESS and not re.search(r"[<>]", segment)):
             continue
         if _takes_protected_dir(normal[1], config, cwd):
             return True
