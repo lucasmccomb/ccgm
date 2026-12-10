@@ -223,7 +223,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **ideate** | commands | `/ideate` | /ideate - structured ideation framework. | - |
 | **identity** | core | - | Two foundational context files that give Claude Code a persistent identity: soul.md (AI personality and philosophy) and human-context.md (who you are, your goals, and how you work). | - |
 | **launch** | workflow | `/launch` | A /launch skill that takes a one-page spec and reaches a deployed Cloudflare Pages site without further human input — except a one-time Cloudflare GitHub App install, which the skill stops to ask… | cloudflare, git-workflow, docs-for-agents |
-| **live-testing-guard** | core | - | Keeps agent-driven live testing off the machine the operator works on. | - |
+| **live-testing-guard** | core | - | Keeps agent-driven live testing off the machine the operator works on. | settings, hooks |
 | **make-interfaces-feel-better** | patterns | `/make-interfaces-feel-better` | Design-engineering details that compound into polished interfaces. | - |
 | **mcp-development** | tech-specific | - | Guide for building Model Context Protocol servers: project structure, tool design, error handling, testing with MCP Inspector, and evaluation patterns. | - |
 | **model-vetting** | core | `/model-vetting` | Security vetting gate for new AI models: before any open-weights or hosted model is integrated into the Claude Code harness or local dev system, verify weights provenance and integrity, file-format… | - |
@@ -375,7 +375,7 @@ The `docs/` directory contains comprehensive documentation:
 | [Install via Agent](docs/install-via-agent.md) | Per-preset paste-blocks and how to dry-run them safely |
 | [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->87<!-- /ccgm:generated module-count --> modules |
 | [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->111<!-- /ccgm:generated command-count --> slash commands and skills |
-| [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->40<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
+| [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->41<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
 | [Presets](docs/presets.md) | Preset breakdowns and recommendations |
 | [Installer](docs/installer.md) | How the installer works, updating, uninstalling |
 | [Configuration](docs/configuration.md) | Customization, template variables, settings overrides |

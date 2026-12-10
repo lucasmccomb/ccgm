@@ -55,6 +55,7 @@ Hooks are registered in `settings.json` under the `hooks` key. Each hook specifi
 | `inject-preamble.py` | commands-preamble | UserPromptSubmit |
 | `instructions-loaded-log.py` | relevance-injection | InstructionsLoaded |
 | `learnings-inject.py` | self-improving | SessionStart |
+| `live-testing-gate.py` | live-testing-guard | PreToolUse |
 | `orphan-process-check.py` | hooks | - |
 | `permission-event-logger.py` | autoheal | PermissionRequest, PostToolUse, PostToolUseFailure |
 | `permission-request-suppress.py` | autoheal | PermissionRequest |
@@ -434,6 +435,16 @@ Removes this session's advisor-mode flag when the session ends, so the state dir
 Hard gate ensuring every AskUserQuestion carries visible decision context. The one surface the user always sees verbatim is the question payload; plain assistant text reaches them only where it opens or ends the turn (on Claude Fable 5.1, text between tool calls arrives as a summarized progress update stored as `thinking`), and thinking and collapsed tool output are invisible — so an agent that "analyzed it", or even wrote a brief mid-turn, has not necessarily shown it. Three gates: **deictic references** in the question text or option descriptions to context outside the payload ("with that context", "as described above", "see above"); **identical re-asks** of a question set the user answered in free text (Other), dismissed, or never answered — re-asks after a picked option label stay allowed for recurring approval loops; and **invisible context** — asking mid-workstream (≥1 tool call since the user's last real message; harness-injected user entries do not count as one) when the payload (question text + option descriptions + previews) carries fewer than 200 characters of context and fewer than 200 characters of assistant text reached the transcript this turn (`ASK_CONTEXT_MIN_CHARS` overrides both). Every denial message contains the recovery recipe: put the context in the payload, then re-call. Transcript-based gates fail open when the transcript is unreadable; the payload gate always runs.
 
 **Escape hatch**: `CCGM_ASK_CONTEXT_OFF=1` (debugging only).
+
+---
+
+### live-testing-gate.py
+
+**Type**: PreToolUse:Bash
+**Module**: live-testing-guard
+**Can block**: Yes (exit 2, survives bypass mode)
+
+Keeps live testing on the runner machine. Denies a command on the deny table (`open -a` and `open` of a `.app` bundle, `xcrun simctl launch|boot|io|openurl`, `osascript` with `keystroke`, `click` or `activate`, `cliclick`, `killall` or `pkill` of a GUI app) unless the machine UUID equals `runner_uuid` in `~/.claude/live-testing.json`. Judges every segment of a chained command with the shared splitter; wrappers (`env`, `command`, `exec`, `nohup`, `sudo`, `timeout`) and absolute paths count as the bare program. A command the lexer cannot read that mentions a deny-table program is denied. With no config file the gate is off and `ccgm-doctor checks` warns; a config that cannot be parsed denies every deny-table command. `ccgm-machine-id` reads the UUID and writes the config.
 
 ---
 

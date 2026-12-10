@@ -10,16 +10,7 @@ When opening a PR, check locally for `pull_request_template.md` or `PULL_REQUEST
 
 ## Sync Before Any History Change
 
-Before `git filter-branch`, `git rebase`, `git reset --hard`, or any other history-altering command:
-
-```bash
-git fetch origin
-git reset --hard origin/main
-git rev-list --count HEAD
-git log --oneline | head -5
-```
-
-Rewriting history on an outdated local branch and force-pushing overwrites commits on the remote.
+Run `git fetch origin`, then `git rebase origin/main`. Never reset a branch that holds unpushed commits: the reset orphans them.
 
 ## Branch Updates: Rebase by Default
 
@@ -47,10 +38,10 @@ git pull origin main --ff-only
 Before the first edit in any repo:
 
 ```bash
-git fetch origin && git checkout -b <type>/<short-desc> origin/main
+git fetch origin && git checkout -b <issue#>-<short-desc> origin/main
 ```
 
-with `<type>` one of `feature | fix | chore | docs`. Uncommitted work on main is destroyed the next time main is synced. With the branch-guard module installed, a PreToolUse hook enforces this. Never leave `ALLOW_MAIN_COMMIT=1` exported. The hook cannot see raw shell writes (`echo > file`, `sed -i`, `tee`), so edit tracked files with Edit or Write. It checks `cd <other-repo> && git add` against the session directory, so use `git -C <path>`.
+The tracking hooks read the issue number from the leading digits. Uncommitted work on main is destroyed the next time main is synced. With the branch-guard module installed, a PreToolUse hook enforces this. Never leave `ALLOW_MAIN_COMMIT=1` exported. The hook cannot see raw shell writes (`echo > file`, `sed -i`, `tee`), so edit tracked files with Edit or Write. It checks `cd <other-repo> && git add` against the session directory, so use `git -C <path>`.
 
 ## Worktrees
 

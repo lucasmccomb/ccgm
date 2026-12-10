@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""ccgm-machine-id: print this machine's hardware UUID, or record the runner.
+
+    ccgm-machine-id                     print the UUID
+    ccgm-machine-id --write-runner UUID write ~/.claude/live-testing.json
+
+The UUID comes from `ioreg` on macOS and `/etc/machine-id` on Linux. The
+live-testing gate hook compares it with `runner_uuid` in the config file.
+Exit 0 on success, 1 when the UUID cannot be read, 2 on bad usage.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+UUID_RE = re.compile(r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}")
+MACHINE_ID_RE = re.compile(r"[0-9a-f]{32}")
+IOREG = ["ioreg", "-rd1", "-c", "IOPlatformExpertDevice"]
+
+
+class MachineIdError(Exception):
+    pass
+
+
+def _run(argv: list[str]) -> str:
+    return subprocess.run(argv, capture_output=True, text=True, check=True, timeout=10).stdout
+
+
+def _read_text(path: str) -> str:
+    return Path(path).read_text()
+
+
+def read_uuid(platform: str = sys.platform, run=_run, read_text=_read_text) -> str:
+    """The machine's UUID. `run` and `read_text` are injectable for tests."""
+    try:
+        if platform == "darwin":
+            found = re.search(r'"IOPlatformUUID"\s*=\s*"([^"]+)"', run(IOREG))
+            value = found.group(1) if found else ""
+            ok = UUID_RE.fullmatch(value)
+        elif platform.startswith("linux"):
+            value = read_text("/etc/machine-id").strip()
+            ok = MACHINE_ID_RE.fullmatch(value)
+        else:
+            raise MachineIdError(f"unsupported platform: {platform}")
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise MachineIdError(f"cannot read the machine id: {exc}") from exc
+    if not ok:
+        raise MachineIdError("the machine id source did not hold a UUID")
+    return value
+
+
+def config_path() -> Path:
+    return Path.home() / ".claude" / "live-testing.json"
+
+
+def write_runner(uuid: str) -> Path:
+    """Write the config atomically, readable by the owner only."""
+    if not UUID_RE.fullmatch(uuid) and not MACHINE_ID_RE.fullmatch(uuid):
+        raise MachineIdError(f"not a UUID: {uuid!r}")
+    path = config_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".live-testing.")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump({"runner_uuid": uuid}, fh)
+            fh.write("\n")
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+    return path
+
+
+def main(argv: list[str]) -> int:
+    if not argv:
+        try:
+            print(read_uuid())
+        except MachineIdError as exc:
+            print(f"ccgm-machine-id: {exc}", file=sys.stderr)
+            return 1
+        return 0
+    if argv[0] == "--write-runner" and len(argv) == 2:
+        try:
+            print(write_runner(argv[1]))
+        except MachineIdError as exc:
+            print(f"ccgm-machine-id: {exc}", file=sys.stderr)
+            return 2
+        return 0
+    print("usage: ccgm-machine-id [--write-runner UUID]", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
