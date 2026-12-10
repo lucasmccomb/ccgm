@@ -43,7 +43,9 @@ DEFAULT_REVIEWER = (_REVIEWER_BASE + " --permission-mode dontAsk "
                     '--allowedTools "Read,Grep,Glob,Agent,Task,Skill,Edit(.context/**),'
                     "Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git rev-parse:*),Bash(git blame:*)\" "
                     '--disallowedTools "Bash(git config:*),Bash(git -c:*),Bash(git --exec-path:*),'
-                    'Bash(git --config-env:*)"')
+                    "Bash(git --config-env:*),"
+                    # --output writes any path; the others run configured programs or read outside the repo.
+                    'Bash(git * --output*),Bash(git * --ext-diff*),Bash(git * --textconv*),Bash(git * --no-index*)"')
 # Environment for every git process the runner and the reviewer start inside an example: no system or
 # user git config, no pager. The repo's own .git/config still applies (see README).
 GIT_SAFE_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_PAGER": "cat"}

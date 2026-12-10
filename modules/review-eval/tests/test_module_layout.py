@@ -60,7 +60,9 @@ class DefaultReviewerTests(unittest.TestCase):
                                                    ("diff", "log", "show", "rev-parse", "blame")))
         self.assertFalse([t for t in tools if t in ("Bash(git *)", "Bash(git:*)", "Bash(*)")])
         denied = argv[argv.index("--disallowedTools") + 1].split(",")
-        for rule in ("Bash(git config:*)", "Bash(git -c:*)", "Bash(git --exec-path:*)"):
+        for rule in ("Bash(git config:*)", "Bash(git -c:*)", "Bash(git --exec-path:*)", "Bash(git --config-env:*)",
+                     "Bash(git * --output*)", "Bash(git * --ext-diff*)", "Bash(git * --textconv*)",
+                     "Bash(git * --no-index*)"):
             self.assertIn(rule, denied)
 
     def test_git_safe_env_disables_system_and_user_config_and_pager(self):
