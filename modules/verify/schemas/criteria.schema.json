@@ -46,7 +46,7 @@
       "type": "array",
       "minItems": 1,
       "items": {"type": "string", "minLength": 1},
-      "description": "Repo-relative package-lock.json, npm-shrinkwrap.json, uv.lock or poetry.lock files the branch may change, only for the names in allowed_dependencies and their new transitive packages. Lint refuses any other lockfile. Read from the spec at the launch base only."
+      "description": "Repo-relative package-lock.json, npm-shrinkwrap.json, uv.lock or poetry.lock files the branch may change, only for the names in allowed_dependencies and, in npm lockfiles, new transitive packages they reach. Lint refuses any other lockfile. Read from the spec at the launch base only."
     }
   }
 }

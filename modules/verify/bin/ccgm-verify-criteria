@@ -1304,13 +1304,22 @@ def root_change_problem(old, new, kind, roots):
     return None
 
 
+def python_has_wheel(kind, record):
+    """Whether a uv or poetry package record lists at least one wheel."""
+    if kind == "uv":
+        return bool(record.get("wheels"))
+    return any(isinstance(f, dict) and str(f.get("file", "")).endswith(".whl")
+               for f in record.get("files") or [])
+
+
 def lockfile_change_problem(root, base, head, path, allowed, reserved=frozenset()):
     """Why a listed lockfile's change is weakening, or None when it is allowed.
 
     Whole entries are compared: npm by install path, uv and poetry by name.
     An entry may change only when its name is allowed. A new entry needs a
     registry source (checked by the reader); a new npm entry also needs an
-    integrity hash and may not carry a bin unless its name is allowed. An
+    integrity hash and may not carry a bin unless its name is allowed. A new
+    or changed uv or poetry package must be allowed and ship a wheel. An
     entry may be removed. No runner package may be added, changed or removed."""
     kind = PARSED_LOCKFILES.get(path.rsplit("/", 1)[-1].lower())
     if kind is None:
@@ -1352,6 +1361,15 @@ def lockfile_change_problem(root, base, head, path, allowed, reserved=frozenset(
         entry = after[1]
         if before is not None and name not in roots:
             return f"changes {key}, which is not an allowed dependency"
+        if kind != "npm":
+            # A Python package can install pytest plugins, .pth files or entry
+            # points the lockfile never shows, so only allowed names may be
+            # added, and each must ship a wheel rather than build from source.
+            if name not in roots:
+                return f"adds {key}, which is not an allowed dependency"
+            if not all(python_has_wheel(kind, rec) for rec in entry):
+                return f"{key} ships no wheel, so installing it runs its build"
+            continue
         if kind == "npm":
             if not (isinstance(entry.get("integrity"), str) and entry["integrity"]):
                 return f"{key} has no integrity hash"

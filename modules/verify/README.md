@@ -30,6 +30,8 @@ The orchestrator keeps the test-author commit and the spec path it launched with
 
 Lint's command rules have a narrow job. The spec is read from the launch base and protected, so its author is trusted. These command rules do not defend against a hostile spec author. They exist so `spec_programs` can name every program a spec runs, which the lockfile check needs to reserve those names. A command lint cannot read is refused, not guessed at.
 
+The Python lockfile rule is coarse on purpose. A Python package can install pytest plugins, `.pth` files or entry points that no lockfile shows. So `uv.lock` and `poetry.lock` accept only allowed packages that ship a wheel, with no reachability walk.
+
 Exit codes: 0 ok, 1 a check failed, 2 usage or setup error.
 
 A missing command (exit 126 or 127) or a timed-out command yields `incomplete`, never `pass`. A `kind: judge` criterion with only a rubric stays `incomplete`, because this runner produces no judge verdicts.
@@ -63,7 +65,7 @@ A setup command such as `npm ci` or `uv sync` installs what a lockfile pins, so 
 A listed lockfile is parsed at base and HEAD, and whole entries are compared. npm entries are keyed by install path, such as `node_modules/is-odd/node_modules/is-number`. uv and Poetry records are keyed by name. Every field counts, including npm's `bin`, `os`, `cpu` and `optional` and uv and Poetry markers and dependency edges. The change must pass these rules:
 
 - **Changed entries.** An entry present at base and HEAD may differ only when its name is in `allowed_dependencies`.
-- **New entries.** An entry may be added at a new path or under a new name when it comes from the registry. A new npm entry also needs an `integrity` hash, and may carry a `bin` only when its name is allowed. So npm may nest a second copy of a package under an allowed one.
+- **New entries.** An entry may be added at a new path or under a new name when it comes from the registry. A new npm entry also needs an `integrity` hash, and may carry a `bin` only when its name is allowed. So npm may nest a second copy of a package under an allowed one. In `uv.lock` and `poetry.lock`, a new package must have an allowed name and ship a wheel. A changed package must too.
 - **Removed entries.** Any entry except a runner may be removed, so an upgrade may drop a transitive package.
 - **npm resolution.** A new npm key must be reachable from an allowed dependency. The walk follows `dependencies`, `optionalDependencies` and `peerDependencies` the way node resolves them: the nearest `node_modules/<name>` going up from the requiring path. No key may be added, removed or changed under a runner package, such as `node_modules/mocha/node_modules/ms`.
 - **npm resolution changes.** Every requirer present at base and HEAD must load each name it requires from the same path. Requirers are the project root, workspace folders and installed packages, including runners. The walk reads all four dependency maps. Only an allowed package may load from a new path. The root may do so only for allowed names.
