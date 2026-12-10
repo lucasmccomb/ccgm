@@ -1001,6 +1001,8 @@ class HiddenProgramLintTests(ForgeryCase):
         ("printf", "printf x", "'printf'"),
         ("type", "type jest", "'type'"),
         ("unset", "unset A", "'unset'"),
+        ("fc", "fc -s jest", "'fc'"),
+        ("pushd", "pushd tests && jest", "'pushd'"),
     )
 
     def lint(self, **fields):

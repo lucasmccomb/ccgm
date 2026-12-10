@@ -252,7 +252,9 @@ SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "while", "until"
                             "time", "hash", "enable", "unset", "shopt", "cd", "umask", "ulimit",
                             "read", "mapfile", "readarray", "wait", "jobs", "fg", "bg", "disown",
                             "kill", "getopts", "shift", "return", "break", "continue",
-                            "times", "type", "printf", "true", "false", "test", "["})
+                            "times", "type", "printf", "true", "false", "test", "[",
+                            "pushd", "popd", "dirs", "fc", "bind", "complete", "compgen",
+                            "compopt", "caller", "help", "logout", "suspend", "history"})
 # echo and exit stay allowed: neither runs another program, spec_programs still
 # reserves both names, and #1221's protected run tests use `echo ...` and `exit 3`.
 # The only programs a pipe may feed: filters that read text and run nothing.
