@@ -2,7 +2,8 @@
 # Test suite for modules/hooks/lib/sched_platform.py.
 #
 # Verifies:
-#   - macOS install/uninstall round-trip writes/removes a plist
+#   - macOS install/uninstall round-trip writes/removes a plist (temp HOME,
+#     fake launchctl: never touches the real launchd)
 #   - list_scheduled_jobs reflects file state
 #   - Linux raises NotImplementedError (via monkeypatched _platform.system)
 #
@@ -110,7 +111,35 @@ except ValueError:
 assert_eq "${out}" "ok" "Rejects minute=60"
 
 # macOS-specific tests.
+#
+# SAFETY: these run under a temp HOME with a fake `launchctl` first on PATH.
+# A real `launchctl bootstrap` registers each new label with macOS Background
+# Task Management, which shows a "“sh” can run in the background"
+# notification on every run.
 if [ "${SYS}" = "Darwin" ]; then
+    TMP="$(mktemp -d -t sched-platform.XXXXXX)"
+    trap 'rm -rf "${TMP}"' EXIT
+    mkdir -p "${TMP}/bin" "${TMP}/home/Library/LaunchAgents"
+    export FAKE_LAUNCHCTL_LOG="${TMP}/launchctl.log"
+    cat > "${TMP}/bin/launchctl" <<'FAKE'
+#!/bin/bash
+# Records argv; `print` reports the path of the last bootstrapped plist.
+echo "$*" >> "${FAKE_LAUNCHCTL_LOG}"
+if [ "$1" = "print" ]; then
+    printf '%s = {\n\tpath = %s\n}\n' "$2" \
+        "$(grep '^bootstrap ' "${FAKE_LAUNCHCTL_LOG}" | tail -1 | cut -d' ' -f3-)"
+fi
+exit 0
+FAKE
+    chmod +x "${TMP}/bin/launchctl"
+    export PATH="${TMP}/bin:${PATH}"
+    export HOME="${TMP}/home"
+    export CCGM_SCHED_ALLOW_FOREIGN_HOME=1
+    if [ "$(command -v launchctl)" != "${TMP}/bin/launchctl" ]; then
+        echo "FATAL: fake launchctl is not first on PATH; refusing to run (would hit the real one)"
+        exit 1
+    fi
+
     LABEL="com.ccgm.test.platform.$$"
     PLIST="${HOME}/Library/LaunchAgents/${LABEL}.plist"
 
@@ -132,6 +161,14 @@ import sched_platform
 print('${LABEL}' in sched_platform.list_scheduled_jobs())
 ")
     assert_true "${out}" "list_scheduled_jobs sees installed label"
+
+    # 5b. install went through the fake, never the real launchd.
+    if grep -qx "bootstrap gui/$(id -u) ${PLIST}" "${FAKE_LAUNCHCTL_LOG}" 2>/dev/null; then
+        PASS=$((PASS + 1))
+    else
+        FAIL=$((FAIL + 1))
+        echo "FAIL: install bootstrapped ${PLIST} through the fake launchctl"
+    fi
 
     # 6. uninstall -> plist gone.
     py "
