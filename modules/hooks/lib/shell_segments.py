@@ -151,9 +151,73 @@ class _Capped(Exception):
     """The input is nested deeper than MAX_DEPTH."""
 
 
+_CONTINUATION = "\\\n"  # backslash-newline
+
+
+def _join_continuations(command: str) -> tuple[str, bool]:
+    """(text, unsure): the command with every backslash-newline the shell
+    removes taken out, as the shell does before it reads words, so
+    `gi\\<newline>t add .` reads as `git add .`.
+
+    The shell removes a continuation outside quotes and inside double
+    quotes, and keeps it inside single quotes, `$'...'` and comments. This
+    pass follows those quotes exactly; past a backtick, a heredoc or a
+    substitution inside double quotes it cannot be sure of the context, so
+    it joins the rest blindly and reports `unsure` if it joined anything
+    there. A continuation left in the text (in quotes or a comment) also
+    reports `unsure`: the caller treats the command as ambiguous.
+    """
+    if _CONTINUATION not in command:
+        return command, False
+    out: list[str] = []
+    n, i = len(command), 0
+    state = "plain"  # plain | single | ansi | double | comment
+    blind = unsure = False
+    while i < n:
+        c = command[i]
+        if c == "\\" and i + 1 < n and state not in ("single", "comment"):
+            if command[i + 1] == "\n" and state != "ansi":
+                unsure = unsure or blind
+                i += 2
+                continue
+            out.append(command[i:i + 2])
+            i += 2
+            continue
+        if state == "plain":
+            if command.startswith("$'", i):
+                out.append("$'")
+                i, state = i + 2, "ansi"
+                continue
+            if c == "'":
+                state = "single"
+            elif c == '"':
+                state = "double"
+            elif c == "#" and (not out or out[-1][-1] in " \t\n;&|()<>"):
+                state = "comment"
+            elif c == "`" or command.startswith("<<", i):
+                blind = True
+        elif state in ("single", "ansi"):
+            if c == "'":
+                state = "plain"
+        elif state == "double":
+            if c == '"':
+                state = "plain"
+            elif c == "`" or command.startswith("$(", i):
+                blind = True
+        elif c == "\n":  # comment
+            state = "plain"
+        out.append(c)
+        i += 1
+    joined = "".join(out)
+    return joined, unsure or _CONTINUATION in joined
+
+
 @functools.lru_cache(maxsize=256)
 def _lex(command: str) -> tuple:
-    """((start, end, text) per segment, ambiguous, capped, opaque ranges)."""
+    """((start, end, text) per segment, ambiguous, capped, opaque ranges),
+    read from the command with its line continuations joined; offsets and
+    texts refer to that joined text."""
+    command, unsure = _join_continuations(command)
     if len(command) > MAX_LENGTH:
         return (), True, True, ()
     lexer = _Lexer(command)
@@ -162,7 +226,7 @@ def _lex(command: str) -> tuple:
     except _Capped:
         return (), True, True, ()
     found = sorted(dict.fromkeys(lexer.found), key=lambda item: item[0])
-    return tuple(found), lexer.ambiguous, False, tuple(_merged(lexer.opaque))
+    return tuple(found), lexer.ambiguous or unsure, False, tuple(_merged(lexer.opaque))
 
 
 def segment_command(command: str) -> tuple[list[str], bool]:
@@ -175,7 +239,7 @@ def split_segments(command: str) -> list[str]:
 
 
 def coarse_segments(command: str) -> list[str]:
-    return [text for _, _, text in _coarse_spans(command or "")]
+    return [text for _, _, text in _coarse_spans(_join_continuations(command or "")[0])]
 
 
 def _coarse_spans(command: str) -> list[tuple[int, int, str]]:
@@ -203,10 +267,14 @@ def policy_segments(command: str) -> tuple[list[str], list[str], bool]:
     command = command or ""
     items, ambiguous, _, opaque = _lex(command)
     segments = [text for _, _, text in items]
-    pieces = _coarse_spans(command)
+    joined = _join_continuations(command)[0]
+    pieces = _coarse_spans(joined)  # same text, so offsets match the lexer's
     if ambiguous:
-        # The lexer's reading cannot be trusted: every coarse piece counts.
-        return list(dict.fromkeys(segments + [t for _, _, t in pieces])), [], True
+        # The lexer's reading cannot be trusted: every coarse piece counts,
+        # of the text with every continuation joined and of the raw text.
+        extra = [t for text in (command.replace(_CONTINUATION, ""), command)
+                 if text != joined for _, _, t in _coarse_spans(text)]
+        return list(dict.fromkeys(segments + [t for _, _, t in pieces] + extra)), [], True
     # Drop a piece that lies inside the lexer segment covering its offsets,
     # unless it touches text read as data (a heredoc body, a piped segment).
     opaque_starts = [a for a, _ in opaque]
@@ -372,6 +440,8 @@ def _consumer(words: list) -> str:
 # Commands that run one of their own arguments as shell code. This list is a
 # second layer: the quoted-argument rule (_quoted_ok) is the first.
 _PAYLOAD_RUNNERS = frozenset({"eval", "trap", "watch", "xargs", "parallel", "ssh", "su"})
+_SOURCERS = frozenset({"source", "."})
+_FD_DUP = re.compile(r"\d*>&(\d+|-)")
 # Interpreter families (versioned names match too) and the short-option
 # letters that take code as an argument.
 _CODE_FAMILIES = re.compile(r"(python|perl|ruby)[0-9.]*|node|nodejs|osascript")
@@ -491,13 +561,9 @@ _HARD_RESET_TEXT = re.compile(r"\bgit\b.*?\breset\b(?P<rest>[^;&|\n]*)", re.DOTA
 
 def hard_reset_mention(text: str) -> bool:
     """Whole-text fallback for segments the lexer cannot read with certainty:
-    True if `text` holds `git ... reset ... --hard` whose target is not a
-    remote `origin/` ref."""
-    for m in _HARD_RESET_TEXT.finditer(text):
-        rest = m.group("rest")
-        if "--hard" in rest and "origin/" not in rest:
-            return True
-    return False
+    True if `text` holds `git ... reset ... --hard`, whatever the target (a
+    comment or quoted text can fake an `origin/` target)."""
+    return any("--hard" in m.group("rest") for m in _HARD_RESET_TEXT.finditer(text))
 
 
 def _runs_payload(words: list) -> bool:
@@ -522,8 +588,17 @@ def _runs_payload(words: list) -> bool:
     rest = argv[1:]
     if name in _PAYLOAD_RUNNERS:
         return True
-    if name in _SHELLS:
-        return any(w.startswith("-") and not w.startswith("--") and "c" in w[1:] for w in rest)
+    if name in _SHELLS and any(w.startswith("-") and not w.startswith("--") and "c" in w[1:] for w in rest):
+        return True
+    if name in _SHELLS or name in _SOURCERS:
+        # The script a shell or `source` runs must be a plain word: a
+        # process or command substitution, a quoted string or an expansion
+        # can make it any code. `>&N` and redirections to a plain file pass.
+        args = [w for w in words[len(words) - len(rest):]
+                if w.quoted or not _FD_DUP.fullmatch(w.text)]
+        kept = _argv(args)
+        return kept is None or any(
+            w.quoted or w.value is None or not _PLAIN_WORD.fullmatch(w.value) for w in kept)
     if name == "find":
         return any(w in _FIND_EXEC for w in rest)
     if name == "git":

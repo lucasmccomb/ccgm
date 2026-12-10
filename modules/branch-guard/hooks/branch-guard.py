@@ -444,7 +444,8 @@ def main() -> None:
 
     if tool_name == "Bash":
         command = tool_input.get("command", "") or ""
-        if "git" not in command:
+        # Line continuations removed, so `gi\<newline>t` still counts.
+        if "git" not in command.replace("\\\n", ""):
             sys.exit(0)
         blocking, advisory = git_mutations(command)
         for subcommand, c_path in blocking:

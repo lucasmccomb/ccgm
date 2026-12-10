@@ -278,6 +278,7 @@ def _reset_hard_target(segment: str) -> str | None:
     return positional[0] if positional else ""
 
 
+_REMOTE_REF = re.compile(r"origin/(?!.*\.\.)[A-Za-z0-9_./-]+")
 _RESET_BLOCK_REASON = (
     "git reset --hard without remote ref is blocked. "
     "Use 'git reset --hard origin/<branch>' to reset to a remote ref, "
@@ -291,16 +292,16 @@ def _smart_rule(segment: str) -> tuple[str | None, str | None]:
     directly with `git reset`: a wrapper, an assignment (GIT_DIR=...), a
     path to git or a git global option can change which repository or
     which ref is reset, so those get no allow from this rule."""
+    # A segment the lexer cannot read with certainty (a payload runner, an
+    # unknown wrapper option, a quoted argument) is judged on its whole
+    # text: any `git ... reset ... --hard` blocks, whatever the target.
+    if segment_command(segment)[1] and hard_reset_mention(segment):
+        return ("hard_block", _RESET_BLOCK_REASON)
     target = _reset_hard_target(segment)
     if target is None:
-        # A segment the lexer cannot read with certainty (a payload runner,
-        # an unknown wrapper option, a quoted argument) is judged on its
-        # whole text: any `git ... reset ... --hard` not to origin/ blocks.
-        if segment_command(segment)[1] and hard_reset_mention(segment):
-            return ("hard_block", _RESET_BLOCK_REASON)
         return (None, None)
     if target.startswith("origin/"):
-        if segment.split()[:2] == ["git", "reset"]:
+        if segment.split()[:2] == ["git", "reset"] and _REMOTE_REF.fullmatch(target):
             return ("allow", "git reset --hard to remote ref (safe)")
         return (None, None)
     return ("hard_block", _RESET_BLOCK_REASON)
