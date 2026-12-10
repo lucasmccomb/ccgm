@@ -73,6 +73,16 @@ If the working directory has a `.claude/logs/` directory (indicating multi-agent
 
 ---
 
+### ccgm-path-env.py
+
+**Type**: SessionStart
+**Module**: settings
+**Can block**: No
+
+Puts `~/.claude/bin` on PATH for Bash tool calls so bare `ccgm-*` commands resolve (#1163). It appends `export PATH="$HOME/.claude/bin:$PATH"` to the file named by `CLAUDE_ENV_FILE`, which Claude Code applies to later Bash calls. It does nothing when that variable is unset. An `env.PATH` entry in `settings.json` is not used because it replaces the user's PATH.
+
+---
+
 ### auto-approve-bash.py
 
 **Type**: PreToolUse:Bash

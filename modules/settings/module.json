@@ -6,8 +6,8 @@
   "scope": ["global"],
   "dependencies": [],
   "files": {
-    "hooks/ccgm-path-env.sh": {
-      "target": "hooks/ccgm-path-env.sh",
+    "hooks/ccgm-path-env.py": {
+      "target": "hooks/ccgm-path-env.py",
       "type": "hook",
       "template": false
     },

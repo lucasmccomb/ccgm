@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bash $HOME/.claude/hooks/ccgm-path-env.sh",
+            "command": "python3 $HOME/.claude/hooks/ccgm-path-env.py",
             "timeout": 5000
           }
         ]

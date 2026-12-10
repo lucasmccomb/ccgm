@@ -68,11 +68,11 @@ cp settings.base.json ~/.claude/settings.json
 
 # 3. Install the PATH hook and register it
 mkdir -p ~/.claude/hooks
-cp hooks/ccgm-path-env.sh ~/.claude/hooks/ccgm-path-env.sh
+cp hooks/ccgm-path-env.py ~/.claude/hooks/ccgm-path-env.py
 # Then merge settings.partial.json into ~/.claude/settings.json (SessionStart hook).
 ```
 
-The `ccgm-path-env.sh` SessionStart hook appends `export PATH="$HOME/.claude/bin:$PATH"` to `$CLAUDE_ENV_FILE`, so bare `ccgm-*` calls resolve in Bash tool calls. It does nothing when that variable is unset.
+The `ccgm-path-env.py` SessionStart hook appends `export PATH="$HOME/.claude/bin:$PATH"` to `$CLAUDE_ENV_FILE`, so bare `ccgm-*` calls resolve in Bash tool calls. It does nothing when that variable is unset.
 
 ## Security Notes
 
