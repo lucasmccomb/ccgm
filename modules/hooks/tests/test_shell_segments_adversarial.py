@@ -195,6 +195,34 @@ SHELL_FEEDS = [
     row("pipe-into-grep-ok", "git status | grep x", "feat", "allow"),
     row("cat-heredoc-ok", "cat <<'EOF'\nhello\nEOF", "feat", "allow"),
 ]
+# 11. When in doubt, ambiguous. A heredoc or pipe is unambiguous only when
+#     it feeds a known stdin reader (cat, grep, jq, head, tail, wc, sort,
+#     tee, python3 -c without `-`, gh --body-file -, git commit -F -). Every
+#     mid-word `(` but `name=(` at command start is ambiguous. Coarse pieces
+#     in a body the lexer did not lex as shell are never dropped.
+DOUBT = [
+    *both_modes("sudo-s-heredoc", f"sudo -s <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("su-heredoc", f"su root <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("setsid-heredoc", f"setsid sh <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("busybox-heredoc", f"busybox sh <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("env-attached-opt-heredoc", f"env -uX bash <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("script-heredoc", f"script -q /dev/null <<EOF\n{C_MAIN}\nEOF", "main", "deny", "deny"),
+    *both_modes("python-dash-heredoc", f"python3 - <<EOF\nimport os; os.system('x')\n{C_MAIN}\nEOF", "main",
+                "deny", "deny"),
+    # Ambiguous, so it never auto-allows; the command sits inside one quoted
+    # coarse piece, so nothing blocks it in bypass mode.
+    row("pipe-into-awk-ambiguous", "echo x | awk '{system(\"git commit -m y\")}'", "main", AT_LEAST_ASK),
+    *both_modes("extglob-paren", f"ls @(a|b) ; echo '; git commit -m y'", "main", "deny", "deny"),
+    *both_modes("star-paren", f"ls *(x) ; echo '; git commit -m y'", "main", "deny", "deny"),
+    *both_modes("eq-paren-midword", f"echo a=(b) ; echo '; git commit -m y'", "main", "deny", "deny"),
+    *both_modes("cat-heredoc-body-piece", f"cat <<'EOF' > notes.txt\nok; git stash\nEOF", "feat", "ask", "allow"),
+    row("array-at-start-ok", "a=(one two) ; echo ok", "feat", "allow"),
+    row("commit-file-heredoc-ok", f"git commit -F - <<'EOF'\n#1217: message\nEOF", "feat", ("allow", "ask")),
+    row("gh-body-file-heredoc-ok", "gh pr create --title t --body-file - <<'EOF'\nbody\nEOF", "feat",
+        ("allow", "ask")),
+    row("cat-heredoc-plain-ok", "cat <<'EOF' > notes.txt\nhello\nEOF", "feat", "allow"),
+    row("pipe-into-grep-ok-2", "git log --oneline | grep x | head -3", "feat", "allow"),
+]
 # Each hook call in a CAPS row must finish inside this bound (seconds).
 HOOK_BOUND = 1.0
 # Lexer-level shapes; each must return within the wall-clock bound.
@@ -248,6 +276,9 @@ class Test01AdversarialRows(tc.TableCase):
 
     def test_heredocs_and_pipes_into_a_shell(self):
         self.check_rows(SHELL_FEEDS)
+
+    def test_when_in_doubt_ambiguous(self):
+        self.check_rows(DOUBT)
 
     def test_quoted_text_never_hard_blocks(self):
         self.check_rows(QUOTED_TEXT)

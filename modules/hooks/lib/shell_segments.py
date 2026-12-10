@@ -32,8 +32,11 @@ an unterminated quote, substitution, group or heredoc, a heredoc with no
 delimiter word, an unmatched `$((`, a stray `)`, a `case` statement, or a
 `(` inside a word that is not an array, an extended glob or a function
 header.
-A heredoc or pipe that feeds a shell through a pipe, or feeds a command the
-lexer cannot name (`$SH`, a substitution), is ambiguous too.
+When in doubt the lexer reports ambiguity. A heredoc or pipe is certain only
+when it feeds a known data reader (`cat`, `grep`, `jq`, `head`, `tail`, `wc`,
+`sort`, `uniq`, `tee`, `python3 -c` without `-`, `gh ... --body-file -`,
+`git commit -F -`); a shell, a wrapper or anything else makes it ambiguous.
+A `(` inside a word is certain only as `name=(` (an array) at command start.
 A caller must not auto-allow an ambiguous command. Input longer than
 MAX_LENGTH or nested deeper than MAX_DEPTH is not lexed at all: it comes
 back as `([], True)` at once, so a hostile input can neither crash the hook
@@ -51,7 +54,8 @@ never strips comments. How its pieces count depends on the lexer:
   so every coarse piece joins `segments` and counts fully, hard blocks
   included, in every mode. `coarse_only` is empty.
 - Clean: the lexer is authoritative. A piece inside the offset range of the
-  lexer segment that covers it is dropped. The rest are `coarse_only`: a
+  lexer segment that covers it is dropped, unless it touches text read as
+  data (a heredoc body not lexed as shell, a pipe-fed segment). The rest are `coarse_only`: a
   finding on one asks outside bypass mode and is ignored in bypass mode
   (`advisory_decision`). Every caller uses that one rule.
 
@@ -89,6 +93,11 @@ _WRAPPERS = frozenset(
 )
 _WRAPPER_VALUE_OPTS = frozenset({"-u", "-g", "-n", "-I", "-P", "-L", "-d", "-s", "-k"})
 _DURATION_RE = re.compile(r"^\d+(?:\.\d+)?[smhd]?$")
+# Commands known to read a heredoc or pipe as data. Anything else fed by one
+# makes the command ambiguous (python3 and gh and git only in the forms below).
+# `uniq` is here because the protected allow table pipes into it.
+_STDIN_READERS = frozenset({"cat", "grep", "jq", "head", "tail", "wc", "sort", "uniq", "tee"})
+_ARRAY_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?\+?=")
 # What may precede a `{ ...; }` body: a function header or a named coproc.
 _BODY_HEADER = re.compile(
     r"\s*(?:function\s+[^\s()]+(?:\s*\(\s*\))?|[^\s()]+\s*\(\s*\)|coproc\s+[^\s()]+)\s*"
@@ -107,21 +116,21 @@ class _Capped(Exception):
 
 
 @functools.lru_cache(maxsize=256)
-def _lex(command: str) -> tuple[tuple[tuple[int, int, str], ...], bool, bool]:
-    """((start, end, text) per segment, ambiguous, capped)."""
+def _lex(command: str) -> tuple:
+    """((start, end, text) per segment, ambiguous, capped, opaque ranges)."""
     if len(command) > MAX_LENGTH:
-        return (), True, True
+        return (), True, True, ()
     lexer = _Lexer(command)
     try:
         lexer.run(0, None)
     except _Capped:
-        return (), True, True
+        return (), True, True, ()
     found = sorted(dict.fromkeys(lexer.found), key=lambda item: item[0])
-    return tuple(found), lexer.ambiguous, False
+    return tuple(found), lexer.ambiguous, False, tuple(_merged(lexer.opaque))
 
 
 def segment_command(command: str) -> tuple[list[str], bool]:
-    items, ambiguous, _ = _lex(command or "")
+    items, ambiguous, _, _ = _lex(command or "")
     return [text for _, _, text in items], ambiguous
 
 
@@ -156,13 +165,15 @@ def advisory_decision(bypass: bool) -> str | None:
 
 def policy_segments(command: str) -> tuple[list[str], list[str], bool]:
     command = command or ""
-    items, ambiguous, _ = _lex(command)
+    items, ambiguous, _, opaque = _lex(command)
     segments = [text for _, _, text in items]
     pieces = _coarse_spans(command)
     if ambiguous:
         # The lexer's reading cannot be trusted: every coarse piece counts.
         return list(dict.fromkeys(segments + [t for _, _, t in pieces])), [], True
-    # Drop a piece that lies inside the lexer segment covering its offsets.
+    # Drop a piece that lies inside the lexer segment covering its offsets,
+    # unless it touches text read as data (a heredoc body, a piped segment).
+    opaque_starts = [a for a, _ in opaque]
     starts = [a for a, _, _ in items]  # items are sorted by start
     reach: list[int] = []  # furthest end among segments starting at or before
     for _, b, _ in items:
@@ -171,7 +182,9 @@ def policy_segments(command: str) -> tuple[list[str], list[str], bool]:
     coarse_only: list[str] = []
     for begin, end, text in pieces:
         k = bisect.bisect_right(starts, begin) - 1
-        if (k >= 0 and reach[k] >= end) or text in have:
+        o = bisect.bisect_left(opaque_starts, end) - 1
+        in_data = o >= 0 and opaque[o][1] > begin
+        if (k >= 0 and reach[k] >= end and not in_data) or text in have:
             continue
         have.add(text)
         coarse_only.append(text)
@@ -256,11 +269,52 @@ def _consumer(raw: str) -> str:
     return "shell" if name.rsplit("/", 1)[-1] in _SHELLS else "other"
 
 
+def _safe_reader(raw: str) -> bool:
+    """True if the command in `raw` reads stdin as data: one of
+    _STDIN_READERS, `python3 -c` with no `-` argument, `gh ... --body-file -`
+    or `git commit -F -`. Wrappers, shells and unknown names are not."""
+    words = _clean(raw).split()
+    while words and _ASSIGNMENT_RE.match(words[0]):
+        words.pop(0)
+    if not words:
+        return False
+    head = re.split(r"[<>|;&]", words[0], maxsplit=1)[0]
+    if "$" in head or "`" in head:
+        return False
+    name = _unquote(head).rsplit("/", 1)[-1]
+    args = [_unquote(w) for w in words[1:]]
+    pairs = set(zip(args, args[1:]))
+    if name in _STDIN_READERS:
+        return True
+    if name in ("python3", "python"):
+        return "-c" in args and "-" not in args
+    if name == "gh":
+        return "--body-file=-" in args or ("--body-file", "-") in pairs
+    if name == "git":
+        return "commit" in args and (
+            "-F-" in args or "--file=-" in args or ("-F", "-") in pairs or ("--file", "-") in pairs
+        )
+    return False
+
+
+def _merged(ranges: list) -> list:
+    out: list = []
+    for a, b in sorted(ranges):
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
 class _Lexer:
     def __init__(self, s: str):
         self.s = s
         self.n = len(s)
         self.found: list[tuple[int, int, str]] = []  # (start, end, text)
+        # Source ranges read as data (heredoc bodies not lexed as shell,
+        # pipe-fed segments); coarse pieces there are never dropped.
+        self.opaque: list[tuple[int, int]] = []
         self.ambiguous = False
         self.depth = 0
 
@@ -410,6 +464,7 @@ class _Lexer:
         sub.depth = self.depth
         sub.run(0, None)
         self.found.extend((offset + a, offset + b, seg) for a, b, seg in sub.found)
+        self.opaque.extend((offset + a, offset + b) for a, b in sub.opaque)
         if sub.ambiguous:
             self.ambiguous = True
 
@@ -439,8 +494,10 @@ class _Lexer:
                 self.ambiguous = True
             if shell:
                 self._sublex(s[body_start:body_end], body_start)
-            elif not quoted:
-                self._scan_body(body_start, body_end)
+            else:
+                self.opaque.append((body_start, body_end))
+                if not quoted:
+                    self._scan_body(body_start, body_end)
         return i
 
     def _scan_body(self, i: int, end: int) -> None:
@@ -487,8 +544,10 @@ class _Lexer:
                 self.found.append((start, start + len(raw.strip()), text))
                 if text.split(None, 1)[0] == "case":
                     self.ambiguous = True  # case bodies are not segmented
-                if fed and _consumer(raw) != "other":
-                    self.ambiguous = True  # a pipe feeds a shell or an unknown
+                if fed:
+                    self.opaque.append(self.found[-1][:2])
+                    if not _safe_reader(raw):
+                        self.ambiguous = True  # a pipe feeds an unknown reader
             cur.clear()
             start = at
             in_word = has_text = fed = False
@@ -571,10 +630,9 @@ class _Lexer:
                     i = self.run(i + 1, ")")
                     start = i
                     continue
-                prev = s[i - 1] if i > 0 else ""
-                if prev not in "=@?*+!" and not s.startswith("()", i):
-                    # Not an array, an extended glob or a function header:
-                    # the lexer cannot say what this parenthesis opens.
+                if not (len(cur) <= _HEADER_CHUNKS and _ARRAY_ASSIGNMENT.fullmatch("".join(cur).strip())):
+                    # Only `name=(` at command start (an array) is certain;
+                    # globs, qualifiers and other words are ambiguous.
                     self.ambiguous = True
                 in_word = True
                 depth += 1
@@ -613,10 +671,10 @@ class _Lexer:
             if c == "\n":
                 if heredocs:
                     cur.append(c)
-                    kind = _consumer("".join(cur))
-                    if kind == "unknown":
-                        self.ambiguous = True
-                    i = self._heredoc_bodies(i + 1, heredocs, cur, kind == "shell")
+                    raw = "".join(cur)
+                    if not _safe_reader(raw):
+                        self.ambiguous = True  # a heredoc feeds an unknown reader
+                    i = self._heredoc_bodies(i + 1, heredocs, cur, _consumer(raw) == "shell")
                     heredocs = []
                 else:
                     i += 1

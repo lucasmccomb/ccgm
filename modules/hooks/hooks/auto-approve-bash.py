@@ -467,8 +467,12 @@ def main() -> None:
         (d, r) if d == "allow" else segment_decision(seg, allow_patterns, deny_patterns)
         for seg, (d, r) in zip(lexed, smart)
     ])
-    if decision == "allow" and ambiguous:
-        decision = None
+    if ambiguous and decision != "deny":
+        # Same as the dispatcher's ambiguity check: never allow, prompt.
+        decision, reason = "ask", (
+            "The command could not be split into segments with certainty, "
+            "so it is not auto-approved."
+        )
 
     # 4. Pieces only the coarse split sees can raise the verdict to ask
     #    (shell_segments.advisory_decision; bypass mode returned above).
