@@ -7,7 +7,8 @@ from helpers import KitCase, UNIT, SHA64
 
 class ReceiptCheckTests(KitCase):
     def check(self):
-        return self.receipt_cli("--unit", UNIT, "--json")
+        return self.receipt_cli("--unit", UNIT, "--base", self.base,
+                                "--spec", f"specs/{UNIT}.json", "--json")
 
     def receipt_path(self):
         return self.run_dir() / "receipt.json"
@@ -23,6 +24,15 @@ class ReceiptCheckTests(KitCase):
         r = self.check()
         self.assertEqual(r.rc, 0, r.text)
         self.assertTrue(r.json()["ok"])
+
+    def test_missing_anchors_exit_2_with_usage(self):
+        # A consistently rewritten run folder must not pass without --base/--spec.
+        self.full_green()
+        r = self.receipt_cli("--unit", UNIT, "--json")
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertIn("usage", r.err.lower())
+        self.assertIn("--base", r.err)
+        self.assertIn("--spec", r.err)
 
     def test_branch_that_edits_a_protected_test_fails(self):
         self.make_repo()
