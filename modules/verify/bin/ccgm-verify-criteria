@@ -189,8 +189,20 @@ def effective_protected(spec, rel):
 def protected_diff(root, base, head, patterns):
     """Files under the protected patterns that differ between base and head."""
     specs = [f":(glob){p}" for p in patterns]
-    out = git("diff", "--no-renames", "--name-only", base, head, "--", *specs, cwd=root)
-    return sorted(line for line in out.splitlines() if line)
+    out = git_raw("diff", "--no-renames", "-z", "--name-only", base, head, "--", *specs, cwd=root)
+    return sorted(p for p in out.split("\0") if p)
+
+
+def git_raw(*args, cwd=None):
+    """Like git(), but keeps the output unstripped for -z (NUL-separated) parsing.
+
+    Every path-listing call uses -z: without it git C-quotes paths holding
+    non-ASCII bytes, quotes or control characters, and a quoted name slips
+    past the protected-path and test-file matching."""
+    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    if p.returncode != 0:
+        raise Usage(f"git {' '.join(args)} failed: {p.stderr.decode(errors='replace').strip()}")
+    return p.stdout.decode("utf-8", errors="surrogateescape")
 
 
 TEST_DIRS = {"test", "tests", "__tests__", "spec"}
@@ -217,24 +229,23 @@ def is_test_file(path):
 def weakening(root, base, head):
     """Deleted test files and added skip/only/xfail markers, base to head."""
     found = []
-    status = git("diff", "--no-renames", "--name-status", base, head, cwd=root)
-    tests = []
-    for line in status.splitlines():
-        code, _, path = line.partition("\t")
-        if not is_test_file(path):
+    # -z output is "STATUS\0PATH\0" pairs (no renames, so one path each).
+    fields = git_raw("diff", "--no-renames", "-z", "--name-status", base, head, cwd=root).split("\0")
+    for code, path in zip(fields[0::2], fields[1::2]):
+        if not path or not is_test_file(path):
             continue
         if code.startswith("D"):
             found.append(f"deleted test file: {path}")
-        else:
-            tests.append(path)
-    if tests:
-        diff = git("diff", "--no-renames", "-U0", base, head, "--", *tests, cwd=root)
-        current = None
+            continue
+        # One diff per file, so the name comes from the -z list, never from a
+        # possibly quoted patch header. ":(literal)" stops glob expansion.
+        diff = git_raw("diff", "--no-renames", "-U0", base, head, "--", f":(literal){path}", cwd=root)
+        in_hunk = False  # header lines ("+++ b/...") come before the first @@
         for line in diff.splitlines():
-            if line.startswith("+++ "):
-                current = line[6:] if line.startswith("+++ b/") else line[4:]
-            elif line.startswith("+") and WEAKENING.search(line[1:]):
-                found.append(f"added test-weakening marker in {current}: {line[1:].strip()}")
+            if line.startswith("@@"):
+                in_hunk = True
+            elif in_hunk and line.startswith("+") and WEAKENING.search(line[1:]):
+                found.append(f"added test-weakening marker in {path}: {line[1:].strip()}")
     return found
 
 
