@@ -35,12 +35,16 @@ header.
 When in doubt the lexer reports ambiguity. A heredoc or pipe is certain only
 when it feeds a known data reader, judged per heredoc on its whole argv
 against a strict allowlist: `cat`, `grep`, `jq`, `head`, `tail`, `wc`, `sort`,
-`uniq` or `tee` with only their listed options (_READER_FLAGS),
+`uniq`, `tee`, `cut`, `tr` or `sed -n` with only their listed options
+(_READER_FLAGS),
 `git commit -F -` with no global options, or
 `gh pr|issue create|edit|comment --body-file -`. Every word must be safe
 characters or quoted text with no `$`, and any redirection must go to a plain
 file. Anything else makes it ambiguous.
 A `(` inside a word is certain only as `name=(` (an array) at command start.
+A command that runs one of its own arguments as shell code (eval, trap,
+watch, xargs, parallel, ssh, su, a shell with -c, find -exec, an
+interpreter's -c or -e, also behind wrappers) makes the command ambiguous.
 A caller must not auto-allow an ambiguous command. Input longer than
 MAX_LENGTH or nested deeper than MAX_DEPTH is not lexed at all: it comes
 back as `([], True)` at once, so a hostile input can neither crash the hook
@@ -111,6 +115,9 @@ _READER_FLAGS = {
     "jq": frozenset({"-r", "-c", "-e"}),
     "tee": frozenset(),
     "sort": frozenset({"-n", "-r", "-u"}),
+    "cut": frozenset(),
+    "sed": frozenset({"-n"}),
+    "tr": frozenset({"-d", "-s", "-c"}),
     "uniq": frozenset({"-c", "-d", "-u", "-i"}),
 }
 _GH_BODY_COMMANDS = frozenset({
@@ -289,6 +296,61 @@ def _consumer(raw: str) -> str:
     return "shell" if name.rsplit("/", 1)[-1] in _SHELLS else "other"
 
 
+# Commands that run one of their own arguments as shell code.
+_PAYLOAD_RUNNERS = frozenset({"eval", "trap", "watch", "xargs", "parallel", "ssh", "su"})
+# Interpreters and the short-option letters that take code as an argument.
+_CODE_FLAGS = {
+    "python": "c", "python2": "c", "python3": "c", "node": "ep", "perl": "eE",
+    "ruby": "e", "osascript": "e",
+}
+_CODE_LONG = frozenset({"--eval", "--print", "--command"})
+_FIND_EXEC = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+
+
+def _runs_payload(raw: str) -> bool:
+    """True if the command in `raw` runs one of its arguments as shell code:
+    eval, trap, watch, xargs, parallel, ssh, su, a shell with -c, find with
+    -exec, or an interpreter's -c/-e, also behind wrappers (env, sudo, nohup,
+    setsid, timeout, time). A command name the lexer cannot know counts."""
+    words = [_unquote(w) for w in _clean(raw).split()]
+    i, wrapped, wrapper = 0, False, ""
+    while i < len(words):
+        word = words[i]
+        if not wrapped and _ASSIGNMENT_RE.match(word):
+            i += 1
+            continue
+        name = word.rsplit("/", 1)[-1]
+        if "$" in word or "`" in word:
+            return True
+        if name in _PAYLOAD_RUNNERS:
+            return True
+        if name in _WRAPPERS or name == "setsid":
+            i, wrapped, wrapper = i + 1, True, name
+            continue
+        if wrapped and word.startswith("-"):
+            if (wrapper in ("sudo", "doas") and word in ("-s", "-i")) or (
+                    wrapper == "env" and (word.startswith("-S") or word.startswith("--split-string"))):
+                return True  # a shell or a split string from the argument
+            i += 2 if word in _WRAPPER_VALUE_OPTS else 1
+            continue
+        if wrapped and (_DURATION_RE.match(word) or _ASSIGNMENT_RE.match(word)):
+            i += 1
+            continue
+        rest = words[i + 1:]
+        if name in _SHELLS:
+            return any(w.startswith("-") and not w.startswith("--") and "c" in w[1:] for w in rest)
+        if name == "find":
+            return any(w in _FIND_EXEC for w in rest)
+        letters = _CODE_FLAGS.get(name)
+        if letters:
+            return any(
+                w in _CODE_LONG or (w.startswith("-") and not w.startswith("--") and set(w[1:]) & set(letters))
+                for w in rest
+            )
+        return False
+    return False
+
+
 # A reader-segment word: safe characters, single-quoted text, or
 # double-quoted text with no `$`, backtick, backslash or `!`.
 _SAFE_WORD = re.compile(r"""(?:[A-Za-z0-9_./=:@%+,-]|'[^']*'|"[^"$`\\!]*")+""")
@@ -343,6 +405,12 @@ def _reader_args_ok(name: str, args: list[str]) -> bool:
             k += 2 if arg == "-n" else 1
         elif name == "grep" and arg == "-e" and k + 1 < len(args):
             k += 2
+        elif name == "grep" and re.fullmatch(r"-[ivncEFq]+", arg):
+            k += 1  # combined flags, allowed letters only
+        elif name == "cut" and re.fullmatch(r"-[dfc]", arg) and k + 1 < len(args):
+            k += 2
+        elif name == "cut" and re.fullmatch(r"-[dfc].+", arg):
+            k += 1
         elif arg.startswith("-") and arg != "-":
             return False
         else:
@@ -352,8 +420,17 @@ def _reader_args_ok(name: str, args: list[str]) -> bool:
         return positional == 1  # one filter, no files
     if name == "tee":
         return positional <= 1
-    if name == "sort":
+    if name in ("sort", "cut"):
         return positional == 0
+    if name == "uniq":
+        return positional <= 1
+    if name == "tr":
+        return 1 <= positional <= 2
+    if name == "sed":
+        # Only `sed -n SCRIPT`; a script with a w, W, e or r anywhere (write,
+        # execute, read) is rejected rather than parsed.
+        scripts = [a for a in args if a != "-n"]
+        return "-n" in args and len(scripts) == 1 and not set(scripts[0]) & set("wWer")
     return True
 
 
@@ -640,6 +717,8 @@ class _Lexer:
                 self.found.append((start, start + len(raw.strip()), text))
                 if text.split(None, 1)[0] == "case":
                     self.ambiguous = True  # case bodies are not segmented
+                if _runs_payload(raw):
+                    self.ambiguous = True  # an argument runs as shell code
                 if fed:
                     self.opaque.append(self.found[-1][:2])
                     if not _safe_reader(raw):

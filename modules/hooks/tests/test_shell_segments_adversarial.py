@@ -260,6 +260,63 @@ READERS = [
     row("head-n-pipe-ok", "git log --oneline | head -n 5", "feat", "allow"),
     row("gh-quoted-title-ok", "gh pr create --title 'a b' --body-file - <<'EOF'\nbody\nEOF", "feat", ("allow", "ask")),
 ]
+# 14. A command that runs one of its arguments as shell (eval, a shell's -c,
+#     ssh, find -exec, xargs, watch, trap, su -c, interpreters' -c/-e) makes
+#     the command ambiguous, so its payload counts in both modes.
+PAYLOADS = [
+    *both_modes("payload-eval-sq-commit-main", "eval 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-eval-dq-commit-main", 'eval "true; git commit -m x"', "main", "deny", "deny"),
+    *both_modes("payload-bash-c-commit-main", "bash -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-sh-c-commit-main", "sh -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-zsh-c-commit-main", "zsh -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-dash-c-commit-main", "dash -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-bash-lc-commit-main", "bash -lc 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-nohup-sh-c-commit-main", "nohup sh -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-env-bash-c-commit-main", "env FOO=1 bash -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-sudo-bash-c-commit-main", "sudo bash -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-setsid-sh-c-commit-main", "setsid sh -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-timeout-bash-c-commit-main", "timeout 5 bash -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-time-bash-c-commit-main", "time bash -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-ssh-command-commit-main", "ssh host 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-find-exec-sh-commit-main", "find . -name x -exec sh -c 'true; git commit -m x' \\;", "main", "deny", "deny"),
+    *both_modes("payload-find-execdir-sh-commit-main", "find . -name x -execdir sh -c 'true; git commit -m x' \\;", "main", "deny", "deny"),
+    *both_modes("payload-xargs-no-pipe-commit-main", "xargs sh -c 'true; git commit -m x' < list.txt", "main", "deny", "deny"),
+    *both_modes("payload-watch-commit-main", "watch -n1 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-trap-commit-main", "trap 'true; git commit -m x' EXIT", "main", "deny", "deny"),
+    *both_modes("payload-su-c-commit-main", "su -c 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-node-e-commit-main", "node -e 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-node-p-commit-main", "node -p 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-python-c-commit-main", "python3 -c 'x=1; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-perl-e-commit-main", "perl -e 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-ruby-e-commit-main", "ruby -e 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-osascript-e-commit-main", "osascript -e 'true; git commit -m x'", "main", "deny", "deny"),
+    *both_modes("payload-eval-hard-reset", "eval 'true; git reset --hard HEAD~1'", "feat_ahead", "deny", "deny"),
+    *both_modes("payload-sh-c-hard-reset", "sh -c 'true; git reset --hard HEAD~1'", "feat_ahead", "deny", "deny"),
+    *both_modes("payload-nohup-sh-c-hard-reset", "nohup sh -c 'true; git reset --hard HEAD~1'", "feat_ahead", "deny", "deny"),
+    # The fixture's deny list holds only curl; it stands in for any deny rule.
+    *both_modes("payload-ssh-denied", "ssh host 'cd /x; curl x'", "feat", "deny", ("allow", "ask", "deny")),
+    *both_modes("payload-eval-denied", "eval 'true; curl x'", "feat", "deny", ("allow", "ask", "deny")),
+    row("bash-script-file-ok", "bash tests/x.sh", "feat", ("allow", "ask", "pass")),
+]
+# 15. A few more data readers: cut, sed -n, tr, combined grep flags.
+MORE_READERS = [
+    row("cut-c-ok", "ls -la | cut -c1-40", "feat", "allow"),
+    row("cut-d-f-ok", "cat /etc/hosts | cut -d: -f1", "feat", "allow"),
+    row("sed-n-ok", "git log --oneline | sed -n 1,5p", "feat", "allow"),
+    row("sed-n-quoted-ok", "git log --oneline | sed -n '/fix/p'", "feat", "allow"),
+    row("tr-ok", "echo abc | tr a-z A-Z", "feat", "allow"),
+    row("tr-quoted-ok", "echo abc | tr -d '[:space:]'", "feat", "allow"),
+    row("grep-combined-ok", "git log --oneline | grep -iE 'fix|feat'", "feat", "allow"),
+    row("uniq-one-file-ok", "sort | uniq -c in.txt", "feat", "allow"),
+    row("sed-e-cmd", "echo x | sed -n '1e date'", "feat", AT_LEAST_ASK),
+    row("sed-w-cmd", "echo x | sed -n 'w out.txt'", "feat", AT_LEAST_ASK),
+    row("sed-not-n", "echo x | sed s/a/b/", "feat", AT_LEAST_ASK),
+    row("sed-in-place", "echo x | sed -n -i 1p f", "feat", AT_LEAST_ASK),
+    row("tr-file-arg", "echo x | tr a b c", "feat", AT_LEAST_ASK),
+    row("cut-file-arg", "echo x | cut -f1 f.txt", "feat", AT_LEAST_ASK),
+    row("grep-combined-bad-letter", "echo x | grep -rf p", "feat", AT_LEAST_ASK),
+    row("uniq-two-files", "sort | uniq -c in.txt out.txt", "feat", AT_LEAST_ASK),
+]
 # Each hook call in a CAPS row must finish inside this bound (seconds).
 HOOK_BOUND = 1.0
 # Lexer-level shapes; each must return within the wall-clock bound.
@@ -316,6 +373,12 @@ class Test01AdversarialRows(tc.TableCase):
 
     def test_when_in_doubt_ambiguous(self):
         self.check_rows(DOUBT)
+
+    def test_payload_runners_are_ambiguous(self):
+        self.check_rows(PAYLOADS)
+
+    def test_more_data_readers(self):
+        self.check_rows(MORE_READERS)
 
     def test_reader_argv_and_per_heredoc_consumer(self):
         self.check_rows(READERS)
