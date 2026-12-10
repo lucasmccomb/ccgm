@@ -35,7 +35,7 @@ These modules form the foundation. The **standard** preset includes all of them.
 | [live-testing-guard](../modules/live-testing-guard/README.md) | stable | Keeps agent-driven live testing off the machine the operator works on. | - | 1 | 0 | 0 | 0 | 0 |
 | [model-vetting](../modules/model-vetting/README.md) | stable | Security vetting gate for new AI models: before any open-weights or hosted model is integrated into the Claude Code harness or local dev system, verify weights provenance and integrity, file-format… | - | 0 | 0 | 1 | 0 | 0 |
 | [plugin-marketplace](../modules/plugin-marketplace/README.md) | beta | Maintainer tooling that projects CCGM's modules into a native Claude Code plugin marketplace (.claude-plugin/marketplace.json + per-module plugin.json), additively. | - | 1 | 0 | 0 | 0 | 0 |
-| [settings](../modules/settings/README.md) | stable | Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. | - | 0 | 0 | 0 | 0 | 0 |
+| [settings](../modules/settings/README.md) | stable | Base settings.json with comprehensive tool permissions (800+ allow entries), deny list for dangerous operations, and plugin configuration. | - | 0 | 0 | 0 | 0 | 1 |
 
 ## Category: commands
 

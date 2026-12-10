@@ -65,7 +65,14 @@ cp settings.base.json ~/.claude/settings.json
 #   __DEFAULT_MODE__ -> bypassPermissions (or auto, default, ...)
 #   __HOME__ -> your home directory path (e.g., /Users/yourname)
 #   __CODE_DIR__ -> your code directory (e.g., /Users/yourname/code)
+
+# 3. Install the PATH hook and register it
+mkdir -p ~/.claude/hooks
+cp hooks/ccgm-path-env.sh ~/.claude/hooks/ccgm-path-env.sh
+# Then merge settings.partial.json into ~/.claude/settings.json (SessionStart hook).
 ```
+
+The `ccgm-path-env.sh` SessionStart hook appends `export PATH="$HOME/.claude/bin:$PATH"` to `$CLAUDE_ENV_FILE`, so bare `ccgm-*` calls resolve in Bash tool calls. It does nothing when that variable is unset.
 
 ## Security Notes
 

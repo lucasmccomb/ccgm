@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash $HOME/.claude/hooks/ccgm-path-env.sh",
+            "timeout": 5000
+          }
+        ]
+      }
+    ]
+  }
+}

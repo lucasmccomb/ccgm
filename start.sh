@@ -1124,6 +1124,12 @@ main() {
   # Remove stale symlinks from prior installs (e.g. modules renamed upstream).
   # Must run before `ln -s` below, because `ln -s` fails if a dangling symlink
   # already occupies the target path (`[ -e ... ]` doesn't detect it).
+  # Record which hook files were symlinks into this checkout first: the repair
+  # below deletes the dangling ones, and prune_settings_hooks needs to know they
+  # were CCGM's.
+  CCGM_PRIOR_HOOK_LINKS=""
+  [ "$install_global" = true ] && CCGM_PRIOR_HOOK_LINKS=$(list_ccgm_hook_links "$global_dir" "$CCGM_ROOT")
+  export CCGM_PRIOR_HOOK_LINKS
   [ "$install_global" = true ] && repair_dangling_symlinks "$global_dir"
   [ "$install_project" = true ] && repair_dangling_symlinks "$project_dir"
 

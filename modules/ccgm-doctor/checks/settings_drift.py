@@ -3,13 +3,17 @@
 Reports three kinds of row, each an `error`:
 
 - a hook an installed module's settings partial declares that the live settings lack;
-- a live hook CCGM owns that no installed module declares;
-- the same (event, matcher, script) registered more than once.
+- a stale live registration of a CCGM script (see below);
+- the same (event, matcher, command) registered more than once.
 
-A live hook is CCGM's when its script sits under `<claude-dir>/hooks` and is a
-symlink into the CCGM root (live, or dangling after a delete upstream), or the
-install manifest `files` names it. Every other hook is foreign and never listed
-as stale. `python3 $HOME/x.py` and `$HOME/x.py` count as one script.
+A script is CCGM's when it sits under `<claude-dir>/hooks` and is a symlink into
+the CCGM root (live or dangling) or the install manifest `files` names it.
+A live registration of a CCGM script is stale when no installed module declares
+the script, or a module declares it for the same event and matcher with another
+command (changed arguments). A registration under an event and matcher no module
+declares for the script is hand-added and is never listed. A command whose script
+path does not start with `$HOME/.claude/hooks/` (or `~` or the expanded
+form) is foreign. `python3 X` and `X` are one command; arguments are significant.
 
 lib/merge.sh `prune_settings_hooks` applies the same rules when the installer runs.
 """
@@ -22,7 +26,15 @@ import re
 from pathlib import Path
 
 CHECK = "settings_drift"
-SCRIPT_RE = re.compile(r"/\.claude/hooks/([A-Za-z0-9_.@+-]+(?:/[A-Za-z0-9_.@+-]+)*)")
+INTERPRETER_RE = re.compile(r"^(?:python3?|bash|sh|zsh|node)\s+")
+
+
+def _script_res(claude_dir: Path) -> tuple[re.Pattern, re.Pattern]:
+    anchors = "|".join(re.escape(a) for a in (
+        "$HOME/.claude/hooks/", "${HOME}/.claude/hooks/", "~/.claude/hooks/", f"{claude_dir}/hooks/"))
+    quoted = re.compile(r"[\"'](?:" + anchors + r")([^\"']+)[\"']")
+    bare = re.compile(r"(?:^|\s)(?:" + anchors + r")(\S+)")
+    return quoted, bare
 
 
 def _load(path: Path):
@@ -49,9 +61,16 @@ def _hook_entries(settings: dict):
                     yield event, matcher, hook["command"]
 
 
-def _script(command: str) -> str | None:
-    found = SCRIPT_RE.search(command)
-    return found.group(1) if found else None
+def _script(command: str, res: tuple[re.Pattern, re.Pattern]) -> str | None:
+    for rx in res:
+        found = rx.search(command)
+        if found:
+            return found.group(1)
+    return None
+
+
+def _key(command: str) -> str:
+    return INTERPRETER_RE.sub("", command, count=1)
 
 
 def _under(path: Path, root: Path) -> bool:
@@ -70,13 +89,14 @@ def _owned(claude_dir: Path, rel: str, root: Path | None, manifest_files: set[st
         target = Path(os.readlink(live))
         if not target.is_absolute():
             target = live.parent / target
-        return _under(target, root) or _under(Path(os.path.realpath(target)), root)
+        return (_under(target, root) or _under(target, Path(os.path.realpath(root)))
+                or _under(Path(os.path.realpath(target)), Path(os.path.realpath(root))))
     return False
 
 
-def _declared(root: Path, modules: list[str]) -> dict[tuple[str, str, str], str]:
-    """(event, matcher, script) -> module name, from each installed module's partials."""
-    declared: dict[tuple[str, str, str], str] = {}
+def _declared(root: Path, modules: list[str], res) -> list[tuple[str, str, str, str, str]]:
+    """(event, matcher, script, key, module) from each installed module's partials."""
+    declared: list[tuple[str, str, str, str, str]] = []
     for name in modules:
         mod = root / "modules" / name
         sources = [mod / "settings.partial.json"]
@@ -84,14 +104,14 @@ def _declared(root: Path, modules: list[str]) -> dict[tuple[str, str, str], str]
         for src, spec in ((meta or {}).get("files") or {}).items():
             if isinstance(spec, dict) and spec.get("merge") is True and spec.get("target") == "settings.json":
                 sources.append(mod / src)
-        for src in sources:
+        for src in dict.fromkeys(sources):
             partial = _load(src) if src.is_file() else None
             if not isinstance(partial, dict):
                 continue
             for event, matcher, command in _hook_entries(partial):
-                script = _script(command)
+                script = _script(command, res)
                 if script:
-                    declared.setdefault((event, matcher, script), name)
+                    declared.append((event, matcher, script, _key(command), name))
     return declared
 
 
@@ -104,11 +124,11 @@ def run(claude_dir: Path) -> list[dict]:
     if not isinstance(settings, dict):
         settings = {}
 
+    res = _script_res(claude_dir)
     root = Path(manifest["ccgmRoot"]).expanduser() if manifest.get("ccgmRoot") else None
-    root_real = Path(os.path.realpath(root)) if root else None
     modules = [m for m in manifest.get("modules") or [] if isinstance(m, str)]
     manifest_files = {str(f) for f in manifest.get("files") or [] if isinstance(f, str)}
-    declared = _declared(root, modules) if root else {}
+    declared = _declared(root, modules, res) if root else []
 
     findings: list[dict] = []
 
@@ -116,24 +136,27 @@ def run(claude_dir: Path) -> list[dict]:
         findings.append({"check": CHECK, "severity": "error", "path": str(settings_path), "detail": detail})
 
     live = list(_hook_entries(settings))
-    live_keys = {(e, m, _script(c)) for e, m, c in live if _script(c)}
+    live_keys = {(e, m, _key(c)) for e, m, c in live}
+    declared_scripts = {d[2] for d in declared}
 
-    for (event, matcher, script), module in sorted(declared.items()):
-        if (event, matcher, script) not in live_keys:
-            add(f"{script}: module {module} declares it for {event} (matcher '{matcher}') but live settings do not register it")
+    for event, matcher, script, key, module in dict.fromkeys(declared):
+        if (event, matcher, key) not in live_keys:
+            add(f"{script}: module {module} declares `{key}` for {event} (matcher '{matcher}') but live settings do not register it")
 
     seen: dict[tuple[str, str, str], int] = {}
-    reported: set[str] = set()
     for event, matcher, command in live:
-        script = _script(command)
-        key = (event, matcher, script or command)
-        seen[key] = seen.get(key, 0) + 1
-        if script and (event, matcher, script) not in declared and script not in reported:
-            if _owned(claude_dir, script, root_real, manifest_files) or _owned(claude_dir, script, root, manifest_files):
-                reported.add(script)
-                add(f"{script}: a CCGM hook registered for {event} (matcher '{matcher}') that no installed module declares")
-    for (event, matcher, what), count in sorted(seen.items()):
+        key = _key(command)
+        seen[(event, matcher, key)] = seen.get((event, matcher, key), 0) + 1
+        script = _script(command, res)
+        if not script or not (_owned(claude_dir, script, root, manifest_files)):
+            continue
+        same_slot = [d for d in declared if d[0] == event and d[1] == matcher and d[2] == script]
+        if script not in declared_scripts:
+            add(f"{script}: a CCGM hook registered for {event} (matcher '{matcher}') that no installed module declares")
+        elif same_slot and key not in {d[3] for d in same_slot}:
+            add(f"{script}: live command `{key}` for {event} (matcher '{matcher}') differs from what module {same_slot[0][4]} declares")
+    for (event, matcher, key), count in sorted(seen.items()):
         if count > 1:
-            add(f"{what}: registered {count} times for {event} (matcher '{matcher}')")
+            add(f"{key}: registered {count} times for {event} (matcher '{matcher}')")
 
     return findings
