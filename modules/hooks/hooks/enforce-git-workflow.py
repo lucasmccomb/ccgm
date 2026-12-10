@@ -53,7 +53,13 @@ sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 # Fallback for a checkout run in place: the module's own lib directory.
 sys.path.append(str(Path(__file__).resolve().parent.parent / "lib"))
 import hook_utils  # noqa: E402
-from shell_segments import advisory_decision, git_command, git_subcommand, policy_segments  # noqa: E402
+from shell_segments import (  # noqa: E402
+    advisory_decision,
+    git_command,
+    git_subcommand,
+    policy_segments,
+    static_path,
+)
 
 # ─── Protected branches ──────────────────────────────────────────────
 # Any branch matching one of these names (case-insensitive) is blocked
@@ -402,10 +408,18 @@ def _parse_git_segment(
     if found is None:
         return None
     i, dirs = found
+    if not all(static_path(d) for d in dirs):
+        # `-C "$D"`, a glob or `~user`: the repository is not known until the
+        # command runs, so the branch rules assume a protected branch.
+        return argv[i], argv[i + 1:], _UNKNOWN_REPO, hatch
     repo = cwd
     for d in dirs:
         repo = os.path.join(repo, d) if repo else d
     return argv[i], argv[i + 1:], repo, hatch
+
+
+# The repo of a segment whose `-C` path is not known before it runs.
+_UNKNOWN_REPO = "\x00unknown -C path"
 
 
 def _tracked_changes(paths: list[str], repo: str | None) -> bool:
@@ -844,7 +858,12 @@ def _branch_rules_segment(segment: str, cwd: str | None) -> None:
             file=sys.stderr,
         )
         return
-    branch = get_current_branch(repo)
+    if repo == _UNKNOWN_REPO:
+        # Fail closed: the `-C` path is not known, so assume a protected branch.
+        branch = "main" if is_protected_branch("main") else PROTECTED_BRANCHES[0]
+        repo = None
+    else:
+        branch = get_current_branch(repo)
     if not branch:
         return  # not in a git repo
     if sub == "commit":

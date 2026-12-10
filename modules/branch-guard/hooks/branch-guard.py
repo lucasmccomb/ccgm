@@ -91,8 +91,12 @@ try:
         policy_segments,
         segment_command,
         segment_words,
+        static_path,
     )
 except ImportError:  # plugin install without the hooks module
+
+    def static_path(value: str | None) -> bool:
+        return value is not None and not re.search(r"[$`*?\[{]|^~[^/]", value)
 
     def segment_command(command: str) -> tuple[list[str], bool]:
         return [command], True
@@ -387,7 +391,7 @@ def _payloads(segment: str) -> list[str]:
     if not segment_command(segment)[1]:
         return []
     out: list[str] = []
-    for word in segment_words(segment):
+    for word in segment_words(segment) or ():
         if not (word.quoted and word.value):
             continue
         for text in dict.fromkeys((word.value, word.value.split("=", 1)[-1].lstrip("!"))):
@@ -424,6 +428,16 @@ def _mutation(segment: str) -> list[tuple[str, str | None]]:
     if i < len(tokens) and tokens[i] in MUTATING_GIT_SUBCOMMANDS:
         found.append((tokens[i], c_path))
     return found
+
+
+def _violation(c_path: str | None, cwd: str) -> tuple[str, str] | None:
+    """default_branch_violation for the repo a git command acts on. A `-C`
+    path not known before the command runs (an expansion, a substitution, a
+    glob, `~user`) counts as a repo on its default branch: fail closed."""
+    if c_path is not None and not static_path(c_path):
+        return ("its default branch (assumed)",
+                f"the repository at -C {c_path!r}, a path not known before the command runs")
+    return default_branch_violation(_check_dir(c_path, cwd))
 
 
 def _check_dir(c_path: str | None, cwd: str) -> str:
@@ -482,12 +496,12 @@ def main() -> None:
         command = tool_input.get("command", "") or ""
         blocking, advisory = git_mutations(command)
         for subcommand, c_path in blocking:
-            violation = default_branch_violation(_check_dir(c_path, cwd))
+            violation = _violation(c_path, cwd)
             if violation:
                 deny(f"`git {subcommand}`", *violation)
         if advisory_decision(data.get("permission_mode") == "bypassPermissions"):
             for subcommand, c_path in advisory:
-                violation = default_branch_violation(_check_dir(c_path, cwd))
+                violation = _violation(c_path, cwd)
                 if violation:
                     ask(f"`git {subcommand}`", *violation)
         sys.exit(0)

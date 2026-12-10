@@ -97,6 +97,7 @@ __all__ = [
     "hard_reset_mention",
     "segment_words",
     "git_command",
+    "static_path",
 ]
 
 _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
@@ -597,19 +598,50 @@ _MENTIONERS = frozenset(_READER_FLAGS) | frozenset({
 
 
 @functools.lru_cache(maxsize=512)
-def segment_words(segment: str) -> tuple:
+def segment_words(segment: str) -> tuple | None:
     """The lexer's words for one segment: each has `.value` (quotes removed;
-    None when it expands at run time), `.quoted` and `.text`. Empty when the
-    segment cannot be lexed (past a cap)."""
+    None when it expands at run time), `.quoted` and `.text`. None when the
+    segment is past the length or depth cap and cannot be lexed."""
     text = _join_continuations(segment or "")[0]
     if len(text) > MAX_LENGTH:
-        return ()
+        return None
     lexer = _Lexer(text)
     try:
         lexer.run(0, None)
     except _Capped:
-        return ()
+        return None
     return tuple(lexer.words[min(lexer.words)]) if lexer.words else ()
+
+
+# git subcommands a policy hook acts on; a capped segment that mentions git
+# without a word naming it is read from the first of these (git_command).
+_GIT_POLICY_SUBCOMMANDS = frozenset({
+    "add", "am", "apply", "branch", "checkout", "cherry-pick", "clean",
+    "commit", "merge", "mv", "pull", "push", "rebase", "reset", "restore",
+    "revert", "rm", "stash", "switch", "tag",
+})
+_UNKNOWN_PATH = re.compile(r"[$`*?\[{]|^~[^/]")
+
+
+def static_path(value: str | None) -> bool:
+    """True if a path argument (`git -C <path>`) is known before the command
+    runs: no expansion, substitution, glob, brace or `~user`."""
+    return value is not None and not _UNKNOWN_PATH.search(value)
+
+
+def _coarse_git_command(segment: str) -> tuple[list[str], list[str]] | None:
+    """git_command for a segment past a lexer cap: whitespace words with
+    quotes and backslashes removed, argv from the first word naming git. If
+    no word names git but the text holds `git`, a git command whose
+    subcommand is the first word that is one the hooks act on."""
+    tokens = [re.sub(r"[\"'\\]", "", t) for t in re.findall(r"\S+", segment)]
+    for k, token in enumerate(tokens):
+        if token.rsplit("/", 1)[-1] == "git":
+            return [], tokens[k:]
+    if "git" not in segment:
+        return None
+    at = next((k for k, t in enumerate(tokens) if t in _GIT_POLICY_SUBCOMMANDS), len(tokens))
+    return [], ["git", *tokens[at:]]
 
 
 def git_command(segment: str) -> tuple[list[str], list[str]] | None:
@@ -620,7 +652,10 @@ def git_command(segment: str) -> tuple[list[str], list[str]] | None:
     starts at the first word naming git, unless that command only prints or
     reads its arguments (`echo git stash` names git, it does not run it).
     None if no word names git."""
-    values = ["$" if w.value is None else w.value for w in segment_words(segment)]
+    words = segment_words(segment)
+    if words is None:  # past a cap: fail closed on a coarse reading
+        return _coarse_git_command(segment)
+    values = ["$" if w.value is None else w.value for w in words]
     normal = command_words(values)
     if normal and normal[1]:
         name = normal[1][0].rsplit("/", 1)[-1]

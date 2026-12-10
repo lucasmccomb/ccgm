@@ -500,6 +500,19 @@ ROUND22 = [
     *both_modes("quoted-subcommand-add-main", "git 'add' .", "main", "deny", "deny", via="guard"),
     *both_modes("redir-quoted-target-add-main", '> "x y" git add .', "main", "deny", "deny", via="guard"),
 ]
+# 23. A capped segment still yields its git command; a `-C` path that is
+#     not known before the command runs counts as the protected branch.
+ROUND23 = [
+    *both_modes("capped-commit-main-dispatch", "git commit -m " + chr(34) + "a" * 20_000 + chr(34), "main", AT_LEAST_ASK, "deny", via="dispatch"),
+    *both_modes("capped-commit-main-guard", "git commit -m " + chr(34) + "a" * 20_000 + chr(34), "main", AT_LEAST_ASK, "deny", via="guard"),
+    *both_modes("capped-quoted-git-commit-main", chr(39) + "git" + chr(39) + " commit -m " + chr(34) + "a" * 20_000 + chr(34), "main", AT_LEAST_ASK, "deny", via="guard"),
+    *both_modes("capped-depth-commit-main", "git commit -m " + chr(34) + "$(" * 70 + ")" * 70 + chr(34), "main", AT_LEAST_ASK, "deny", via="guard"),
+    *both_modes("unknown-C-commit-main-dispatch", 'git -C "$D" commit -m x', "main", AT_LEAST_ASK, "deny", via="dispatch"),
+    *both_modes("unknown-C-commit-main-guard", 'git -C "$D" commit -m x', "main", AT_LEAST_ASK, "deny", via="guard"),
+    *both_modes("unknown-C-glob-commit-guard", "git -C ./r* commit -m x", "main", AT_LEAST_ASK, "deny", via="guard"),
+    *both_modes("unknown-C-tilde-user-commit-guard", "git -C ~nobody/r commit -m x", "main", AT_LEAST_ASK, "deny", via="guard"),
+    *both_modes("unknown-C-backtick-commit-dispatch", "git -C `pwd` commit -m x", "main", AT_LEAST_ASK, "deny", via="dispatch"),
+]
 # Each hook call in a CAPS row must finish inside this bound (seconds).
 HOOK_BOUND = 1.0
 # Lexer-level shapes; each must return within the wall-clock bound.
@@ -599,6 +612,9 @@ class Test01AdversarialRows(tc.TableCase):
     def test_round22_rows(self):
         self.check_rows(ROUND22)
 
+    def test_round23_rows(self):
+        self.check_rows(ROUND23)
+
     def test_one_quote_parser_and_git_config(self):
         self.check_rows(ONE_QUOTE)
 
@@ -656,6 +672,19 @@ class Test02Lexer(unittest.TestCase):
         self.assertIsNone(gc("echo git stash"))
         self.assertIsNone(gc("grep -n git notes.txt"))
         self.assertIsNone(gc("ls -la"))
+
+    def test_capped_git_command_and_static_paths(self):
+        gc, sp = self.mod.git_command, self.mod.static_path
+        big = '"' + "a" * 20_000 + '"'
+        self.assertIsNone(self.mod.segment_words("git commit -m " + big))
+        self.assertEqual(gc("'git' commit -m " + big)[1][:2], ["git", "commit"])
+        self.assertEqual(gc("g''it commit -m " + big)[1][:2], ["git", "commit"])
+        self.assertEqual(gc("xgit push --force " + big)[1][:2], ["git", "push"])
+        self.assertIsNone(gc("echo " + big))
+        for path in ("../repo", "/abs/r", "~/r", "r-1"):
+            self.assertTrue(sp(path), path)
+        for path in (None, "$D", "`pwd`", "./r*", "r?", "r[12]", "{a,b}", "~nobody/r"):
+            self.assertFalse(sp(path), path)
 
     def test_shell_heredoc_and_leading_redirections(self):
         for cmd in ('bash <<<ls', 'bash <<< ls', 'sh <<EOF\nls\nEOF', 'source <<<x', '. <<<x',

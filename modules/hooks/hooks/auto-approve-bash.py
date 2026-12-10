@@ -292,7 +292,7 @@ def _smart_rule(segment: str) -> tuple[str | None, str | None]:
     if target is None:
         return (None, None)
     if target.startswith("origin/"):
-        words = segment_words(segment)
+        words = segment_words(segment) or ()
         bare = [(w.text, w.quoted) for w in words[:2]] == [("git", False), ("reset", False)]
         if bare and _REMOTE_REF.fullmatch(target):
             return ("allow", "git reset --hard to remote ref (safe)")
