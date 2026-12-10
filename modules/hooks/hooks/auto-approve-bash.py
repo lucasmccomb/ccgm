@@ -37,7 +37,15 @@ sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 # Fallback for a checkout run in place: the module's own lib directory.
 sys.path.append(str(Path(__file__).resolve().parent.parent / "lib"))
 import hook_utils  # noqa: E402
-from shell_segments import advisory_decision, leading_assignments, policy_segments  # noqa: E402
+from shell_segments import (  # noqa: E402
+    advisory_decision,
+    command_words,
+    git_subcommand,
+    hard_reset_mention,
+    leading_assignments,
+    policy_segments,
+    segment_command,
+)
 
 # Settings file locations in precedence order (highest first)
 SETTINGS_FILES = [
@@ -251,38 +259,44 @@ def force_delete_segment(segment: str) -> tuple[str | None, str | None]:
 def _reset_hard_target(segment: str) -> str | None:
     """For a `git reset --hard` segment, its target ("" when bare), else None.
 
-    Skips leading NAME=value assignments and git's global options, so
-    `git -C <path> reset --hard origin/main` is recognized.
+    Reads the segment the way the lexer does (shell_segments.command_words):
+    leading assignments and wrappers with their options are skipped, git may
+    be any path, and git's global options are skipped, so `env X=1 git`,
+    `sudo git`, `/usr/bin/git` and `git -C <path>` are all recognized.
     """
-    tokens = segment.split()
-    while tokens and "=" in tokens[0] and not tokens[0].startswith("-"):
-        tokens.pop(0)
-    if not tokens or tokens[0] != "git":
+    normal = command_words(segment.split())
+    if normal is None:
         return None
-    i = 1
-    while i < len(tokens) and tokens[i].startswith("-"):
-        i += 2 if tokens[i] in ("-C", "-c") else 1
-    if i >= len(tokens) or tokens[i] != "reset":
+    argv = normal[1]
+    found = git_subcommand(argv)
+    if found is None or argv[found[0]] != "reset":
         return None
-    args = tokens[i + 1:]
+    args = argv[found[0] + 1:]
     if "--hard" not in args:
         return None
     positional = [a for a in args if not a.startswith("-")]
     return positional[0] if positional else ""
 
 
+_RESET_BLOCK_REASON = (
+    "git reset --hard without remote ref is blocked. "
+    "Use 'git reset --hard origin/<branch>' to reset to a remote ref, "
+    "or 'git pull --ff-only' to sync."
+)
+
+
 def _smart_rule(segment: str) -> tuple[str | None, str | None]:
     target = _reset_hard_target(segment)
     if target is None:
+        # A segment the lexer cannot read with certainty (a payload runner,
+        # an unknown wrapper option, a quoted argument) is judged on its
+        # whole text: any `git ... reset ... --hard` not to origin/ blocks.
+        if segment_command(segment)[1] and hard_reset_mention(segment):
+            return ("hard_block", _RESET_BLOCK_REASON)
         return (None, None)
     if target.startswith("origin/"):
         return ("allow", "git reset --hard to remote ref (safe)")
-    return (
-        "hard_block",
-        "git reset --hard without remote ref is blocked. "
-        "Use 'git reset --hard origin/<branch>' to reset to a remote ref, "
-        "or 'git pull --ff-only' to sync.",
-    )
+    return ("hard_block", _RESET_BLOCK_REASON)
 
 
 def segment_decision(

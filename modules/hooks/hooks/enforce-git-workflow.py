@@ -53,7 +53,7 @@ sys.path.insert(0, os.path.expanduser("~/.claude/lib"))
 # Fallback for a checkout run in place: the module's own lib directory.
 sys.path.append(str(Path(__file__).resolve().parent.parent / "lib"))
 import hook_utils  # noqa: E402
-from shell_segments import advisory_decision, policy_segments  # noqa: E402
+from shell_segments import advisory_decision, command_words, git_subcommand, policy_segments  # noqa: E402
 
 # ─── Protected branches ──────────────────────────────────────────────
 # Any branch matching one of these names (case-insensitive) is blocked
@@ -391,27 +391,21 @@ def _parse_git_segment(
 
     `hatch` is True when the segment carries an inline `<hatch_var>=1` prefix.
     """
-    tokens = _tokens(segment)
-    hatch = False
-    while tokens and re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", tokens[0]):
-        if tokens[0] == f"{hatch_var}=1":
-            hatch = True
-        tokens.pop(0)
-    if not tokens or tokens[0] != "git":
+    # Wrappers (env, sudo, nohup, ...), assignments, any path to git and its
+    # global options are read as shell_segments.command_words does.
+    normal = command_words(_tokens(segment))
+    if normal is None:
         return None
+    assignments, argv = normal
+    hatch = f"{hatch_var}=1" in assignments
+    found = git_subcommand(argv)
+    if found is None:
+        return None
+    i, dirs = found
     repo = cwd
-    i = 1
-    while i < len(tokens) and tokens[i].startswith("-"):
-        if tokens[i] == "-C" and i + 1 < len(tokens):
-            repo = os.path.join(repo, tokens[i + 1]) if repo else tokens[i + 1]
-            i += 2
-        elif tokens[i] == "-c" and i + 1 < len(tokens):
-            i += 2
-        else:
-            i += 1
-    if i >= len(tokens):
-        return None
-    return tokens[i], tokens[i + 1:], repo, hatch
+    for d in dirs:
+        repo = os.path.join(repo, d) if repo else d
+    return argv[i], argv[i + 1:], repo, hatch
 
 
 def _tracked_changes(paths: list[str], repo: str | None) -> bool:

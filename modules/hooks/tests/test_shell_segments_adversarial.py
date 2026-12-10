@@ -380,6 +380,24 @@ ONE_QUOTE = [
     *both_modes("printonly-echo-unlisted-option", "echo -E 'x; git commit -m y'", "main", "deny", "deny"),
     row("printonly-echo-n-ok", "echo -n 'a; b'", "feat", "allow"),
 ]
+# 18. `git reset --hard` to a non-remote ref hard-blocks however git is
+#     reached: wrappers and their options, an absolute path, git global
+#     options, and (whole-text fallback) inside an ambiguous segment.
+RESET_FORMS = [
+    *both_modes("reset-wrapped-env", 'env X=1 git reset --hard HEAD~1', "feat", "deny", "deny"),
+    *both_modes("reset-wrapped-sudo", 'sudo git reset --hard HEAD~1', "feat", "deny", "deny"),
+    *both_modes("reset-wrapped-abs-path", '/usr/bin/git reset --hard HEAD~1', "feat", "deny", "deny"),
+    *both_modes("reset-wrapped-git-C", 'git -C . reset --hard HEAD~1', "feat", "deny", "deny"),
+    *both_modes("reset-wrapped-git-dir", 'git --git-dir=.git reset --hard HEAD~1', "feat", "deny", "deny"),
+    *both_modes("reset-wrapped-nohup", 'nohup git reset --hard HEAD~1', "feat", "deny", "deny"),
+    *both_modes("reset-wrapped-timeout", 'timeout 5 git reset --hard HEAD~1', "feat", "deny", "deny"),
+    *both_modes("reset-wrapped-command", 'command git reset --hard HEAD~1', "feat", "deny", "deny"),
+    *both_modes("reset-wrapped-chained-env", 'true && env X=1 git reset --hard HEAD~1', "feat", "deny", "deny"),
+    *both_modes("reset-wrapped-eval-env", "eval 'env X=1 git reset --hard HEAD~1'", "feat", "deny", "deny"),
+    *both_modes("reset-wrapped-bash-c-sudo", "bash -c 'sudo git reset --hard HEAD~1'", "feat", "deny", "deny"),
+    *both_modes("reset-wrapped-origin-ok", 'env X=1 git reset --hard origin/main', "feat", ("allow", "ask", "pass"), ("allow", "ask")),
+    *both_modes("reset-mention-not-blocked", "echo 'git reset --hard HEAD~1'", "feat", ("allow", "ask"), ("allow", "ask")),
+]
 # Each hook call in a CAPS row must finish inside this bound (seconds).
 HOOK_BOUND = 1.0
 # Lexer-level shapes; each must return within the wall-clock bound.
@@ -436,6 +454,9 @@ class Test01AdversarialRows(tc.TableCase):
 
     def test_when_in_doubt_ambiguous(self):
         self.check_rows(DOUBT)
+
+    def test_hard_reset_through_wrappers(self):
+        self.check_rows(RESET_FORMS)
 
     def test_one_quote_parser_and_git_config(self):
         self.check_rows(ONE_QUOTE)

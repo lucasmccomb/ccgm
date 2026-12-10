@@ -92,6 +92,9 @@ __all__ = [
     "policy_segments",
     "coarse_segments",
     "leading_assignments",
+    "command_words",
+    "git_subcommand",
+    "hard_reset_mention",
 ]
 
 _ASSIGNMENT_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$", re.DOTALL)
@@ -418,34 +421,30 @@ def _git_config_option(args: list) -> bool:
     return False
 
 
-def _runs_payload(words: list) -> bool:
-    """True if the command runs one of its arguments as shell code, or its
-    wrapper options cannot be read: eval, trap, watch, xargs, parallel, ssh,
-    su, a shell with -c, find -exec, an interpreter's -c/-e (or --eval=,
-    --print=, --command=), any git config option, sudo/doas with a shell or
-    login option, also behind wrappers. A wrapper option outside
-    _WRAPPER_OPTS and a command name the lexer cannot know both count."""
-    values = [w.value for w in words]
+def command_words(tokens: list[str]) -> tuple[list[str], list[str]] | None:
+    """(assignments, argv) for one segment's unquoted words: leading NAME=value
+    assignments and wrappers (env, sudo, doas, nohup, timeout, time, nice,
+    stdbuf, command, builtin, exec, setsid) with their options are removed,
+    so argv[0] is the command that runs. None when a wrapper option is not
+    one the lexer knows or the wrapper runs a shell (sudo -s/-i, env -S).
+    `command -v` (a lookup) gives an empty argv."""
+    assignments: list[str] = []
     i, wrapper = 0, ""
-    while i < len(words):
-        word = values[i]
-        if word is None:
-            return True
-        if not wrapper and not words[i].quoted and _ASSIGNMENT_RE.match(word):
+    while i < len(tokens):
+        word = tokens[i]
+        if _ASSIGNMENT_RE.match(word) and (not wrapper or wrapper in ("env", "sudo", "doas")):
+            assignments.append(word)
             i += 1
             continue
-        if "$" in word or "`" in word:
-            return True
-        name = word.rsplit("/", 1)[-1]
         if wrapper and word.startswith("-"):
             flags, opts, attached = _WRAPPER_OPTS[wrapper]
             if word == "--":
                 i += 1
             elif wrapper in ("sudo", "doas") and (word in ("--shell", "--login") or (
                     not word.startswith("--") and set(word[1:]) & set("si"))):
-                return True  # sudo -s/-i in any cluster: run a shell
+                return None  # sudo -s/-i in any cluster: run a shell
             elif wrapper == "env" and (word.startswith("-S") or word.startswith("--split-string")):
-                return True
+                return None
             elif word in flags or re.fullmatch(attached, word):
                 i += 1
             elif word in opts:
@@ -455,34 +454,88 @@ def _runs_payload(words: list) -> bool:
                         word[-1] in _SUDO_FLAG_LETTERS or word[-1] in _SUDO_VALUE_LETTERS)):
                 i += 2 if word[-1] in _SUDO_VALUE_LETTERS else 1
             else:
-                return True  # an option the lexer does not know
+                return None  # an option the lexer does not know
             continue
-        if wrapper and (_ASSIGNMENT_RE.match(word) or (wrapper == "timeout" and _DURATION_RE.match(word))):
+        if wrapper == "timeout" and _DURATION_RE.match(word):
             i += 1
             continue
-        if name in _PAYLOAD_RUNNERS:
-            return True
+        name = word.rsplit("/", 1)[-1]
         if name in _WRAPPER_OPTS:
-            if name == "command" and values[i + 1:i + 2] and values[i + 1] in ("-v", "-V"):
-                return False  # a lookup, runs nothing
+            if name == "command" and tokens[i + 1:i + 2] and tokens[i + 1] in ("-v", "-V"):
+                return assignments, []  # a lookup, runs nothing
             i, wrapper = i + 1, name
             continue
-        rest = [v or "" for v in values[i + 1:]]
-        if name in _SHELLS:
-            return any(w.startswith("-") and not w.startswith("--") and "c" in w[1:] for w in rest)
-        if name == "find":
-            return any(w in _FIND_EXEC for w in rest)
-        if name == "git":
-            return _git_config_option(rest)
-        family = _code_family(name)
-        if family:
-            letters = set(_CODE_LETTERS[family])
-            return any(
-                w.startswith(_CODE_LONG)
-                or (w.startswith("-") and not w.startswith("--") and set(w[1:]) & letters)
-                for w in rest
-            )
+        return assignments, tokens[i:]
+    return assignments, []
+
+
+def git_subcommand(argv: list[str]) -> tuple[int, list[str]] | None:
+    """For an argv whose command is git (any path), (index of the subcommand,
+    the `-C` directories in order); None if argv is not git or has no
+    subcommand. Global options and their values are skipped."""
+    if not argv or argv[0].rsplit("/", 1)[-1] != "git":
+        return None
+    dirs: list[str] = []
+    j = 1
+    while j < len(argv) and argv[j].startswith("-"):
+        if argv[j] == "-C" and j + 1 < len(argv):
+            dirs.append(argv[j + 1])
+        j += 2 if argv[j] in _GIT_VALUE_OPTS or argv[j] in ("-c", "--config-env") else 1
+    if j >= len(argv):
+        return None
+    return j, dirs
+
+
+_HARD_RESET_TEXT = re.compile(r"\bgit\b.*?\breset\b(?P<rest>[^;&|\n]*)", re.DOTALL)
+
+
+def hard_reset_mention(text: str) -> bool:
+    """Whole-text fallback for segments the lexer cannot read with certainty:
+    True if `text` holds `git ... reset ... --hard` whose target is not a
+    remote `origin/` ref."""
+    for m in _HARD_RESET_TEXT.finditer(text):
+        rest = m.group("rest")
+        if "--hard" in rest and "origin/" not in rest:
+            return True
+    return False
+
+
+def _runs_payload(words: list) -> bool:
+    """True if the command runs one of its arguments as shell code, or its
+    wrapper options cannot be read: eval, trap, watch, xargs, parallel, ssh,
+    su, a shell with -c, find -exec, an interpreter's -c/-e (or --eval=,
+    --print=, --command=), any git config option, sudo/doas with a shell or
+    login option, also behind wrappers (command_words). A wrapper option the
+    lexer does not know and a command name it cannot know both count."""
+    # A value fixed only at run time is marked so the name check sees it.
+    values = ["$" if w.value is None else w.value for w in words]
+    normal = command_words(values)
+    if normal is None:
+        return True
+    argv = normal[1]
+    if not argv:
         return False
+    word = argv[0]
+    if "$" in word or "`" in word:
+        return True
+    name = word.rsplit("/", 1)[-1]
+    rest = argv[1:]
+    if name in _PAYLOAD_RUNNERS:
+        return True
+    if name in _SHELLS:
+        return any(w.startswith("-") and not w.startswith("--") and "c" in w[1:] for w in rest)
+    if name == "find":
+        return any(w in _FIND_EXEC for w in rest)
+    if name == "git":
+        return _git_config_option(rest)
+    family = _code_family(name)
+    if family:
+        letters = set(_CODE_LETTERS[family])
+        return any(
+            w.startswith(_CODE_LONG)
+            or (w.startswith("-") and not w.startswith("--") and set(w[1:]) & letters)
+            for w in rest
+        )
     return False
 
 
