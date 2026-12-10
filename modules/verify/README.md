@@ -15,7 +15,7 @@ verifier        receipt            ── ccgm-verify-criteria run <spec>
 merge gate      exit 0 or reject   ── ccgm-verify-receipt --unit <id> --base <commit> --spec <path>
 ```
 
-The orchestrator keeps the test-author commit and the spec path it launched with, and passes them as `--base` and `--spec` at merge time. Those values are the only anchors the builder cannot write.
+The orchestrator keeps the test-author commit and the spec path it launched with, and passes them as `--base` and `--spec` at merge time. Those values are the only anchors the builder cannot write, so the checker requires both.
 
 ## Commands
 
@@ -26,7 +26,7 @@ The orchestrator keeps the test-author commit and the spec path it launched with
 | `ccgm-verify-criteria red-proof <spec> --base <sha> [--json] [--timeout S]` | Runs each `verify` in a temporary worktree at the base commit and labels it `red`, `green` or `unrunnable` (exit 126 or 127, or a timeout). Fails only if one is `green`, that is, already passes. |
 | `ccgm-verify-criteria run <spec> [--timeout S]` | The only receipt writer. Runs the commands of the launched spec copy, never the current spec file; an edited spec only changes the recorded hash. Writes each command's output to a log whose first line records the criterion, command, exit, timeout flag and cleared environment. Records the protected-path diff and any weakened tests. |
 | `ccgm-verify-criteria baseline [--write-baseline] [--check NAME=CMD] [--json]` | The behaviour of `ccgm-verify-baseline`: record failing checks once, then gate on new failures only. |
-| `ccgm-verify-receipt --unit <id> [--base <sha>] [--spec <path>] [--json]` | Exit 0 only when every check in "What the checker trusts" holds. |
+| `ccgm-verify-receipt --unit <id> --base <sha> --spec <path> [--json]` | Exit 0 only when every check in "What the checker trusts" holds. A missing or empty `--base` or `--spec` exits 2 with a one-line usage error. |
 
 Exit codes: 0 ok, 1 a check failed, 2 usage or setup error.
 
@@ -68,8 +68,8 @@ A flagged change turns every `pass` into `fail`.
 `ccgm-verify-receipt` reads only `base_sha`, `spec_sha256` and `spec_path` from `launch.json`. It takes the criteria and protected paths from `spec.json`, which must hash to `spec_sha256`. It fails unless all of the following hold:
 
 - The launch record and the spec copy name the unit being checked.
-- `--base`, when given, resolves to the launch base.
-- `--spec`, when given, equals the launch `spec_path`.
+- `--base` resolves to the launch base.
+- `--spec` equals the launch `spec_path`.
 - The spec at the launch base hashes to `spec_sha256`.
 - The base is an ancestor of HEAD.
 - The receipt's `unit`, `base_sha`, `head_sha` and `spec_sha256` match the launch record and HEAD.
@@ -79,7 +79,7 @@ A flagged change turns every `pass` into `fail`.
 
 Known limits:
 
-- **Without `--base` and `--spec`, the run folder is the only anchor.** A builder can delete the run folder and relaunch after weakening a test, or rewrite `launch.json`'s `base_sha`. A builder can also point `spec_path` at an identical copy of the spec, which leaves the real spec unprotected. All three pass the check without the flags and fail with them.
+- **The anchors are only as good as the orchestrator's record.** A builder can rewrite the whole run folder consistently: relaunch after weakening a test, change `base_sha`, or point `spec_path` at a copy of the spec. Each passes every check inside the folder and fails only on `--base` or `--spec`. That is why both are required, and the orchestrator has to record them at launch, not read them back from the folder.
 - **The whole run folder can be forged.** Same-user code can write a log with a forged header and record its hash in the receipt. Hashing makes that deliberate rather than accidental. Only an out-of-band record, such as the orchestrator keeping the receipt's sha256, would close it.
 - **Code under test can patch the test framework,** for example a committed shadow of `unittest` or a monkeypatched assertion. Such changes show in the diff, and a reviewer has to catch them.
 - **The weakening scan reads lines of text.** It does not catch a loosened assertion or an early `return`.

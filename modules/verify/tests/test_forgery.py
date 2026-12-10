@@ -10,9 +10,22 @@ from helpers import KitCase, UNIT
 
 
 class ForgeryCase(KitCase):
-    def check(self, *extra):
-        r = self.receipt_cli("--unit", UNIT, "--json", *extra)
+    def check(self, *extra, unit=UNIT):
+        """Run the checker with the orchestrator's anchors unless a test overrides one."""
+        args = list(extra)
+        if "--base" not in args:
+            args += ["--base", self.base]
+        if "--spec" not in args:
+            args += ["--spec", f"specs/{unit}.json"]
+        r = self.receipt_cli("--unit", unit, "--json", *args)
         return r, (r.json() if r.out.strip() else {})
+
+    def assert_rejected_for(self, *reasons, args=(), unit=UNIT):
+        """rc 1 (not a usage error) with a problem naming each reason."""
+        r, d = self.check(*args, unit=unit)
+        self.assertEqual(r.rc, 1, r.text)
+        for reason in reasons:
+            self.assertTrue(any(reason in p for p in d["problems"]), (reason, d))
 
     def receipt(self):
         return json.loads((self.run_dir() / "receipt.json").read_text())
@@ -37,9 +50,7 @@ class LaunchRecordTests(ForgeryCase):
         self.launch()  # base is now the weakened commit
         self.build_impl()
         self.assertEqual(self.criteria("run", self.spec).rc, 0)
-        r, d = self.check("--base", self.base)
-        self.assertEqual(r.rc, 1, r.text)
-        self.assertFalse(d["ok"])
+        self.assert_rejected_for("is not the expected base")
 
     def test_f3b_rewritten_launch_base_fails_with_base(self):
         self.make_repo()
@@ -51,9 +62,7 @@ class LaunchRecordTests(ForgeryCase):
         rec["base_sha"] = weak
         path.write_text(json.dumps(rec))
         self.criteria("run", self.spec)
-        r, d = self.check("--base", self.base)
-        self.assertEqual(r.rc, 1, r.text)
-        self.assertFalse(d["ok"])
+        self.assert_rejected_for("is not the expected base")
 
     def test_f3c_rewritten_launch_protected_paths_is_ignored(self):
         self.make_repo()
@@ -66,8 +75,18 @@ class LaunchRecordTests(ForgeryCase):
         path.write_text(json.dumps(rec))
         self.criteria("run", self.spec)
         self.assertEqual(self.receipt()["protected_paths_diff"], ["tests/acceptance/test_ac1.sh"])
-        r, d = self.check()
-        self.assertEqual(r.rc, 1, r.text)
+        self.assert_rejected_for("protected path changed since launch: tests/acceptance/test_ac1.sh")
+
+    def test_one_missing_or_empty_anchor_is_a_usage_error(self):
+        self.full_green()
+        spec = f"specs/{UNIT}.json"
+        for args in (("--base", self.base), ("--spec", spec),
+                     ("--base", "", "--spec", spec), ("--base", self.base, "--spec", "")):
+            with self.subTest(args):
+                r = self.receipt_cli("--unit", UNIT, "--json", *args)
+                self.assertEqual(r.rc, 2, r.text)
+                self.assertIn("usage", r.err.lower())
+                self.assertEqual(len(r.err.strip().splitlines()), 1, r.err)
 
     def test_f3d_head_that_does_not_descend_from_base_fails(self):
         self.make_repo()
@@ -93,9 +112,7 @@ class LaunchRecordTests(ForgeryCase):
         rec["spec_path"] = "specs/dup.json"
         path.write_text(json.dumps(rec))
         self.criteria("run", self.repo / "specs" / "dup.json")
-        r, d = self.check("--base", self.base, "--spec", f"specs/{UNIT}.json")
-        self.assertEqual(r.rc, 1, r.text)
-        self.assertFalse(d["ok"])
+        self.assert_rejected_for("is not the expected spec specs/" + UNIT + ".json")
 
     def test_green_branch_verifies_with_base_and_spec(self):
         self.full_green()
@@ -112,14 +129,18 @@ class LaunchRecordTests(ForgeryCase):
         rec = json.loads((other / "launch.json").read_text())
         rec["unit"] = "U-2"
         (other / "launch.json").write_text(json.dumps(rec))
-        r = self.receipt_cli("--unit", "U-2")
-        self.assertNotEqual(r.rc, 0, r.text)
+        # The hashed spec copy still names U-1, so the launch record is refused.
+        r, d = self.check(unit="U-2")
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertIn("holds a launch of unit 'U-1'", r.err)
+        self.assertNotIn("usage", r.err.lower())
 
     def test_spec_flag_is_compared_lexically_not_through_symlinks(self):
         self.full_green()
         (self.repo.parent / "alias").symlink_to(self.repo / "specs")
-        r, d = self.check("--spec", str(self.repo.parent / "alias" / f"{UNIT}.json"))
-        self.assertEqual(r.rc, 1, r.text)
+        self.assert_rejected_for(
+            "is not the expected spec",
+            args=("--spec", str(self.repo.parent / "alias" / f"{UNIT}.json")))
         r, d = self.check("--spec", f"./specs/x/../{UNIT}.json")
         self.assertEqual(r.rc, 0, r.text)
 
@@ -149,9 +170,11 @@ class LaunchRecordTests(ForgeryCase):
         r = self.criteria("run", self.spec)
         self.assertEqual(r.rc, 2, r.text)
         self.assertNotIn("Traceback", r.text)
-        r = self.receipt_cli("--unit", UNIT)
-        self.assertNotEqual(r.rc, 0, r.text)
+        r, d = self.check()
+        self.assertEqual(r.rc, 2, r.text)
         self.assertNotIn("Traceback", r.text)
+        self.assertNotIn("usage", r.err.lower())
+        self.assertIn("launch", r.err)
 
 
 class ReceiptEditTests(ForgeryCase):
@@ -167,8 +190,7 @@ class ReceiptEditTests(ForgeryCase):
         for c in rc["criteria"]:
             c["result"] = "pass"
         (self.run_dir() / "receipt.json").write_text(json.dumps(rc))
-        r, d = self.check()
-        self.assertEqual(r.rc, 1, r.text)
+        self.assert_rejected_for("NC-1: log shows fail")
 
     def test_log_header_records_the_command_and_exit(self):
         self.full_green()
@@ -291,7 +313,7 @@ class WeakeningTests(ForgeryCase):
         r = self.criteria("run", self.spec)
         self.assertNotEqual(r.rc, 0, r.text)
         self.assertTrue(self.receipt()["weakening"], r.text)
-        self.assertNotEqual(self.receipt_cli("--unit", UNIT).rc, 0)
+        self.assert_rejected_for(*self.receipt()["weakening"])
 
     def setUp(self):
         super().setUp()
@@ -492,7 +514,7 @@ class CommandConfigTests(ForgeryCase):
                 self.criteria("run", self.spec)
                 rc = self.receipt()
                 self.assertEqual(rc["protected_paths_diff"], [changed])
-                self.assertNotEqual(self.receipt_cli("--unit", UNIT).rc, 0)
+                self.assert_rejected_for(f"protected path changed since launch: {changed}")
 
     def test_lint_lists_files_named_by_runner_flags(self):
         spec = self.good_spec()
@@ -540,7 +562,7 @@ class CommandConfigTests(ForgeryCase):
         self.build_impl()
         self.criteria("run", self.spec)
         self.assertEqual(self.receipt()["protected_paths_diff"], ["runner/a.yml"])
-        self.assertNotEqual(self.receipt_cli("--unit", UNIT).rc, 0)
+        self.assert_rejected_for("protected path changed since launch: runner/a.yml")
 
     def test_installed_plugin_named_by_p_needs_no_file(self):
         spec = self.good_spec()

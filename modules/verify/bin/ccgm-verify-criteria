@@ -769,7 +769,7 @@ def cmd_run(args):
 
 
 # --- receipt check (the ccgm-verify-receipt entry point) ------------------------
-def receipt_problems(unit, expected_base=None, expected_spec=None):
+def receipt_problems(unit, expected_base, expected_spec):
     folder = run_dir(unit)
     root = repo_root()
     launch, spec, protected = load_launch(folder, unit)
@@ -782,16 +782,14 @@ def receipt_problems(unit, expected_base=None, expected_spec=None):
     base, head = launch["base_sha"], head_sha(root)
     problems = []
 
-    if expected_base is not None:
-        want = git("rev-parse", "--verify", "--quiet", f"{expected_base}^{{commit}}",
-                   cwd=root, check=False)
-        if want != base:
-            problems.append(f"launch base {base} is not the expected base {expected_base}")
-    if expected_spec is not None:
-        # Relative to the current directory, normalized lexically.
-        rel = spec_rel(expected_spec, root)
-        if rel != launch["spec_path"]:
-            problems.append(f"launch spec_path {launch['spec_path']} is not the expected spec {rel}")
+    want = git("rev-parse", "--verify", "--quiet", f"{expected_base}^{{commit}}",
+               cwd=root, check=False)
+    if want != base:
+        problems.append(f"launch base {base} is not the expected base {expected_base}")
+    # Relative to the current directory, normalized lexically.
+    rel = spec_rel(expected_spec, root)
+    if rel != launch["spec_path"]:
+        problems.append(f"launch spec_path {launch['spec_path']} is not the expected spec {rel}")
     shown = subprocess.run(["git", "show", f"{base}:{launch['spec_path']}"], cwd=root,
                            capture_output=True)
     if shown.returncode != 0 or sha256_bytes(shown.stdout) != launch["spec_sha256"]:
@@ -861,12 +859,23 @@ def receipt_main(argv=None):
         prog="ccgm-verify-receipt",
         description="Re-check a unit's receipt against its launch record and the branch head.")
     ap.add_argument("--unit", required=True)
-    ap.add_argument("--base", help="the test-author commit the orchestrator recorded; "
-                                   "must equal the launch base")
-    ap.add_argument("--spec", help="the criteria file the orchestrator launched, repo-relative "
-                                   "or a path inside the repo; must equal the launch spec_path")
+    ap.add_argument("--base", help="required: the test-author commit the orchestrator "
+                                   "recorded; must equal the launch base")
+    ap.add_argument("--spec", help="required: the criteria file the orchestrator launched, "
+                                   "repo-relative or a path inside the repo; must equal the "
+                                   "launch spec_path")
     ap.add_argument("--json", action="store_true")
     args = ap.parse_args(argv)
+    # The run folder can be rewritten consistently, so the anchors are the only
+    # outside record of what was launched. There is no way to skip them.
+    missing = [f for f, v in (("--base", args.base), ("--spec", args.spec)) if not v]
+    if missing:
+        msg = (f"usage: ccgm-verify-receipt --unit <id> --base <commit> --spec <path>; "
+               f"missing {' and '.join(missing)}")
+        print(f"ccgm-verify-receipt: {msg}", file=sys.stderr)
+        if args.json:
+            print(json.dumps({"ok": False, "unit": args.unit, "problems": [msg]}))
+        return 2
     try:
         problems = receipt_problems(args.unit, args.base, args.spec)
     except Usage as e:
