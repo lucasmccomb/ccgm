@@ -1,0 +1,887 @@
+#!/usr/bin/env python3
+"""app-improve: set up, run and inspect the app-improve daemon.
+
+Subcommands:
+    init             Add the improve box to the Vite app in a git repo.
+    serve            Run the daemon in the foreground (the LaunchAgent runs this).
+    install-agent    Install and load the per-user LaunchAgent (macOS).
+    uninstall-agent  Unload and remove the LaunchAgent (macOS).
+    status           List recent jobs; --stats for per-app numbers.
+    undo             Ask the daemon to undo a landed job.
+    doctor           Check tools, key, sandbox, state and registered apps.
+    enable-dev-tree  Print the config change that turns on dev-tree landing.
+
+Exit codes: 0 success, 1 refused or a check failed, 2 usage error.
+"""
+
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import os
+import re
+import shutil
+import socket
+import sqlite3
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from xml.sax.saxutils import escape
+
+_CLI = Path(__file__).absolute()
+_HERE = _CLI.resolve().parent
+# Repo layout: modules/app-improve/{bin,lib,widget,templates}.
+# Installed layout: ~/.claude/bin and ~/.claude/lib/app_improve/{widget,templates}.
+sys.path.insert(0, str(_HERE.parent / "lib"))
+
+from app_improve import checks, config, github, gitutil, queue, registry, runner, server  # noqa: E402
+from app_improve.pipeline import JOB_ID_RE, github_slug  # noqa: E402
+from app_improve.settings import KEYCHAIN_ITEM  # noqa: E402
+
+LABEL = "com.ccgm.app-improve"
+WIDGET_FILES = ("app-improve.vite.js", "app-improve-widget.js")
+WIDGET_SUBDIR = "app-improve"
+IMPORT_PATH = "./app-improve/app-improve.vite.js"
+VITE_CONFIGS = ("vite.config.ts", "vite.config.mts", "vite.config.js", "vite.config.mjs")
+DEFAULT_VITE_PORT = 5173
+CHECK_SCRIPTS = (("lint",), ("typecheck", "type-check"), ("test",))
+SETUP = {"npm": [["npm", "ci"]], "pnpm": [["pnpm", "install", "--frozen-lockfile"]]}
+SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
+PACKAGE_TOOLS = ("node", "npm", "pnpm")
+MIN_PYTHON = (3, 10)
+
+
+class Refused(Exception):
+    """init or another command cannot go on; the message says why."""
+
+
+def asset(*parts):
+    """A shipped file: next to bin/ in the repo, under lib/app_improve/ when installed."""
+    for base in (_HERE.parent, _HERE.parent / "lib" / "app_improve"):
+        p = base.joinpath(*parts)
+        if p.exists():
+            return p
+    return _HERE.parent.joinpath(*parts)
+
+
+def socket_path():
+    return queue.state_dir() / server.SOCKET_NAME
+
+
+# --- init: layout detection ------------------------------------------------------
+
+def _read_json(path):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, json.JSONDecodeError) as exc:
+        raise Refused(f"cannot read {path}: {exc}") from None
+
+
+def pnpm_packages(text):
+    """The `packages:` list of a pnpm-workspace.yaml.
+
+    A small reader for the one shape pnpm documents (a block or flow list of
+    quoted or bare globs), not a YAML parser; anything else yields no
+    packages and init refuses. Replace with a YAML library if CCGM ever
+    takes one on.
+    """
+    out, inside = [], False
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].rstrip()
+        if not line.strip():
+            continue
+        if not raw[:1].isspace():
+            key, _, rest = line.partition(":")
+            inside = key.strip() == "packages"
+            rest = rest.strip()
+            if inside and rest.startswith("[") and rest.endswith("]"):
+                out += [p.strip().strip("'\"") for p in rest[1:-1].split(",") if p.strip()]
+                inside = False
+            continue
+        item = line.strip()
+        if inside and item.startswith("-"):
+            out.append(item[1:].strip().strip("'\""))
+    return out
+
+
+def workspace_dirs(root, patterns):
+    """Workspace folders (holding a package.json) matched by the globs."""
+    found, excluded = set(), set()
+    for pat in patterns:
+        neg = pat.startswith("!")
+        pat = pat[1:] if neg else pat
+        pat = pat.strip().rstrip("/")
+        if not pat or pat.startswith("/") or ".." in pat.split("/"):
+            continue
+        for d in root.glob(pat):
+            if d.is_dir() and "node_modules" not in d.relative_to(root).parts and (d / "package.json").is_file():
+                (excluded if neg else found).add(d.relative_to(root).as_posix())
+    return sorted(found - excluded)
+
+
+def vite_config_in(d):
+    found = [d / n for n in VITE_CONFIGS if (d / n).is_file()]
+    if len(found) > 1:
+        raise Refused(f"{d} has more than one Vite config ({', '.join(p.name for p in found)}); keep one")
+    return found[0] if found else None
+
+
+def package_manager(root):
+    if (root / ".pnp.cjs").exists() or (root / ".pnp.js").exists():
+        raise Refused("this repo uses Yarn Plug'n'Play (PnP), which app-improve does not support")
+    locks = {"package-lock.json": "npm", "pnpm-lock.yaml": "pnpm", "yarn.lock": "yarn",
+             "bun.lockb": "bun", "bun.lock": "bun"}
+    present = [name for name in locks if (root / name).is_file()]
+    if len(present) > 1:
+        raise Refused(f"more than one lockfile at the repo root ({', '.join(present)}); keep one")
+    if not present:
+        raise Refused("no lockfile at the repo root; app-improve needs package-lock.json (npm) "
+                      "or pnpm-lock.yaml (pnpm) so worktree setup is reproducible")
+    pm = locks[present[0]]
+    if pm not in SETUP:
+        raise Refused(f"{pm} ({present[0]}) is not supported; app-improve supports npm and pnpm")
+    return pm
+
+
+def detect(root, app_dir=None):
+    """Return (appDir, packageManager, vite config path) or raise Refused."""
+    if not (root / "package.json").is_file():
+        raise Refused("no package.json at the repo root; app-improve supports a Vite app at the root "
+                      "or an npm/pnpm workspace with one Vite app")
+    pkg = _read_json(root / "package.json")
+    pm = package_manager(root)
+
+    patterns = []
+    ws = pkg.get("workspaces") if isinstance(pkg, dict) else None
+    if isinstance(ws, dict):
+        ws = ws.get("packages")
+    if isinstance(ws, list):
+        patterns += [p for p in ws if isinstance(p, str)]
+    if (root / "pnpm-workspace.yaml").is_file():
+        patterns += pnpm_packages((root / "pnpm-workspace.yaml").read_text())
+
+    candidates = ["."] if vite_config_in(root) else []
+    candidates += [d for d in workspace_dirs(root, patterns) if vite_config_in(root / d)]
+
+    if app_dir is not None:
+        rel = Path(os.path.normpath(app_dir)).as_posix()
+        if rel.startswith("/") or rel == ".." or rel.startswith("../"):
+            raise Refused(f"--app-dir {app_dir} must be a folder inside the repo")
+        if rel not in candidates:
+            raise Refused(f"--app-dir {rel} is not a Vite app at the root or in a workspace; "
+                          f"found: {', '.join(candidates) or 'none'}")
+        chosen = rel
+    elif not candidates:
+        raise Refused("no Vite app found (no vite.config.{ts,mts,js,mjs} at the root or in a workspace); "
+                      "app-improve supports Vite apps only")
+    elif len(candidates) > 1:
+        raise Refused(f"found {len(candidates)} Vite apps: {', '.join(candidates)}; "
+                      "pick one with --app-dir")
+    else:
+        chosen = candidates[0]
+    return chosen, pm, vite_config_in(root / chosen)
+
+
+def detect_checks(root, app_dir, pm):
+    pkg = _read_json(root / app_dir / "package.json") if (root / app_dir / "package.json").is_file() else {}
+    scripts = pkg.get("scripts") if isinstance(pkg, dict) else None
+    scripts = scripts if isinstance(scripts, dict) else {}
+    out = []
+    for names in CHECK_SCRIPTS:
+        name = next((n for n in names if n in scripts), None)
+        if name is None:
+            continue
+        if app_dir == ".":
+            out.append([pm, "run", name])
+        elif pm == "npm":
+            out.append(["npm", "run", name, "--workspace", app_dir])
+        else:
+            out.append(["pnpm", "--dir", app_dir, "run", name])
+    return out
+
+
+def app_id_for(root):
+    slug = re.sub(r"[^a-z0-9._-]+", "-", root.name.lower()).strip("-._")[:64]
+    if not config.ID_RE.match(slug):
+        raise Refused(f"cannot make an app id from the folder name {root.name!r}; pass --id")
+    return slug
+
+
+def dev_port(vite_text):
+    m = re.search(r"\bserver\s*:\s*\{[^{}]*?\bport\s*:\s*(\d{2,5})\b", vite_text, re.S)
+    return int(m.group(1)) if m else DEFAULT_VITE_PORT
+
+
+# --- init: the Vite config edit ----------------------------------------------------
+
+# Matches one import statement: `import x from 'y'`, `import {a,\n b} from "y";`,
+# `import 'y'`. Specifier lists hold no quotes, so the lazy run stops at the
+# first quote. Not a JS parser: a config whose imports this misses still gets
+# a correct edit, with our import placed above the missed one.
+IMPORT_RE = re.compile(r"^import\b(?:[^'\"]*?\bfrom\s*)?(['\"])[^'\"\n]+\1[ \t]*(;?)", re.M)
+PLUGINS_RE = re.compile(r"\bplugins\s*:\s*\[")
+
+
+def manual_lines():
+    return (f"import appImprove from '{IMPORT_PATH}'", "appImprove(),  // first element of plugins: [ ... ]")
+
+
+def edit_vite_config(text):
+    """Return (new text, list of edits). Raise Refused if there is no plugins array."""
+    edits = []
+    has_import = IMPORT_PATH.lstrip("./") in text
+    has_plugin = re.search(r"\bappImprove\s*\(", text) is not None
+    if not has_plugin:
+        m = PLUGINS_RE.search(text)
+        if m is None:
+            raise Refused("the Vite config has no `plugins: [` array, so init will not edit it")
+        i = m.end()
+        rest = text[i:]
+        stripped = rest.lstrip(" \t")
+        if stripped.startswith("]"):
+            insert = "appImprove()"
+        elif stripped.startswith("\n") or stripped.startswith("\r\n"):
+            nl = rest.index("\n") + 1
+            indent = re.match(r"[ \t]*", rest[nl:]).group(0)
+            text = text[:i + nl] + f"{indent}appImprove(),\n" + text[i + nl:]
+            insert = None
+        else:
+            insert = "appImprove(), "
+        if insert is not None:
+            text = text[:i] + insert + text[i:]
+        edits.append("add appImprove() as the first Vite plugin")
+    if not has_import:
+        last = None
+        for last in IMPORT_RE.finditer(text):
+            pass
+        if last is None:
+            text = f"import appImprove from '{IMPORT_PATH}'\n" + text
+        else:
+            q, semi = last.group(1), last.group(2)
+            line = f"\nimport appImprove from {q}{IMPORT_PATH}{q}{semi}"
+            text = text[:last.end()] + line + text[last.end():]
+        edits.append(f"import appImprove from '{IMPORT_PATH}'")
+    return text, edits
+
+
+# --- init ---------------------------------------------------------------------------
+
+def git_toplevel(path):
+    try:
+        proc = subprocess.run([gitutil.GIT_BIN, "-C", str(path), "rev-parse", "--show-toplevel"],
+                              capture_output=True, text=True)
+    except OSError as exc:
+        raise Refused(f"cannot run git: {exc}") from None
+    if proc.returncode != 0:
+        raise Refused(f"{path} is not inside a git repository")
+    return Path(os.path.realpath(proc.stdout.strip()))
+
+
+def build_config(app_id, app_dir, pm, root):
+    return {
+        "version": 1, "id": app_id, "modes": ["local"],
+        "appDir": app_dir, "packageManager": pm,
+        "worktreeSetup": SETUP[pm], "copyEnvFiles": [],
+        "checks": detect_checks(root, app_dir, pm),
+        "land": "pr-review", "budgetUsd": 3, "allowWeb": False,
+        "deny": [], "riskPaths": [],
+    }
+
+
+def plan_init(args):
+    """Work out every change without writing anything. Returns (actions, notes)."""
+    root = git_toplevel(Path(args.path or os.getcwd()).absolute())
+    app_dir, pm, vite_path = detect(root, args.app_dir)
+
+    widget_src = [asset("widget", n) for n in WIDGET_FILES]
+    missing = [str(p) for p in widget_src if not p.is_file()]
+    if missing:
+        raise Refused(f"widget files are missing from this install: {', '.join(missing)}; reinstall the module")
+
+    actions, notes = [], []
+    cfg_path = root / config.FILENAME
+    if cfg_path.exists():
+        try:
+            cfg = config.validate(_read_json(cfg_path))
+        except config.ConfigError as exc:
+            raise Refused(f"{cfg_path} exists but is invalid: {exc}") from None
+        if args.id and args.id != cfg["id"]:
+            raise Refused(f"{config.FILENAME} already has id '{cfg['id']}'; edit it by hand to rename")
+        if cfg["appDir"] != app_dir:
+            raise Refused(f"{config.FILENAME} has appDir '{cfg['appDir']}', but init picked '{app_dir}'; "
+                          "pass --app-dir to match it")
+        notes.append(f"{config.FILENAME} already exists; left as is")
+    else:
+        app_id = args.id or app_id_for(root)
+        cfg = config.validate(build_config(app_id, app_dir, pm, root))
+        body = json.dumps(build_config(app_id, app_dir, pm, root), indent=2) + "\n"
+        actions.append(("write", cfg_path, body, f"write {config.FILENAME}"))
+        if not cfg["checks"]:
+            notes.append("no lint, typecheck or test script found: checks is empty, so nothing gates a change")
+    app_id = cfg["id"]
+    if not config.ID_RE.match(app_id):
+        raise Refused(f"app id {app_id!r} is not valid; pass --id")
+
+    dest_dir = root / app_dir / WIDGET_SUBDIR
+    for src in widget_src:
+        dest = dest_dir / src.name
+        data = src.read_bytes()
+        if dest.is_file() and dest.read_bytes() == data:
+            continue
+        verb = "update" if dest.exists() else "copy"
+        actions.append(("write", dest, data, f"{verb} {dest.relative_to(root)}"))
+
+    vite_text = vite_path.read_text()
+    try:
+        new_text, edits = edit_vite_config(vite_text)
+    except Refused as exc:
+        imp, plug = manual_lines()
+        raise Refused(f"{exc}.\nAdd these two lines to {vite_path.relative_to(root)} by hand, then run init again:\n"
+                      f"  {imp}\n  {plug}") from None
+    if edits:
+        actions.append(("write", vite_path, new_text,
+                        f"edit {vite_path.relative_to(root)}: " + "; ".join(edits)))
+
+    origins = [f"http://localhost:{dev_port(vite_text)}"]
+    existing = registry.lookup(app_id)
+    if existing and existing["repo"] != str(root):
+        raise Refused(f"app id '{app_id}' is already registered for {existing['repo']}; "
+                      "pass --id with another name")
+    if not existing or existing["devOrigins"] != origins:
+        actions.append(("register", app_id, (str(root), origins),
+                        f"register app '{app_id}' ({root}, {', '.join(origins)})"))
+    return root, app_dir, actions, notes
+
+
+def cmd_init(args):
+    if args.land != "pr-review":
+        raise Refused("init only sets land to pr-review; use enable-dev-tree later")
+    root, app_dir, actions, notes = plan_init(args)
+    for note in notes:
+        print(f"note: {note}")
+    if not actions:
+        print(f"already initialized: {root} needs no changes")
+        return 0
+    if args.dry_run:
+        print(f"dry run: init would make these changes in {root}:")
+        for _kind, _target, payload, label in actions:
+            print(f"  - {label}")
+            if label == f"write {config.FILENAME}":
+                print("    " + payload.rstrip("\n").replace("\n", "\n    "))
+        print("Nothing was written.")
+        return 0
+    for kind, target, payload, label in actions:
+        if kind == "write":
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if isinstance(payload, bytes):
+                target.write_bytes(payload)
+            else:
+                target.write_text(payload)
+        else:
+            registry.register(target, *payload)
+        print(f"done: {label}")
+    widget_rel = (Path(app_dir) / WIDGET_SUBDIR).as_posix()
+    print("\nNext steps (init commits and pushes nothing):")
+    print(f"  1. Commit {config.FILENAME}, {widget_rel}/ and the Vite config change on your base branch;")
+    print("     the daemon reads the config only from the committed branch.")
+    print(f"  2. Start the daemon: {_CLI} install-agent")
+    print(f"  3. Check the setup: {_CLI} doctor")
+    return 0
+
+
+# --- daemon client ---------------------------------------------------------------
+
+class UnixHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, path, timeout=10):
+        super().__init__("localhost", timeout=timeout)
+        self._path = path
+
+    def connect(self):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(self.timeout)
+        s.connect(self._path)
+        self.sock = s
+
+
+def daemon_request(method, path, body=None):
+    """Return (status, parsed body). Raise OSError when nothing answers."""
+    conn = UnixHTTPConnection(str(socket_path()))
+    try:
+        headers = {}
+        data = None
+        if body is not None:
+            data = json.dumps(body).encode()
+            headers = {"Content-Type": "application/json", "Content-Length": str(len(data))}
+        conn.request(method, path, body=data, headers=headers)
+        resp = conn.getresponse()
+        raw = resp.read()
+        try:
+            return resp.status, json.loads(raw or b"{}")
+        except json.JSONDecodeError:
+            return resp.status, {"error": raw.decode("utf-8", "replace")[:200]}
+    finally:
+        conn.close()
+
+
+def cmd_serve(_args):
+    try:
+        return server.serve()
+    except server.DaemonError as exc:
+        print(f"app-improve serve: {exc}", file=sys.stderr)
+        return 1
+
+
+def cmd_undo(args):
+    if not JOB_ID_RE.match(args.job_id):
+        raise Refused(f"{args.job_id!r} is not a job id (32 hex characters; see `status`)")
+    if not socket_path().exists():
+        raise Refused("the daemon is not running (no socket); start it with install-agent")
+    try:
+        status, body = daemon_request("POST", f"/requests/{args.job_id}/undo", {})
+    except OSError as exc:
+        raise Refused(f"the daemon is not running ({exc})") from None
+    if status == 202:
+        print(f"undo requested for {args.job_id}; follow it with `status`")
+        return 0
+    raise Refused(f"undo refused ({status}): {body.get('error', body)}")
+
+
+# --- status --------------------------------------------------------------------------
+
+def fmt_age(seconds):
+    seconds = max(0, int(seconds))
+    for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+        if seconds >= size:
+            return f"{seconds // size}{unit}"
+    return f"{seconds}s"
+
+
+def fmt_duration(seconds):
+    seconds = int(round(seconds))
+    return f"{seconds // 60}m{seconds % 60:02d}s"
+
+
+def p90(values):
+    """Nearest-rank 90th percentile."""
+    ordered = sorted(values)
+    rank = max(1, -(-9 * len(ordered) // 10))  # ceil(0.9 * n)
+    return ordered[rank - 1]
+
+
+def load_jobs(app_id=None, limit=None):
+    db = queue.state_dir() / "queue.sqlite3"
+    if not db.exists():
+        return []
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    conn.row_factory = sqlite3.Row
+    try:
+        sql = ("SELECT id, app_id, state, cost_usd, pr_url, error, land_reason, undo_status, undo_reason,"
+               " created_at, finished_at FROM jobs")
+        params = []
+        if app_id:
+            sql += " WHERE app_id = ?"
+            params.append(app_id)
+        sql += " ORDER BY created_at DESC"
+        if limit:
+            sql += " LIMIT ?"
+            params.append(limit)
+        return [dict(r) for r in conn.execute(sql, params)]
+    finally:
+        conn.close()
+
+
+def cmd_status(args):
+    if args.stats:
+        jobs = load_jobs(args.app)
+        if not jobs:
+            print("no jobs yet")
+            return 0
+        by_app = {}
+        for j in jobs:
+            by_app.setdefault(j["app_id"], []).append(j)
+        for app, rows in sorted(by_app.items()):
+            finished = [j for j in rows if j["state"] in queue.TERMINAL]
+            landed = sum(1 for j in finished if j["state"] == "landed")
+            rate = f"{round(100 * landed / len(finished))}%" if finished else "n/a"
+            durs = [j["finished_at"] - j["created_at"] for j in finished if j["finished_at"]]
+            med = fmt_duration(statistics.median(durs)) if durs else "n/a"
+            top = fmt_duration(p90(durs)) if durs else "n/a"
+            print(f"{app}  jobs {len(rows)}  landed {landed}/{len(finished)} ({rate})  median {med}  p90 {top}")
+        return 0
+    jobs = load_jobs(args.app, args.limit)
+    if not jobs:
+        print("no jobs yet")
+        return 0
+    now = time.time()
+    print("id                                app  state  age  cost  pr  reason")
+    for j in jobs:
+        reason = j["error"] or j["undo_reason"] or j["land_reason"] or ""
+        if j["undo_status"]:
+            reason = f"undo {j['undo_status']}" + (f": {reason}" if reason else "")
+        reason = " ".join(reason.split())[:100]
+        print(f"{j['id']}  {j['app_id']}  {j['state']}  {fmt_age(now - j['created_at'])}  "
+              f"${j['cost_usd']:.2f}  {j['pr_url'] or '-'}  {reason or '-'}")
+    return 0
+
+
+# --- LaunchAgent ------------------------------------------------------------------
+
+def resolve_tools():
+    """Absolute paths of claude, gh and git, or raise Refused naming the missing one."""
+    try:
+        tools = {"claude": runner.resolve_claude_bin(), "gh": github.resolve_gh_bin(),
+                 "git": server.resolve_git_bin()}
+    except (runner.RunnerError, github.GitHubError, server.DaemonError) as exc:
+        raise Refused(str(exc)) from None
+    return tools
+
+
+def launch_path(tools):
+    """The PATH the LaunchAgent gets: the folders of the resolved tools and
+    package managers, then the system folders."""
+    dirs = [os.path.dirname(p) for p in tools.values()]
+    for name in PACKAGE_TOOLS:
+        found = shutil.which(name)
+        if found:
+            dirs.append(os.path.dirname(os.path.abspath(found)))
+    dirs += SYSTEM_PATH
+    out = []
+    for d in dirs:
+        if d and os.path.isabs(d) and d not in out:
+            out.append(d)
+    return ":".join(out)
+
+
+def plist_path():
+    return Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
+
+
+def launchctl(*args):
+    bin_ = os.environ.get("APP_IMPROVE_LAUNCHCTL_BIN", "/bin/launchctl")
+    return subprocess.run([bin_, *args], capture_output=True, text=True)
+
+
+def require_macos():
+    if sys.platform != "darwin":
+        raise Refused("the LaunchAgent is macOS only; elsewhere run `app-improve serve` under your own supervisor")
+
+
+def render_plist(tools):
+    state = queue.state_dir()
+    extra = ""
+    for var in ("APP_IMPROVE_STATE_DIR", "APP_IMPROVE_CONFIG_DIR"):
+        if os.environ.get(var):
+            extra += f"    <key>{var}</key>\n    <string>{escape(os.path.abspath(os.environ[var]))}</string>\n"
+    fields = {
+        "@LABEL@": LABEL, "@PYTHON@": os.path.abspath(sys.executable), "@CLI@": str(_CLI),
+        "@STDOUT@": str(state / "launchd.out.log"), "@STDERR@": str(state / "launchd.err.log"),
+        "@PATH@": launch_path(tools),
+    }
+    text = asset("templates", "launchd.plist").read_text()
+    for key, value in fields.items():
+        text = text.replace(key, escape(value))
+    return text.replace("@EXTRA_ENV@", extra)
+
+
+def cmd_install_agent(_args):
+    require_macos()
+    tools = resolve_tools()
+    state = queue.state_dir()
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(state, 0o700)
+    target = plist_path()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    was_installed = target.exists()
+    target.write_text(render_plist(tools))
+    uid = os.getuid()
+    if was_installed:
+        launchctl("bootout", f"gui/{uid}/{LABEL}")  # reload; a not-loaded agent is fine
+    proc = launchctl("bootstrap", f"gui/{uid}", str(target))
+    if proc.returncode != 0:
+        raise Refused(f"launchctl bootstrap failed ({proc.returncode}): {proc.stderr.strip()}")
+    print(f"installed {target}")
+    print(f"loaded {LABEL}; logs in {state}")
+    return 0
+
+
+def cmd_uninstall_agent(_args):
+    require_macos()
+    target = plist_path()
+    proc = launchctl("bootout", f"gui/{os.getuid()}/{LABEL}")
+    if proc.returncode != 0:
+        print(f"note: {LABEL} was not loaded ({proc.stderr.strip() or proc.returncode})")
+    if target.exists():
+        target.unlink()
+        print(f"removed {target}")
+    else:
+        print(f"{target} was not installed")
+    return 0
+
+
+# --- doctor ------------------------------------------------------------------------
+
+def installed_launch_path():
+    p = plist_path()
+    if not p.exists():
+        return None
+    import plistlib
+    try:
+        return plistlib.loads(p.read_bytes()).get("EnvironmentVariables", {}).get("PATH")
+    except Exception:  # noqa: BLE001 - a broken plist is reported, not raised
+        return None
+
+
+def check_tools():
+    results = []
+    try:
+        tools = {}
+        for name, fn in (("claude", runner.resolve_claude_bin), ("gh", github.resolve_gh_bin),
+                         ("git", server.resolve_git_bin)):
+            try:
+                tools[name] = fn()
+            except (runner.RunnerError, github.GitHubError, server.DaemonError):
+                pass
+        agent_path = installed_launch_path()
+        source = "installed LaunchAgent PATH" if agent_path else "LaunchAgent PATH install-agent would write"
+        agent_path = agent_path or launch_path(tools)
+    except OSError as exc:
+        return [(False, "tools", str(exc))]
+    for name in ("claude", "gh", "git"):
+        proc = subprocess.run(["/usr/bin/env", "-i", f"HOME={Path.home()}", f"PATH={agent_path}",
+                               "/bin/sh", "-c", f"command -v {name}"], capture_output=True, text=True)
+        found = proc.stdout.strip()
+        if proc.returncode == 0 and os.path.isabs(found):
+            results.append((True, name, f"{found} (under env -i with the {source})"))
+        else:
+            results.append((False, name, f"not found under env -i with the {source}: {agent_path}"))
+    return results
+
+
+def check_keychain():
+    bin_ = os.environ.get("APP_IMPROVE_SECURITY_BIN", "/usr/bin/security")
+    try:
+        # No -w or -g: the key itself is never read here, and stdout is dropped.
+        proc = subprocess.run([bin_, "find-generic-password", "-s", KEYCHAIN_ITEM],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError as exc:
+        return False, "keychain", f"cannot run {bin_}: {exc.strerror}"
+    if proc.returncode == 0:
+        return True, "keychain", f"item {KEYCHAIN_ITEM} exists"
+    return False, "keychain", (f"item {KEYCHAIN_ITEM} not found; store a Console API key from a "
+                               "spend-limited workspace under that name")
+
+
+def check_sandbox():
+    home = Path.home()
+    probe = None
+    for rel in checks.SECRET_PATHS:
+        p = home / rel
+        if p.is_dir():
+            try:
+                nonempty = any(p.iterdir())
+            except OSError:
+                nonempty = False
+            if nonempty:
+                probe = p
+                break
+            probe = probe or p
+    if probe is None:
+        return False, "sandbox", f"no secret folder (such as {home / '.ssh'}) exists to probe"
+    with tempfile.TemporaryDirectory(prefix="app-improve-doctor-") as tmp:
+        try:
+            ok = subprocess.run(checks.sandbox_argv(["/usr/bin/true"], tmp, tmp, str(home), False),
+                                cwd=tmp, capture_output=True, timeout=30)
+            denied = subprocess.run(checks.sandbox_argv(["/bin/ls", "-A", str(probe)], tmp, tmp, str(home), False),
+                                    cwd=tmp, capture_output=True, text=True, timeout=30)
+        except checks.SandboxError as exc:
+            return False, "sandbox", str(exc)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, "sandbox", f"sandbox probe did not run: {exc}"
+    if ok.returncode != 0:
+        return False, "sandbox", f"a trivial sandboxed command failed ({ok.returncode})"
+    if denied.returncode == 0 and denied.stdout.strip():
+        return False, "sandbox", f"a sandboxed command could read {probe}"
+    return True, "sandbox", f"runs commands and denies reading {probe}"
+
+
+def check_state():
+    results = []
+    state = queue.state_dir()
+    if not state.exists():
+        results.append((True, "state dir", f"{state} not created yet"))
+    else:
+        mode = state.stat().st_mode & 0o777
+        results.append((mode == 0o700, "state dir", f"{state} mode {mode:o}" + ("" if mode == 0o700 else ", want 700")))
+    sock = socket_path()
+    if not sock.exists():
+        results.append((True, "daemon", "not running (no socket); install-agent starts it"))
+        return results
+    mode = sock.stat().st_mode & 0o777
+    results.append((mode == 0o600, "socket", f"{sock} mode {mode:o}" + ("" if mode == 0o600 else ", want 600")))
+    try:
+        status, body = daemon_request("GET", "/health")
+        healthy = status == 200 and body.get("ok") is True
+        results.append((healthy, "daemon", f"health {status} {json.dumps(body)}"))
+    except OSError as exc:
+        results.append((False, "daemon", f"socket exists but nothing answers: {exc}"))
+    return results
+
+
+def check_apps():
+    results = []
+    try:
+        apps = registry.load()["apps"]
+    except registry.RegistryError as exc:
+        return [(False, "registry", str(exc))]
+    for app_id, entry in sorted(apps.items()):
+        repo = entry["repo"]
+        name = f"app {app_id}"
+        if not os.path.isdir(repo):
+            results.append((False, f"{name} path", f"{repo} does not exist"))
+            continue
+        results.append((True, f"{name} path", repo))
+        try:
+            cfg = config.load_from_ref(repo, "HEAD")
+            if cfg["id"] != app_id:
+                results.append((False, f"{name} config", f"{config.FILENAME} at HEAD has id '{cfg['id']}'"))
+            else:
+                results.append((True, f"{name} config", f"{config.FILENAME} valid at HEAD (land {cfg['land']})"))
+        except (config.ConfigError, gitutil.GitError, OSError) as exc:
+            results.append((False, f"{name} config", str(exc).splitlines()[0] + " (commit it on the base branch)"))
+        slug = github_slug(repo)
+        results.append((slug is not None, f"{name} origin", slug or "origin is not a GitHub URL"))
+    return results
+
+
+NO_LOGIN_SHELLS = ("/usr/bin/false", "/bin/false", "/usr/sbin/nologin", "/sbin/nologin")
+
+
+def _dscl(bin_, *args):
+    proc = subprocess.run([bin_, ".", *args], capture_output=True, text=True, timeout=30)
+    if proc.returncode != 0:
+        raise OSError(proc.stderr.strip() or f"dscl exited {proc.returncode}")
+    return proc.stdout
+
+
+def check_single_user():
+    """Other login accounts can reach the dev server on localhost. A warning,
+    not a failure: app-improve assumes a single-user machine."""
+    bin_ = os.environ.get("APP_IMPROVE_DSCL_BIN")
+    if not bin_ and sys.platform != "darwin":
+        return "skip", "single-user machine", "checked on macOS only"
+    bin_ = bin_ or "/usr/bin/dscl"
+    try:
+        people = []
+        for line in _dscl(bin_, "-list", "/Users", "UniqueID").splitlines():
+            parts = line.split()
+            if len(parts) != 2 or not parts[1].lstrip("-").isdigit() or int(parts[1]) < 501:
+                continue
+            fields = {}
+            for row in _dscl(bin_, "-read", f"/Users/{parts[0]}", "UserShell", "NFSHomeDirectory").splitlines():
+                key, _, value = row.partition(":")
+                fields[key.strip()] = value.strip()
+            shell, home = fields.get("UserShell", ""), fields.get("NFSHomeDirectory", "")
+            if shell and shell not in NO_LOGIN_SHELLS and home.startswith("/Users/"):
+                people.append(parts[0])
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return "warn", "single-user machine", f"could not list local accounts: {exc}"
+    if len(people) > 1:
+        return "warn", "single-user machine", (f"{len(people)} login accounts ({', '.join(people)}); other local "
+                                               "accounts can reach your dev server on localhost and submit requests")
+    return True, "single-user machine", "one login account"
+
+
+def run_doctor(out=print):
+    results = []
+    ver = sys.version_info[:3]
+    results.append((ver >= MIN_PYTHON, "python", ".".join(map(str, ver)) + ("" if ver >= MIN_PYTHON else " (need 3.10+)")))
+    results += check_tools()
+    results.append(check_keychain())
+    results.append(check_sandbox())
+    results += check_state()
+    results += check_apps()
+    results.append(check_single_user())
+    for ok, name, detail in results:
+        label = "ok" if ok is True else "FAIL" if ok is False else ok
+        out(f"{label} {name}: {detail}")
+    # Placeholder for the U0 spike results (auto mode under -p, sandbox
+    # fail-closed, apiKeyHelper under -p, key hidden from Bash children).
+    out("skip U0 spike checks: pending U0 (#1237)")
+    return all(ok is not False for ok, _, _ in results)  # warn and skip do not fail
+
+
+def cmd_doctor(_args):
+    return 0 if run_doctor() else 1
+
+
+def cmd_enable_dev_tree(args):
+    entry = registry.lookup(args.app_id)
+    if entry is None:
+        raise Refused(f"app '{args.app_id}' is not registered; run init in its repo first")
+    lines = []
+    if not run_doctor(out=lines.append):
+        print("\n".join(lines))
+        raise Refused("doctor has failing checks; fix them before enabling dev-tree")
+    cfg = config.load_from_ref(entry["repo"], "HEAD")
+    if cfg["land"] == "dev-tree":
+        print(f"{args.app_id} already lands with dev-tree at HEAD")
+        return 0
+    print("doctor passes. To land changes straight into the dev checkout, change this line in")
+    print(f"{Path(entry['repo']) / config.FILENAME} and commit it on the base branch:")
+    print('  "land": "pr-review"  ->  "land": "dev-tree"')
+    print("The daemon reads the committed config, so nothing changes until that commit exists.")
+    return 0
+
+
+# --- main ----------------------------------------------------------------------------
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog="app-improve", description="Set up, run and inspect app-improve.")
+    sub = parser.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("init", help="add the improve box to the Vite app in a git repo")
+    p.add_argument("--path", help="a folder in the app repo (default: current folder)")
+    p.add_argument("--app-dir", help="the Vite app folder, relative to the repo root, when there are several")
+    p.add_argument("--id", help="app id (default: the repo folder name)")
+    p.add_argument("--land", default="pr-review", choices=["pr-review"], help="land mode (init sets pr-review only)")
+    p.add_argument("--dry-run", action="store_true", help="print the plan and write nothing")
+    p.set_defaults(func=cmd_init)
+
+    sub.add_parser("serve", help="run the daemon in the foreground").set_defaults(func=cmd_serve)
+    sub.add_parser("install-agent", help="install and load the LaunchAgent (macOS)").set_defaults(func=cmd_install_agent)
+    sub.add_parser("uninstall-agent", help="unload and remove the LaunchAgent (macOS)").set_defaults(
+        func=cmd_uninstall_agent)
+
+    p = sub.add_parser("status", help="list recent jobs")
+    p.add_argument("--stats", action="store_true", help="per-app count, success rate, median and p90 duration")
+    p.add_argument("--app", help="only this app id")
+    p.add_argument("--limit", type=int, default=20, help="jobs to list (default 20)")
+    p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("undo", help="undo a landed job")
+    p.add_argument("job_id")
+    p.set_defaults(func=cmd_undo)
+
+    sub.add_parser("doctor", help="check tools, key, sandbox, state and apps").set_defaults(func=cmd_doctor)
+
+    p = sub.add_parser("enable-dev-tree", help="print the config change that turns on dev-tree landing")
+    p.add_argument("app_id")
+    p.set_defaults(func=cmd_enable_dev_tree)
+
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except Refused as exc:
+        print(f"app-improve {args.cmd}: {exc}", file=sys.stderr)
+        return 1
+    except (config.ConfigError, registry.RegistryError) as exc:
+        print(f"app-improve {args.cmd}: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

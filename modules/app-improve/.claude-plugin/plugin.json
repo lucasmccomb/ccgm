@@ -3,7 +3,7 @@
   "author": {
     "name": "CCGM"
   },
-  "description": "An 'Improve this app' box for the owner's own dev apps: a request becomes a sandboxed Claude Code job in a git worktree, the app's checks run in a sandbox, and the change lands as a draft PR or, opt-in, a fast-forward of the dev checkout, with undo. This release ships the core library and the daemon; the widget and CLI follow.",
+  "description": "An 'Improve this app' box for the owner's own Vite dev apps: press a hotkey, describe a change, and a sandboxed Claude Code job builds it in a git worktree, runs the app's checks in a sandbox, and lands it as a draft PR or, opt-in, a fast-forward of the dev checkout, with undo. Ships the daemon, the dev-server widget and the app-improve CLI (init, doctor, status, undo, LaunchAgent).",
   "displayName": "App Improve",
   "keywords": [
     "agent",
