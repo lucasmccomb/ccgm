@@ -26,13 +26,13 @@ Before claiming a task is complete:
 | "UI renders correctly" | A screenshot captured this session |
 | "Agent completed" | The subagent's actual diff, test run, or artifact, never its self-report |
 
-Evidence is an artifact the machine produced this session. A reasoned argument ("the diff is small," "the types line up") is a hypothesis, and a bare assertion ("it works," "fixed") is the failure this rule exists to catch. Paste the artifact next to the claim; an artifact you ran but did not show reads as an assertion, and a claim with no artifact is downgraded to "changed X, not yet verified."
+Evidence is an artifact the machine produced this session. A reasoned argument ("the diff is small," "the types line up") is a hypothesis, and a bare assertion ("it works," "fixed") is the failure this rule exists to catch. Paste the artifact next to the claim; an artifact you ran but did not show reads as an assertion, and a claim with no artifact is downgraded to "changed X, not yet verified." Evidence must come from the commit being claimed: output from an earlier commit or before a later edit is stale, so re-run it; a review or CI result on an older head does not cover the current head.
 
 ## One Check Is Not Another
 
 Lint passing does not mean types check; a type check is not a test run; 10 of 12 tests passing means 2 are failing. Check the exit code, scroll the full output, and read warnings even when the overall status is pass. Report honestly: one failure out of a hundred is not "tests pass," a build with warnings mentions the warnings, and a verification step you could not run is stated as not run. Hedge words in a completion claim ("should", "probably", "seems to") mean it is not verified; rewrite it with evidence or downgrade it. A `test.skip`, `.only`, or stub test added in the diff blocks the completion claim. To decide whether a failure is new or already existed, run `ccgm-verify-baseline` (`--write-baseline` before work starts) and obey its exit code; do not compare by eye.
 
-Before claiming a behavior change works, run the repo's `verify` skill nearest the changed files; if none exists, say so and offer `/verify-setup`.
+Before claiming a behavior change works (a feature works, a bug is fixed), run the change (the repo's `verify` skill nearest the changed files, or the app driven headless); tests and type checks are weaker evidence for that claim. If none exists, say so and offer `/verify-setup`.
 
 ## When to Verify
 
