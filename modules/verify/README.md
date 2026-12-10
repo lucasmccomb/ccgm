@@ -24,7 +24,7 @@ The orchestrator keeps the test-author commit and the spec path it launched with
 | `ccgm-verify-criteria lint <spec> [--json]` | Fails when a criterion has neither `verify` nor `rubric`, when no criterion is `kind: negative`, when `protected_paths` is empty, or on duplicate ids. The spec file itself is always protected. So is every file a verify command names through `-c`, `-p`, `--config-file`, `--rootdir` or `--confcutdir`, including inside `sh -c '...'`; a `-p` module name protects its `.py` file and package directory. A file or directory that `-c`, `--config-file`, `--rootdir` or `--confcutdir` names must exist at HEAD, or lint and launch fail; a `-p` module may be an installed plugin and need not exist. Every `-c` value is protected as a path and also parsed as a nested script, and one with spaces or shell characters need not exist. `--json` lists the effective paths. A command or nested script that does not parse fails lint, and every later step treats it as a hard error, never as nothing to protect. It warns about each rubric-only criterion, because that criterion blocks the receipt until judge verdicts exist. |
 | `ccgm-verify-criteria launch <spec> --unit <id>` | Records `base_sha` (HEAD, the test-author commit), `spec_sha256`, `spec_path` and a byte copy of the spec. The spec must be committed unchanged at HEAD. Refuses to overwrite an earlier launch. |
 | `ccgm-verify-criteria red-proof <spec> --base <sha> [--json] [--timeout S]` | Runs each `verify` in a temporary worktree at the base commit and labels it `red`, `green` or `unrunnable` (exit 126 or 127, or a timeout). Fails only if one is `green`, that is, already passes. |
-| `ccgm-verify-criteria run <spec> [--timeout S]` | The only receipt writer. Runs the commands of the launched spec copy, never the current spec file; an edited spec only changes the recorded hash. Writes each command's output to a log whose first line records the criterion, command, exit, timeout flag and cleared environment. Records the protected-path diff and any weakened tests. |
+| `ccgm-verify-criteria run <spec> [--timeout S]` | The only receipt writer. Runs the commands of the launched spec copy, never the current spec file; an edited spec only changes the recorded hash. Runs them in a fresh detached worktree at HEAD and removes it afterwards, so nothing outside the commit reaches them. Writes each command's output to a log whose first line records the criterion, command, exit, timeout flag and cleared environment. Records the protected-path diff and any weakened tests. |
 | `ccgm-verify-criteria baseline [--write-baseline] [--check NAME=CMD] [--json]` | The behaviour of `ccgm-verify-baseline`: record failing checks once, then gate on new failures only. |
 | `ccgm-verify-receipt --unit <id> --base <sha> --spec <path> [--json]` | Exit 0 only when every check in "What the checker trusts" holds. A missing or empty `--base` or `--spec` exits 2 with a one-line usage error. |
 
@@ -38,9 +38,10 @@ A criterion passes when its command exits with `expect_exit`. A `kind: negative`
 
 ## What `run` refuses
 
-`run` exits 2 and writes no receipt in either of these cases:
+`run` exits 2 and writes no receipt in any of these cases:
 
 - **Uncommitted changes.** Anything `git status --porcelain` lists.
+- **Hidden index entries.** A tracked file flagged skip-worktree or assume-unchanged, as `git ls-files -v` shows. Either flag hides a local edit from `git status`.
 - **Any untracked file, in any directory.** Ignored files count too, whether `.gitignore`, `.git/info/exclude` or a global excludes file hides them. Such a file, for example a root `unittest/__main__.py` that shadows the standard library, could change a result without a trace in git.
 
 So `run` needs a clean tree: build output and installed dependencies (`dist/`, `node_modules/`, `.venv/` and the like) removed, and never committed. A project whose tests need installed dependencies inside the repo cannot use `run` yet. That is a known limit.
@@ -65,14 +66,13 @@ A flagged change turns every `pass` into `fail`.
 
 ## What the checker trusts
 
-`ccgm-verify-receipt` reads only `base_sha`, `spec_sha256` and `spec_path` from `launch.json`. It takes the criteria and protected paths from `spec.json`, which must hash to `spec_sha256`. It fails unless all of the following hold:
+`ccgm-verify-receipt` takes the criteria and protected paths from the file at `--spec` in the `--base` commit, never from the run folder. From `launch.json` it reads only `base_sha`, `spec_sha256` and `spec_path`, and each must agree with the anchors. It fails unless all of the following hold:
 
-- The launch record and the spec copy name the unit being checked.
-- `--base` resolves to the launch base.
-- `--spec` equals the launch `spec_path`.
-- The spec at the launch base hashes to `spec_sha256`.
-- The base is an ancestor of HEAD.
-- The receipt's `unit`, `base_sha`, `head_sha` and `spec_sha256` match the launch record and HEAD.
+- The spec at `--spec` in `--base` exists, passes lint and names the unit being checked.
+- The launch base equals `--base`, and the launch `spec_path` equals `--spec`.
+- The spec at `--base` hashes to the launch `spec_sha256`.
+- `--base` is an ancestor of HEAD.
+- The receipt's `unit`, `base_sha`, `head_sha` and `spec_sha256` match the anchors, the launch record and HEAD.
 - The protected diff and the weakening scan, recomputed from git, are empty.
 - Every log hashes to its recorded `stdout_sha256`.
 - For each criterion, the receipt says `pass` and the log header shows the launched command with an exit equal to `expect_exit`. The checker derives the result from the log and does not take the receipt's word for it.

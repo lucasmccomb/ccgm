@@ -2,6 +2,7 @@
 
 Each test sets up a branch that must not verify and asserts the kit rejects it.
 """
+import hashlib
 import json
 import shutil
 import unittest
@@ -138,8 +139,9 @@ class LaunchRecordTests(ForgeryCase):
     def test_spec_flag_is_compared_lexically_not_through_symlinks(self):
         self.full_green()
         (self.repo.parent / "alias").symlink_to(self.repo / "specs")
+        # Lexically the alias path is outside the repo, so it cannot name the spec.
         self.assert_rejected_for(
-            "is not the expected spec",
+            "is outside the repo",
             args=("--spec", str(self.repo.parent / "alias" / f"{UNIT}.json")))
         r, d = self.check("--spec", f"./specs/x/../{UNIT}.json")
         self.assertEqual(r.rc, 0, r.text)
@@ -175,6 +177,25 @@ class LaunchRecordTests(ForgeryCase):
         self.assertNotIn("Traceback", r.text)
         self.assertNotIn("usage", r.err.lower())
         self.assertIn("launch", r.err)
+
+
+    def test_protected_paths_come_from_the_anchored_spec_not_the_run_folder(self):
+        self.make_repo()
+        self.launch()
+        self.weaken_protected_test()
+        self.build_impl()
+        # Rewrite the spec copy and its hash consistently, protecting nothing real.
+        folder = self.run_dir()
+        loose = self.good_spec()
+        loose["protected_paths"] = ["nothing/**"]
+        raw = (json.dumps(loose, indent=2) + "\n").encode()
+        (folder / "spec.json").write_bytes(raw)
+        rec = json.loads((folder / "launch.json").read_text())
+        rec["spec_sha256"] = hashlib.sha256(raw).hexdigest()
+        (folder / "launch.json").write_text(json.dumps(rec))
+        self.criteria("run", self.spec)
+        self.assert_rejected_for(
+            "protected path changed since launch: tests/acceptance/test_ac1.sh")
 
 
 class ReceiptEditTests(ForgeryCase):
@@ -306,6 +327,40 @@ class UntrackedFileTests(ForgeryCase):
         self.build_impl()
         r = self.criteria("run", self.spec)
         self.assertEqual(r.rc, 0, r.text)
+
+
+class HiddenIndexStateTests(ForgeryCase):
+    """Index flags hide a local edit from `git status`; run must refuse them."""
+
+    def hide_edit(self, flag):
+        self.make_repo()
+        self.launch()
+        self.write("impl.txt", "feature\n")  # no guard.txt, so NC-1 is red
+        self.commit("half done")
+        self.write("tests/acceptance/test_nc1.sh", "exit 0\n")
+        self.git("update-index", flag, "tests/acceptance/test_nc1.sh")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 2, r.text)
+        self.assertIn("tests/acceptance/test_nc1.sh", r.text)
+        self.assertFalse((self.run_dir() / "receipt.json").exists())
+
+    def test_skip_worktree_entry_is_refused(self):
+        self.hide_edit("--skip-worktree")
+
+    def test_assume_unchanged_entry_is_refused(self):
+        self.hide_edit("--assume-unchanged")
+
+    def test_criteria_run_in_a_fresh_tree_not_the_checkout(self):
+        root = str(self.tmp.resolve() / "repo")
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = f'test "$(pwd -P)" != "{root}"'
+        self.make_repo(spec)
+        self.launch()
+        self.build_impl()
+        r = self.criteria("run", self.spec)
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertEqual(self.git("worktree", "list", "--porcelain").count("worktree "), 1)
 
 
 class WeakeningTests(ForgeryCase):
@@ -446,7 +501,7 @@ class WeakeningTests(ForgeryCase):
         for name in ("src/Test_Foo.py", "web/__TESTS__/check.sh", "web/App.Test.JS"):
             with self.subTest(name):
                 self.write(name, "x\n")
-                self.commit(f"add {name}")
+                self.base = self.commit(f"add {name}")  # the orchestrator's new base
                 shutil.rmtree(self.run_dir())
                 self.launch()
                 self.git("rm", "-q", name)

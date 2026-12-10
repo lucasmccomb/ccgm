@@ -46,6 +46,20 @@ class QuotedPathTests(KitCase):
         self.assertNotIn("pass", self.results()[0])
         self.assert_rejected_for("added test-weakening marker in tests/unit/test_ünï code.py")
 
+    def test_skip_added_to_a_test_file_with_quotes_in_its_name_fails(self):
+        odd = "tests/unit/test_\"q'\u00e9.py"
+        self.write(odd, "def test_q():\n    pass\n")
+        self.base = self.commit("quoted test file")
+        import shutil
+        shutil.rmtree(self.run_dir())
+        self.launch()
+        self.write(odd, "import pytest\n\n@pytest.mark.skip\ndef test_q():\n    pass\n")
+        self.build_impl()
+        r = self.criteria("run", self.spec)
+        self.assertNotEqual(r.rc, 0, r.text)
+        self.assertTrue(any(odd in w for w in self.results()[1]["weakening"]), r.text)
+        self.assert_rejected_for(f"added test-weakening marker in {odd}")
+
     def test_editing_a_quoted_protected_path_is_caught(self):
         odd = "tests/acceptance/tést one.sh"
         self.write(odd, "exit 1\n")

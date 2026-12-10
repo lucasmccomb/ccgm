@@ -82,8 +82,13 @@ def run_dir(unit):
     return ccgm_home() / "verify" / "runs" / unit
 
 
+# core.quotePath=false keeps non-ASCII names raw; -z on every path list keeps
+# quotes, tabs and newlines raw. Both, so no listing hands back a C-quoted name.
+GIT = ["git", "-c", "core.quotePath=false"]
+
+
 def git(*args, cwd=None, check=True):
-    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True)
+    p = subprocess.run([*GIT, *args], cwd=cwd, capture_output=True, text=True)
     if check and p.returncode != 0:
         raise Usage(f"git {' '.join(args)} failed: {p.stderr.strip()}")
     return p.stdout.strip() if p.returncode == 0 else None
@@ -95,7 +100,7 @@ def git_raw(*args, cwd=None):
     Every path-listing call uses -z: without it git C-quotes paths holding
     non-ASCII bytes, quotes or control characters, and a quoted name slips
     past the protected-path and test-file matching."""
-    p = subprocess.run(["git", *args], cwd=cwd, capture_output=True)
+    p = subprocess.run([*GIT, *args], cwd=cwd, capture_output=True)
     if p.returncode != 0:
         raise Usage(f"git {' '.join(args)} failed: {p.stderr.decode(errors='replace').strip()}")
     return p.stdout.decode("utf-8", errors="surrogateescape")
@@ -113,7 +118,7 @@ def head_sha(root):
 
 
 def is_ancestor(root, base, head):
-    return subprocess.run(["git", "merge-base", "--is-ancestor", base, head],
+    return subprocess.run([*GIT, "merge-base", "--is-ancestor", base, head],
                           cwd=root, capture_output=True).returncode == 0
 
 
@@ -492,6 +497,15 @@ def prepare_untracked(root):
     return removed, refused
 
 
+def hidden_index_entries(root):
+    """Tracked paths whose index flags hide local edits from `git status`.
+
+    `ls-files -v` tags assume-unchanged entries with a lowercase letter and
+    skip-worktree entries with S."""
+    out = git_raw("ls-files", "-v", "-z", cwd=root)
+    return [e[2:] for e in out.split("\0") if len(e) > 2 and (e[0].islower() or e[0] == "S")]
+
+
 # --- command execution ----------------------------------------------------------
 def child_env():
     """The environment for criterion commands, and the names cleared from it.
@@ -603,7 +617,7 @@ def cmd_launch(args):
         raise Usage("the spec must live inside the repo so it can be protected")
     if not is_regular_blob(root, "HEAD", rel):
         raise Usage(f"{rel} must be committed at HEAD as a regular file, not a symlink")
-    committed = subprocess.run(["git", "show", f"HEAD:{rel}"], cwd=root, capture_output=True)
+    committed = subprocess.run([*GIT, "show", f"HEAD:{rel}"], cwd=root, capture_output=True)
     if committed.returncode != 0 or committed.stdout != raw:
         raise Usage(f"{rel} must be committed unchanged at HEAD before launch")
     folder = run_dir(args.unit)
@@ -667,6 +681,38 @@ def cmd_red_proof(args):
     return 0 if ok else 1
 
 
+def run_criteria(spec, tree, timeout, env, cleared, logs, commands, results):
+    """Run each verify command in tree; append log entries and result rows.
+
+    The launched copy decides what runs. An edited spec file changes only the
+    recorded spec_sha256, which the checker then rejects."""
+    for c in spec["criteria"]:
+        verify = c.get("verify")
+        if verify is None:
+            # A judge criterion needs a verdict this runner does not produce.
+            results.append({"id": c["id"], "result": "incomplete", "reason": "no verify command"})
+            continue
+        i = len(commands)
+        started = now_utc()
+        code, data = run_command(verify["cmd"], tree, timeout, env)
+        header = {"id": c["id"], "cmd": verify["cmd"], "exit": code,
+                  "timed_out": code is None, "env_cleared": cleared}
+        log = (LOG_HEADER + json.dumps(header, sort_keys=True) + "\n").encode() + data
+        (logs / f"{i}.log").write_bytes(log)
+        entry = {"cmd": verify["cmd"], "exit": code, "started": started,
+                 "stdout_sha256": sha256_bytes(log), "runner": "local"}
+        if code is None:
+            entry["timed_out"] = True
+        result, reason = outcome(code, verify["expect_exit"])
+        if code is None:
+            reason = f"timed out after {timeout:g}s"
+        commands.append(entry)
+        row = {"id": c["id"], "result": result, "command_ref": i}
+        if reason:
+            row["reason"] = reason
+        results.append(row)
+
+
 def cmd_run(args):
     root = repo_root()
     raw, current = read_spec(args.spec)
@@ -675,8 +721,13 @@ def cmd_run(args):
     launch, spec, protected = load_launch(folder, unit)
     if args.timeout <= 0:
         raise Usage("--timeout must be positive")
-    if git("status", "--porcelain", cwd=root):
+    if git("status", "--porcelain", "-z", cwd=root):
         raise Usage("working tree has uncommitted changes; commit them so the receipt names what ran")
+    hidden = hidden_index_entries(root)
+    if hidden:
+        raise Usage("skip-worktree or assume-unchanged entries hide local edits from git; clear "
+                    "them with `git update-index --no-skip-worktree --no-assume-unchanged`: "
+                    + ", ".join(hidden[:10]))
     removed, stray = prepare_untracked(root)
     for path in removed:
         print(f"removed untracked cache: {path}")
@@ -691,34 +742,19 @@ def cmd_run(args):
     shutil.rmtree(logs, ignore_errors=True)
     logs.mkdir(parents=True)
     commands, results = [], []
-    # The launched copy decides what runs. An edited spec file changes only
-    # the recorded spec_sha256, which the checker then rejects.
-    for c in spec["criteria"]:
-        verify = c.get("verify")
-        if verify is None:
-            # A judge criterion needs a verdict this runner does not produce.
-            results.append({"id": c["id"], "result": "incomplete", "reason": "no verify command"})
-            continue
-        i = len(commands)
-        started = now_utc()
-        code, data = run_command(verify["cmd"], root, args.timeout, env)
-        header = {"id": c["id"], "cmd": verify["cmd"], "exit": code,
-                  "timed_out": code is None, "env_cleared": cleared}
-        log = (LOG_HEADER + json.dumps(header, sort_keys=True) + "\n").encode() + data
-        (logs / f"{i}.log").write_bytes(log)
-        entry = {"cmd": verify["cmd"], "exit": code, "started": started,
-                 "stdout_sha256": sha256_bytes(log), "runner": "local"}
-        if code is None:
-            entry["timed_out"] = True
-        result, reason = outcome(code, verify["expect_exit"])
-        if code is None:
-            reason = f"timed out after {args.timeout:g}s"
-        commands.append(entry)
-        row = {"id": c["id"], "result": result, "command_ref": i}
-        if reason:
-            row["reason"] = reason
-        results.append(row)
+    # Commands run in a fresh detached worktree at HEAD, so nothing outside
+    # the commit (index flags, ignored files, local edits) reaches them.
+    tmp = Path(tempfile.mkdtemp(prefix="ccgm-verify-run-"))
+    tree = tmp / "head"
+    try:
+        git("worktree", "add", "--detach", "--quiet", str(tree), head, cwd=root)
+        run_criteria(spec, tree, args.timeout, env, cleared, logs, commands, results)
+    finally:
+        git("worktree", "remove", "--force", str(tree), cwd=root, check=False)
+        git("worktree", "prune", cwd=root, check=False)
+        shutil.rmtree(tmp, ignore_errors=True)
 
+    changed = protected_diff(root, base, head, protected)
     changed = protected_diff(root, base, head, protected)
     weak = weakening(root, base, head, changed)
     if weak:
@@ -770,39 +806,59 @@ def cmd_run(args):
 
 # --- receipt check (the ccgm-verify-receipt entry point) ------------------------
 def receipt_problems(unit, expected_base, expected_spec):
+    """Problems with a unit's receipt, judged against the orchestrator's anchors.
+
+    The criteria and protected paths come from the spec at --spec in the
+    --base commit, never from the run folder. The run folder only has to agree
+    with the anchors."""
     folder = run_dir(unit)
     root = repo_root()
-    launch, spec, protected = load_launch(folder, unit)
+    launch, _, _ = load_launch(folder, unit)
     try:
         receipt = json.loads((folder / "receipt.json").read_text())
     except (OSError, ValueError):
         return [f"no readable receipt in {folder}; run `ccgm-verify-criteria run`"]
     if not isinstance(receipt, dict):
         return ["receipt is not a JSON object"]
-    base, head = launch["base_sha"], head_sha(root)
-    problems = []
+    head = head_sha(root)
 
-    want = git("rev-parse", "--verify", "--quiet", f"{expected_base}^{{commit}}",
+    base = git("rev-parse", "--verify", "--quiet", f"{expected_base}^{{commit}}",
                cwd=root, check=False)
-    if want != base:
-        problems.append(f"launch base {base} is not the expected base {expected_base}")
+    if not base:
+        return [f"expected base {expected_base} is not a commit in this repo"]
     # Relative to the current directory, normalized lexically.
     rel = spec_rel(expected_spec, root)
-    if rel != launch["spec_path"]:
+    if rel is None:
+        return [f"expected spec {expected_spec} is outside the repo"]
+    shown = subprocess.run([*GIT, "show", f"{base}:{rel}"], cwd=root, capture_output=True)
+    if shown.returncode != 0:
+        return [f"expected spec {rel} does not exist at the expected base {base}"]
+    try:
+        spec = json.loads(shown.stdout)
+    except ValueError:
+        return [f"expected spec {rel} at {base} is not valid JSON"]
+    if lint_errors(spec):
+        return [f"expected spec {rel} at {base} fails lint"]
+    if spec["unit"] != unit:
+        return [f"expected spec {rel} is for unit {spec['unit']!r}, not {unit!r}"]
+    protected = effective_protected(spec, rel)
+
+    problems = []
+    if launch["base_sha"] != base:
+        problems.append(f"launch base {launch['base_sha']} is not the expected base {expected_base}")
+    if launch["spec_path"] != rel:
         problems.append(f"launch spec_path {launch['spec_path']} is not the expected spec {rel}")
-    shown = subprocess.run(["git", "show", f"{base}:{launch['spec_path']}"], cwd=root,
-                           capture_output=True)
-    if shown.returncode != 0 or sha256_bytes(shown.stdout) != launch["spec_sha256"]:
-        problems.append(f"{launch['spec_path']} at the launch base does not match the launched spec")
-    for label, rev in (("launch base", base), ("HEAD", head)):
-        if not is_regular_blob(root, rev, launch["spec_path"]):
-            problems.append(f"{launch['spec_path']} is not a regular file at {label} (symlink or missing)")
+    if sha256_bytes(shown.stdout) != launch["spec_sha256"]:
+        problems.append(f"{rel} at the expected base does not match the launched spec")
+    for label, rev in (("the expected base", base), ("HEAD", head)):
+        if not is_regular_blob(root, rev, rel):
+            problems.append(f"{rel} is not a regular file at {label} (symlink or missing)")
     if not is_ancestor(root, base, head):
         return problems + [f"HEAD {head} is not a descendant (base is not an ancestor) of {base}"]
     if receipt.get("unit") != unit:
         problems.append(f"receipt unit {receipt.get('unit')!r} is not {unit!r}")
     if receipt.get("base_sha") != base:
-        problems.append("receipt base_sha differs from the launch record")
+        problems.append("receipt base_sha is not the expected base")
     if receipt.get("head_sha") != head:
         problems.append(f"receipt head_sha {receipt.get('head_sha')} is not the branch head {head}")
     if receipt.get("spec_sha256") != launch["spec_sha256"]:
