@@ -1,6 +1,6 @@
 # Case E10: Upgrade
 
-Status: not-built (stub). Built by Epic 2.
+Status: built by Epic 2 (tests only; the case fails until the epic code lands).
 
 - What it does: Installs over tests/fixtures/legacy-install/ and compares the result with a fresh install plus the hand-added hook.
 - Seeded fault that must fail it: The prune step skipped.
