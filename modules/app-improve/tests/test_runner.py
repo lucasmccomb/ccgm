@@ -134,6 +134,18 @@ def test_error_result_is_failure(fake, job):
     assert not res.ok and "error_max_budget_usd" in res.reason
 
 
+def test_api_error_with_success_subtype_names_the_error(fake, job):
+    # Claude Code 2.1.325 with a rejected key: after 10 retries it exits 1 with
+    # subtype "success", is_error true and the API status on the event.
+    store, job_id, repo, tmp = job
+    fake(lines=[INIT, result(cost=0, is_error=True, api_error_status=401,
+                             result="Invalid API key · Fix external API key")], exit=1)
+    res = run(store, job_id, repo, tmp)
+    assert not res.ok
+    assert "success" not in res.reason
+    assert "401" in res.reason and "Invalid API key" in res.reason
+
+
 def test_permission_denial_is_failure(fake, job):
     store, job_id, repo, tmp = job
     fake(lines=[INIT, result(permission_denials=[{"tool_name": "Bash", "tool_input": {"command": "git push"}}])])

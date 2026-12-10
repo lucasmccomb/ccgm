@@ -35,6 +35,7 @@ EV_SUCCESS = "success"
 EV_IS_ERROR = "is_error"
 EV_DENIALS = "permission_denials"
 EV_RESULT_TEXT = "result"
+EV_API_ERROR_STATUS = "api_error_status"
 # --- end of U0-unverified block --------------------------------------------
 
 
@@ -139,8 +140,14 @@ def _verdict(state, exit_code, timed_out):
     if r.get(EV_DENIALS):
         tools = ", ".join(sorted({str(d.get("tool_name", "?")) for d in r[EV_DENIALS] if isinstance(d, dict)}))
         return f"agent was blocked by a permission rule ({tools or 'unknown tool'})"
-    if r.get(EV_IS_ERROR) or r.get(EV_SUBTYPE) != EV_SUCCESS:
+    if r.get(EV_SUBTYPE) != EV_SUCCESS:
         return f"agent ended with {r.get(EV_SUBTYPE)!s}"
+    if r.get(EV_IS_ERROR):
+        # An API failure (such as a rejected key) ends with subtype "success"
+        # and is_error true; the status and result text name the cause.
+        status = r.get(EV_API_ERROR_STATUS)
+        where = f" (API status {status})" if status else ""
+        return f"agent ended with an error{where}: {redact(r.get(EV_RESULT_TEXT, ''), limit=300)}"
     if exit_code != 0:
         return f"agent exited with status {exit_code}"
     return None
