@@ -25,8 +25,24 @@ WORKTREE_SAFE = [
     "-c", "submodule.recurse=false",
     "-c", "diff.ignoreSubmodules=all",
 ]
+# Environment that would redirect git or inject config past the -c settings.
 _GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
                  "GIT_OBJECT_DIRECTORY", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
+_GIT_ENV_DROP_PREFIXES = ("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")
+# Every commit the daemon makes in a job worktree is its own. Identity env
+# vars beat `-c user.name`, so the identity is set through the env.
+DAEMON_IDENTITY = {
+    "GIT_AUTHOR_NAME": "app-improve",
+    "GIT_AUTHOR_EMAIL": "app-improve@localhost",
+    "GIT_COMMITTER_NAME": "app-improve",
+    "GIT_COMMITTER_EMAIL": "app-improve@localhost",
+}
+
+
+def _base_env():
+    """os.environ without git redirection or config-injection variables."""
+    return {k: v for k, v in os.environ.items()
+            if k not in _GIT_ENV_DROP and not k.startswith(_GIT_ENV_DROP_PREFIXES)}
 
 
 class GitError(RuntimeError):
@@ -43,6 +59,7 @@ def run(repo, *args, check=True, input_text=None):
     argv = [GIT_BIN, "-C", str(repo), *NO_HOOKS, *args]
     proc = subprocess.run(
         argv,
+        env=_base_env(),
         capture_output=True,
         text=True,
         input=input_text,
@@ -57,12 +74,15 @@ def run_explicit(git_dir, work_tree, *args, check=True, input_text=None):
     """Run git with an explicit --git-dir and --work-tree: no repo discovery.
 
     For job worktrees, whose files (including `.git`) the agent can write.
-    System and global config are skipped so no owner-level filter or helper
-    runs on agent-written files; the repo's own config still applies.
+    Every inherited GIT_* variable is dropped (identity, config injection,
+    redirection). System and global config are skipped so no owner-level
+    filter or helper runs on agent-written files; the repo's own config
+    still applies. Commits carry the fixed daemon identity.
     """
-    env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_DROP}
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     env["GIT_CONFIG_GLOBAL"] = os.devnull
+    env.update(DAEMON_IDENTITY)
     argv = [GIT_BIN, f"--git-dir={git_dir}", f"--work-tree={work_tree}", *NO_HOOKS, *WORKTREE_SAFE, *args]
     proc = subprocess.run(
         argv,

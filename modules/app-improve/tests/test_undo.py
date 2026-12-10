@@ -40,6 +40,25 @@ def test_undo_after_unrelated_later_job(make_repo):
     assert (repo / "src" / "other.ts").read_text() == "o2\n"
 
 
+def test_undo_revert_has_daemon_identity_despite_env(make_repo, monkeypatch, tmp_path):
+    repo = make_repo(files={"src/app.ts": "old\n"})
+    rng = landed_job(repo, "job1", "src/app.ts", "new\n")
+    marker = tmp_path / "injected"
+    for k in ("GIT_AUTHOR", "GIT_COMMITTER"):
+        monkeypatch.setenv(f"{k}_NAME", "Someone Else")
+        monkeypatch.setenv(f"{k}_EMAIL", "someone@example.invalid")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.fsmonitor")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", f"touch {marker}")
+    res = undo.undo_dev_tree(repo, rng, job_id="job1")
+    assert res.ok, res.reason
+    for name in ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0"):
+        monkeypatch.delenv(name)
+    assert git(repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>") == (
+        "app-improve <app-improve@localhost>|app-improve <app-improve@localhost>")
+    assert not marker.exists()
+
+
 def test_undo_conflict_changes_nothing_and_names_later_job(make_repo):
     repo = make_repo(files={"src/app.ts": "line\n"})
     rng1 = landed_job(repo, "job1", "src/app.ts", "job1\n")

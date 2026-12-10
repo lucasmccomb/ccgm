@@ -549,6 +549,36 @@ def test_commit_worktree_makes_one_commit_with_fixed_author(linked):
     assert git(repo, "config", "user.name") == "Test User"  # repo config untouched
 
 
+@pytest.fixture
+def hostile_git_env(monkeypatch, tmp_path):
+    """Identity and config injection a daemon's environment could carry."""
+    markers = [tmp_path / f"injected{i}" for i in range(3)]
+    for k in ("GIT_AUTHOR", "GIT_COMMITTER"):
+        monkeypatch.setenv(f"{k}_NAME", "Someone Else")
+        monkeypatch.setenv(f"{k}_EMAIL", "someone@example.invalid")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.fsmonitor")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", f"touch {markers[0]}")
+    monkeypatch.setenv("GIT_CONFIG_PARAMETERS", f"'core.fsmonitor'='touch {markers[1]}'")
+    global_cfg = tmp_path / "global.gitconfig"
+    global_cfg.write_text(f"[core]\n\tfsmonitor = touch {markers[2]}\n")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(global_cfg))
+    return markers
+
+
+def test_commit_identity_and_config_ignore_hostile_env(linked, hostile_git_env):
+    _, wt, w = linked
+    (wt / "src" / "app.ts").write_text("new\n")
+    sha = checks.commit_worktree(w, "change")
+    fmt = subprocess.run(
+        ["git", "-C", str(wt), "log", "-1", "--format=%an <%ae>|%cn <%ce>", sha],
+        capture_output=True, text=True, env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]},
+    ).stdout.strip()
+    assert fmt == "app-improve <app-improve@localhost>|app-improve <app-improve@localhost>"
+    for marker in hostile_git_env:
+        assert not marker.exists(), marker
+
+
 def test_commit_worktree_skips_hooks(linked):
     repo, wt, w = linked
     marker = repo.parent / "hook-ran"
