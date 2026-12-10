@@ -152,7 +152,9 @@ n="$(jq '[.hooks.PreToolUse[]? | select(.matcher == "Edit") | .hooks[]?.command 
 n="$(jq '[.hooks.PreToolUse[]? | select(.matcher == "Bash") | .hooks[]?.command | select(test("fx-c\\.py$"))] | length' "$HOME/.claude/settings.json")"
 [ "$n" = "1" ] && ok "foreign: interpreter-prefix spellings of fx-c collapse to one" \
   || fail "foreign: interpreter-prefix spellings of fx-c collapse to one (found $n)"
-expect_exact "foreign: the module's own fx-a Bash registration stays" 'python3 $HOME/.claude/hooks/fx-a.py' 1
+n="$(jq '[.hooks.PreToolUse[]? | select(.matcher == "Bash") | .hooks[]?.command | select(. == "python3 $HOME/.claude/hooks/fx-a.py")] | length' "$HOME/.claude/settings.json")"
+[ "$n" = "1" ] && ok "foreign: the module's own fx-a Bash registration stays" \
+  || fail "foreign: the module's own fx-a Bash registration stays (found $n under Bash, expected 1)"
 
 echo "--- Changed hook arguments replace the old command ---"
 new_home args
