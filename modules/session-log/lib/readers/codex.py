@@ -10,6 +10,7 @@ developer and system messages are harness instructions), `function_call` and
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 
 import redact
@@ -42,6 +43,7 @@ def read(path: Path, start: int) -> dict:
             "cwd": None, "branch": None, "model": None, "proj_dir": None}
     events = []
     tool_names: dict[str, str] = {}
+    types: Counter = Counter()
     first_user_text = None
     end = start
     for _lineno, obj, line_start, line_end in redact.iter_jsonl(path, start):
@@ -49,9 +51,12 @@ def read(path: Path, start: int) -> dict:
         if obj is None:
             continue
         payload = obj.get("payload")
+        typ = obj.get("type")
+        types[("codex", typ)] += 1
+        if typ == "response_item" and isinstance(payload, dict):
+            types[("codex-payload", payload.get("type"))] += 1
         if not isinstance(payload, dict):
             continue
-        typ = obj.get("type")
         if typ == "session_meta":
             sess["id"] = sess["id"] or payload.get("id") or payload.get("session_id")
             sess["cwd"] = sess["cwd"] or payload.get("cwd")
@@ -106,5 +111,5 @@ def read(path: Path, start: int) -> dict:
                            "untrusted", text, line_start))
     if sess["id"] is None:
         sess["id"] = path.stem
-    return {"session": sess, "events": events, "end": end,
+    return {"session": sess, "events": events, "end": end, "types": types,
             "first_user_text": first_user_text}

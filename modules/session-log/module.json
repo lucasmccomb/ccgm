@@ -7,7 +7,9 @@
     "global"
   ],
   "status": "beta",
-  "dependencies": [],
+  "dependencies": [
+    "hooks"
+  ],
   "files": {
     "bin/ccgm-log": {
       "target": "bin/ccgm-log",
@@ -41,6 +43,16 @@
     },
     "lib/maintenance.py": {
       "target": "lib/session_log/maintenance.py",
+      "type": "lib",
+      "template": false
+    },
+    "lib/session_log_scrub.py": {
+      "target": "lib/session_log_scrub.py",
+      "type": "lib",
+      "template": false
+    },
+    "formats.json": {
+      "target": "lib/session_log/formats.json",
       "type": "lib",
       "template": false
     },

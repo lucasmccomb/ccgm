@@ -10,7 +10,7 @@ The index never leaves the machine and is never committed.
 
 | Path | Contents |
 |------|----------|
-| `log.db` | SQLite (WAL, mode 0600): `sessions`, `events`, `events_fts`, `events_code_fts`, `ingest_state`, `access`, views `v_events` and `v_sessions` |
+| `log.db` | SQLite (WAL, mode 0600): `sessions`, `events`, `events_fts`, `events_code_fts`, `ingest_state`, `access`, `unknown_formats`; temp views `v_events` and `v_sessions` on each read connection |
 | `raw/<harness>/...gz` | Gzip copy of each source transcript, byte-exact, mode 0600 |
 | `redact-patterns.json` | Optional extra patterns: `{"patterns": [{"name": "...", "regex": "..."}]}` |
 
@@ -36,7 +36,7 @@ Every verb prints JSON with `--json` and exits non-zero on failure. Every read v
 
 ## Safety
 
-- **Redaction.** Ingest redacts secrets and PII with the dreaming miner's `redact_secrets` and `redact_pii` plus the extra patterns. It also replaces any JSON value whose key names a secret (`password`, `passwd`, `secret`, `token`, `api_key`, `apikey`, `auth`, `credential`, `private_key`, any case), and redacts tool names, cwd, branch and model. `access` records session ids, never search strings. If the redaction source cannot be found, every verb exits 2 with one line and indexes nothing. Output is redacted again, because the index can lag the pattern file. The archive stays byte-exact, so it is a second copy of anything redaction misses; `purge` and `reredact` are the remedy.
+- **Redaction.** Ingest redacts secrets with hooks' `hook_utils.redact_secrets` and PII with `redact_pii` from `session_log_scrub.py` (the same code the dreaming miner uses), plus the extra patterns. It also replaces any JSON value whose key names a secret (`password`, `passwd`, `secret`, `token`, `api_key`, `apikey`, `auth`, `credential`, `private_key`, any case), and redacts tool names, cwd, branch and model. `access` records session ids, never search strings. If the redaction source cannot be found, every verb exits 2 with one line and indexes nothing. Output is redacted again, because the index can lag the pattern file. The archive stays byte-exact, so it is a second copy of anything redaction misses; `purge` and `reredact` are the remedy.
 - **Append-only events.** Triggers reject `UPDATE` and `DELETE` on `events`, and drop an insert that collides with an existing event, so `INSERT OR REPLACE` cannot rewrite one. `purge`, `reredact` and `gc` open a maintenance transaction that sets a guard row the triggers check, then merge the full-text index and empty the WAL so removed text does not linger on disk. The triggers catch accidents; a read-write connection can still drop them, so the query sandbox is the security boundary.
 - **Purge reach.** A resumed session copies its parent's events, and each event is stored once, under the oldest file. `purge` also deletes events from the purged session's archive that are stored under another session, names those sessions in `also_in_sessions`, and clears the session's `access` rows. Their own archive files still hold the shared text; purge them too if it must go. `gc` drops `access` rows older than the retention window.
 - **Query guards.** `query` opens a read-only connection in its own process, with an authorizer that allows only SELECT, reads, functions (minus extension and file functions), recursive CTEs and `PRAGMA data_version`. It stops after 2 seconds, refuses any value longer than 4,000,000 characters, clips each value before redaction, and returns at most 100 rows and 40,000 characters. Under `--as-of` it reads only through `v_events` and `v_sessions`; base tables and the FTS tables are denied, so use `sessions search --as-of` for full text.
@@ -52,12 +52,15 @@ Every verb prints JSON with `--json` and exits non-zero on failure. Every read v
 |------|--------------|---------|
 | `bin/ccgm-log` | `bin/ccgm-log` | The CLI |
 | `lib/*.py`, `lib/readers/*.py` | `lib/session_log/` | Store, ingest, readers, query guards, maintenance |
+| `lib/session_log_scrub.py` | `lib/session_log_scrub.py` | PII redaction and the JSONL line reader, shared with the dreaming miner |
 | `hooks/session-log-ingest.py` | `hooks/session-log-ingest.py` | SessionEnd ingest and the daily job |
 | `skills/session-log/SKILL.md` | `skills/session-log/SKILL.md` | When and how to search |
 | `settings.partial.json` | merged into `settings.json` | Hook registration |
-| `formats.json` | not installed | Event types each transcript format is known to contain (test canary) |
+| `formats.json` | `lib/session_log/formats.json` | Event types each transcript format is known to contain (format canary) |
 
-Redaction imports `transcript_miner.py` from the dreaming module: from the CCGM checkout, from `~/.claude/lib`, or from the clone the install manifest names.
+Depends on `hooks` for `hook_utils.redact_secrets`. If `hook_utils.py`, `session_log_scrub.py` or `formats.json` is missing, every verb prints one line naming it and exits 2.
+
+**Format canary.** Ingest records each event type, and each Codex `response_item` payload type, that `formats.json` does not list in the `unknown_formats` table: harness (`claude`, `codex` or `codex-payload`), type, first seen and count, never event text. `ccgm-doctor` reports an error naming each type while the table has rows. Add the types to `formats.json` (and a reader if they carry text); the next ingest clears the rows.
 
 ## Tests
 

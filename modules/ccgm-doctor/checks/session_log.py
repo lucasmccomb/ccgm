@@ -15,7 +15,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 NAME = "session_log"
-TABLES = ("sessions", "events", "events_fts", "events_code_fts", "ingest_state", "access")
+TABLES = ("sessions", "events", "events_fts", "events_code_fts", "ingest_state", "access",
+          "unknown_formats")
 TRIGGERS = ("events_no_update", "events_no_delete", "events_no_replace")
 STALE_DAYS = 3
 
@@ -41,8 +42,18 @@ def run(claude_dir: Path) -> list:
                                     "append-only. Rebuild: move log.db aside, run `ccgm-log ingest`"))
         row = con.execute("SELECT value FROM meta WHERE key='last_ingest'").fetchone() \
             if "meta" in names else None
+        # Format canary: ingest records types formats.json lacks, from real
+        # transcripts on this machine.
+        unknown = con.execute("SELECT harness, type, count FROM unknown_formats ORDER BY"
+                              " harness, type").fetchall() if "unknown_formats" in names else []
     finally:
         con.close()
+    if unknown:
+        seen = ", ".join(f"{h} {t} (x{n})" for h, t, n in unknown)
+        out.append(_finding("error", db, f"transcript types missing from session-log"
+                            f" formats.json: {seen}. Their events are not indexed; add them"
+                            " to formats.json (and a reader if they carry text); the next"
+                            " `ccgm-log ingest` clears them"))
     for path, want in ((db, 0o600), (store / "raw", 0o700)):
         if path.exists() and stat.S_IMODE(path.stat().st_mode) & 0o077:
             out.append(_finding("warn", path, f"readable by others; chmod {want:04o}"))

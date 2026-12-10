@@ -123,6 +123,13 @@ CREATE INDEX IF NOT EXISTS ingest_state_session ON ingest_state(session_id);
 
 CREATE TABLE IF NOT EXISTS access (ts TEXT, caller TEXT, kind TEXT, target TEXT);
 
+-- Format canary: event types (and Codex response_item payload types) that
+-- formats.json does not list. Type names and counts only, never event text.
+-- harness is claude, codex or codex-payload; ccgm-doctor fails on any row.
+CREATE TABLE IF NOT EXISTS unknown_formats (
+  harness TEXT NOT NULL, type TEXT NOT NULL, first_seen TEXT NOT NULL,
+  count INTEGER NOT NULL, PRIMARY KEY (harness, type));
+
 -- A row here exists only inside a maintenance transaction (purge, reredact,
 -- gc). The triggers below let UPDATE and DELETE on events through only then.
 CREATE TABLE IF NOT EXISTS maintenance_guard (token TEXT);

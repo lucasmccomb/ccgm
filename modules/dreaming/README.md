@@ -880,7 +880,8 @@ Schema, validated by both this module's `--self-check` and, in Epic 3,
 
 Every `excerpt` field has already been through `redact_secrets()` (17 secret
 token shapes, `hooks` module) and `redact_pii()` (email/phone/address, this
-module's own addition -- `hook_utils` has no PII coverage) and truncated to
+shared with session-log, which holds it in `session_log_scrub.py` --
+`hook_utils` has no PII coverage) and truncated to
 400 chars, redaction always applied *before* truncation so a boundary can
 never lop a redaction marker in half.
 
@@ -888,7 +889,8 @@ never lop a redaction marker in half.
 
 - `hook_utils.redact_secrets()` -- 17 vendor secret-token shapes (API keys,
   GitHub tokens, etc.), shared with `autoheal`.
-- `redact_pii()` (this module) -- email, phone, and street-address shapes.
+- `redact_pii()` (`session_log_scrub.py`, session-log module; the miner
+  re-exports it) -- email, phone, and street-address shapes.
   Transcripts are prose and routinely carry the operator's own PII;
   `redact_secrets()` alone does not cover that class.
 

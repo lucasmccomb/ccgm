@@ -10,7 +10,8 @@
   "dependencies": [
     "hooks",
     "self-improving",
-    "session-history"
+    "session-history",
+    "session-log"
   ],
   "files": {
     "skills/dreaming/SKILL.md": {

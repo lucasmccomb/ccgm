@@ -10,6 +10,7 @@ skipped. formats.json lists the types the format is known to contain.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from pathlib import Path
 
 import redact
@@ -58,12 +59,14 @@ def read(path: Path, start: int) -> dict:
             "proj_dir": (path.parent.parent.parent if parent else path.parent).name}
     events = []
     tool_names: dict[str, str] = {}
+    types: Counter = Counter()
     first_user_text = None
     end = start
     for _lineno, obj, line_start, line_end in redact.iter_jsonl(path, start):
         end = line_end
         if obj is None:
             continue
+        types[("claude", obj.get("type"))] += 1
         if sess["id"] is None and isinstance(obj.get("sessionId"), str):
             sess["id"] = obj["sessionId"]
         if obj.get("type") not in CONVERSATION_TYPES:
@@ -110,5 +113,5 @@ def read(path: Path, start: int) -> dict:
                                text, line_start))
     if sess["id"] is None:
         sess["id"] = path.stem
-    return {"session": sess, "events": events, "end": end,
+    return {"session": sess, "events": events, "end": end, "types": types,
             "first_user_text": first_user_text}

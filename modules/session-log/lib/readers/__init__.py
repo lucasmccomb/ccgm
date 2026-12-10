@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import json
+import re
 from pathlib import Path
 
 import redact
@@ -53,6 +55,43 @@ def _sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+_TYPE_RE = re.compile(r"[A-Za-z0-9_.:-]{1,64}")
+_FORMATS: dict | None = None
+
+
+def known_types() -> dict:
+    """harness label -> type names formats.json lists. Installed next to the
+    lib (lib/session_log/formats.json); in the repo, at the module root."""
+    global _FORMATS
+    if _FORMATS is None:
+        here = Path(__file__).resolve().parents[1]
+        for cand in (here / "formats.json", here.parent / "formats.json"):
+            if cand.is_file():
+                f = json.loads(cand.read_text())
+                _FORMATS = {"claude": set(f["claude"]["event_types"]),
+                            "codex": set(f["codex"]["event_types"]),
+                            "codex-payload": set(f["codex"]["payload_types"])}
+                break
+        else:
+            raise ImportError("session-log: cannot find formats.json; reinstall the"
+                              " session-log module")
+    return _FORMATS
+
+
+def unknown_types(types) -> list[tuple[str, str, int]]:
+    """(harness, type, count) for types formats.json does not list. A type
+    that is not a short name (not a string, or text-like) is recorded as
+    `<invalid>`, so no transcript text reaches the table."""
+    known = known_types()
+    out: dict = {}
+    for (harness, typ), n in types.items():
+        if isinstance(typ, str) and typ in known[harness]:
+            continue
+        name = typ if isinstance(typ, str) and _TYPE_RE.fullmatch(typ) else "<invalid>"
+        out[(harness, name)] = out.get((harness, name), 0) + n
+    return [(h, t, n) for (h, t), n in sorted(out.items())]
+
+
 def process_file(task: dict) -> dict:
     """Worker entry point. `task`: harness, path, start, patterns_path."""
     path = Path(task["path"])
@@ -62,6 +101,7 @@ def process_file(task: dict) -> dict:
     out = reader.read(path, start)
     out["path"] = str(path)
     out["start"] = start
+    out["unknown"] = unknown_types(out.pop("types"))
     out["internal"] = start == 0 and is_internal(out.get("first_user_text"))
     if out["internal"]:
         out["events"] = []

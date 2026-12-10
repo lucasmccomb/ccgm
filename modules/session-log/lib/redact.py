@@ -1,8 +1,8 @@
 """Redaction for the session log.
 
-Built-in patterns come from the dreaming module's transcript miner
-(`redact_secrets`, re-exported from hook_utils, then `redact_pii`), so the
-index and the miner scrub the same shapes. Owner-supplied patterns live in
+Built-in patterns: hooks' `hook_utils.redact_secrets`, then `redact_pii`
+from `session_log_scrub` (shared with the dreaming miner), so the index and
+the miner scrub the same shapes. Owner-supplied patterns live in
 `<store>/redact-patterns.json` as {"patterns": [{"name": ..., "regex": ...}]}.
 
 - Index text gets built-ins plus extras at ingest and again at reredact.
@@ -20,41 +20,25 @@ import re
 import sys
 from pathlib import Path
 
-
-def _miner_dirs() -> list[Path]:
-    """Places transcript_miner.py can live, most specific first.
-
-    1. The repo checkout this file sits in (repo runs and symlink installs).
-    2. An installed dreaming module (copy installs).
-    3. The CCGM clone the install manifest names (copy installs without the
-       dreaming module).
-    """
-    dirs = [Path(__file__).resolve().parents[2] / "dreaming" / "lib"]
-    claude = Path(os.path.expanduser("~/.claude"))
-    dirs.append(claude / "lib")
-    manifest = claude / ".ccgm-manifest.json"
-    try:
-        root = json.loads(manifest.read_text()).get("ccgmRoot")
-        if root:
-            dirs.append(Path(root) / "modules" / "dreaming" / "lib")
-    except (OSError, ValueError, AttributeError):
-        pass
-    return dirs
+_HERE = Path(__file__).resolve().parent
+# Repo: modules/session-log/lib and modules/hooks/lib. Installed:
+# ~/.claude/lib/session_log, whose parent ~/.claude/lib holds both files.
+_SEARCH = (_HERE, _HERE.parent, _HERE.parents[1] / "hooks" / "lib")
 
 
-def _import_miner():
-    for d in _miner_dirs():
-        if (d / "transcript_miner.py").is_file():
+def _import(name: str, module: str):
+    for d in _SEARCH:
+        if (d / f"{name}.py").is_file():
             if str(d) not in sys.path:
                 sys.path.insert(0, str(d))
-            return importlib.import_module("transcript_miner")
-    raise ImportError(
-        "session-log: cannot find transcript_miner.py (the redaction source) "
-        "in the CCGM checkout, ~/.claude/lib, or the manifest's ccgmRoot")
+            return importlib.import_module(name)
+    raise ImportError(f"session-log: cannot find {name}.py; install the {module} module"
+                      f" (bash start.sh --add {module})")
 
 
-_miner = _import_miner()
-iter_jsonl = _miner._iter_jsonl  # the miner's tolerant line reader
+_hook_utils = _import("hook_utils", "hooks")
+_scrub = _import("session_log_scrub", "session-log")
+iter_jsonl = _scrub.iter_jsonl
 
 
 # Keys whose values are secrets whatever the value looks like. Tool inputs
@@ -82,7 +66,7 @@ def redact_json_keys(obj):
 def builtin(text: str) -> str:
     if not text:
         return text
-    return _miner.redact_pii(_miner.redact_secrets(text))
+    return _scrub.redact_pii(_hook_utils.redact_secrets(text))
 
 
 class Redactor:

@@ -80,6 +80,17 @@ def _parent_state(con, path: Path):
     return row[0] if row else None
 
 
+def _clear_known_formats(con) -> None:
+    """Drop canary rows for types formats.json now lists (after an update)."""
+    import readers
+    known = readers.known_types()
+    with con:
+        for harness, typ in con.execute("SELECT harness, type FROM unknown_formats").fetchall():
+            if typ in known.get(harness, ()):
+                con.execute("DELETE FROM unknown_formats WHERE harness = ? AND type = ?",
+                            (harness, typ))
+
+
 def _apply(con, task: dict, res: dict, stats: dict) -> None:
     path = Path(res["path"])
     prior = task["prior"]
@@ -97,6 +108,11 @@ def _apply(con, task: dict, res: dict, stats: dict) -> None:
 
     con.execute("BEGIN IMMEDIATE")
     try:
+        for harness, typ, n in res.get("unknown", ()):
+            con.execute(
+                "INSERT INTO unknown_formats(harness, type, first_seen, count) VALUES (?,?,?,?)"
+                " ON CONFLICT(harness, type) DO UPDATE SET count = count + excluded.count",
+                (harness, typ, store.now_ts(), n))
         parent_skip = _parent_state(con, path) if sess.get("parent_id") else None
         if res["internal"] or parent_skip:
             record(sess["id"], res["internal"] and "internal" or parent_skip)
@@ -190,6 +206,7 @@ def ingest(home: Path | None = None) -> dict:
             return stats
         con = store.connect_rw()
         try:
+            _clear_known_formats(con)
             tasks = _plan(con, home)
             new_bytes = sum(t["size"] - t["start"] for t in tasks)
             if len(tasks) > 1 and new_bytes >= POOL_MIN_BYTES:
