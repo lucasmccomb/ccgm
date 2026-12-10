@@ -46,7 +46,9 @@ The agent has no network either. Setup, which runs before the agent, is the only
 
 The agent never commits. It leaves its edits in the worktree, and the daemon commits them after the checks pass. That commit runs outside the sandbox, with hooks off and a fixed `app-improve` author, and never stages `.env*` files or the job's copied env files.
 
-The agent can rewrite any file in its worktree, `.git` included. So the daemon records the worktree's real git dir when it creates the worktree, stored on the job as `git_dir` and `git_file`. Every daemon git call on a worktree passes `--git-dir` and `--work-tree` explicitly, with fsmonitor, hooks, system and global config off. Before a commit it checks that `.git` is still the same regular file; if not, the job fails with "worktree .git was tampered with". A staged env file or secret-looking file also fails the commit. Removal deletes the folder without running git in it.
+The agent can rewrite any file in its worktree, `.git` included. So the daemon records the worktree's real git dir when it creates the worktree, stored on the job as `git_dir` and `git_file`. Every daemon git call on a worktree passes `--git-dir` and `--work-tree` explicitly, with fsmonitor, hooks, system and global config off. Before a commit it checks that `.git` is still the same regular file; if not, the job fails with "worktree .git was tampered with".
+
+A `.git` anywhere else in the worktree also fails the job, since git would load a nested repo's config. A staged env file, secret-looking file or submodule entry fails the commit. Removal first kills the job's processes, then deletes the folder without running git in it or following symlinks.
 
 The agent's Edit deny rules match case exactly. The risk gate ignores case, so a change to `.Claude/settings.json` or `Package.JSON` still forces pr-review.
 

@@ -20,7 +20,11 @@ NO_HOOKS = [
     "-c", "core.untrackedCache=false",
 ]
 # Extra settings for git run against a job worktree the agent could write to.
-WORKTREE_SAFE = ["-c", "core.attributesFile=/dev/null"]
+WORKTREE_SAFE = [
+    "-c", "core.attributesFile=/dev/null",
+    "-c", "submodule.recurse=false",
+    "-c", "diff.ignoreSubmodules=all",
+]
 _GIT_ENV_DROP = ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
                  "GIT_OBJECT_DIRECTORY", "GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT")
 

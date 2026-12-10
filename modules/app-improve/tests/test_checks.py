@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from conftest import git
-from app_improve import checks
+from app_improve import checks, gitutil
 from app_improve.checks import SandboxError
 
 darwin_only = pytest.mark.skipif(sys.platform != "darwin", reason="sandbox-exec is macOS only")
@@ -386,6 +386,109 @@ def test_git_file_pointing_elsewhere_fails_closed(linked, tmp_path):
     with pytest.raises(checks.WorktreeTampered):
         checks.commit_worktree(w, "change")
     assert not marker.exists()
+
+
+def test_nested_git_dir_is_refused(linked, tmp_path):
+    _, wt, w = linked
+    marker = tmp_path / "pwned"
+    evil = evil_git_dir(tmp_path, marker)
+    shutil.copytree(evil, wt / "sub" / ".git")
+    (wt / "src" / "app.ts").write_text("new\n")
+    with pytest.raises(checks.WorktreeTampered, match="nested"):
+        checks.commit_worktree(w, "change")
+    assert not marker.exists()
+
+
+def test_nested_git_symlink_is_refused(linked, tmp_path):
+    _, wt, w = linked
+    marker = tmp_path / "pwned"
+    evil = evil_git_dir(tmp_path, marker)
+    (wt / "deep" / "er").mkdir(parents=True)
+    os.symlink(evil, wt / "deep" / "er" / ".git")
+    with pytest.raises(checks.WorktreeTampered, match="nested"):
+        checks.commit_worktree(w, "change")
+    assert not marker.exists()
+
+
+def test_nested_git_file_and_case_variant_are_refused(linked):
+    _, wt, w = linked
+    (wt / "a").mkdir()
+    (wt / "a" / ".git").write_text("gitdir: /elsewhere\n")
+    with pytest.raises(checks.WorktreeTampered):
+        checks.commit_worktree(w, "change")
+    (wt / "a" / ".git").unlink()
+    (wt / "node_modules" / "pkg" / ".GIT").mkdir(parents=True)
+    with pytest.raises(checks.WorktreeTampered):
+        checks.commit_worktree(w, "change")
+
+
+def test_unreadable_folder_fails_closed(linked):
+    _, wt, w = linked
+    (wt / "hidden").mkdir()
+    (wt / "hidden").chmod(0)
+    try:
+        with pytest.raises(checks.WorktreeTampered):
+            checks.commit_worktree(w, "change")
+    finally:
+        (wt / "hidden").chmod(0o700)
+
+
+def test_staged_gitlink_is_refused(linked):
+    _, wt, w = linked
+    (wt / "src" / "app.ts").write_text("new\n")
+    head = git(wt, "rev-parse", "HEAD")
+    # A gitlink entry can only come from the index; plant one the way a
+    # submodule add would, then make sure the commit refuses it.
+    (wt / "vendor" / "lib").mkdir(parents=True)
+    git(wt, "update-index", "--add", "--cacheinfo", f"160000,{head},vendor/lib")
+    with pytest.raises(checks.CommitRefused, match="vendor/lib"):
+        checks.commit_worktree(w, "change")
+    assert git(wt, "rev-parse", "HEAD") == head
+    assert git(wt, "diff", "--cached", "--name-only") == ""
+
+
+def test_worktree_git_disables_submodule_recursion():
+    assert "submodule.recurse=false" in gitutil.WORKTREE_SAFE
+    assert "diff.ignoreSubmodules=all" in gitutil.WORKTREE_SAFE
+
+
+def test_rmtree_is_symlink_safe_here():
+    assert shutil.rmtree.avoids_symlink_attacks
+
+
+def test_remove_keeps_symlink_target_outside_worktree(linked, tmp_path):
+    repo, wt, w = linked
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep.txt").write_text("keep")
+    outside.chmod(0o500)
+    os.symlink(outside, wt / "link")
+    (wt / "ro").mkdir()
+    (wt / "ro" / "f").write_text("x")
+    (wt / "ro").chmod(0o500)
+    try:
+        checks.remove_worktree(repo, w)
+        assert not wt.exists()
+        assert stat.S_IMODE(outside.stat().st_mode) == 0o500
+        assert (outside / "keep.txt").read_text() == "keep"
+    finally:
+        outside.chmod(0o700)
+
+
+def test_remove_refuses_without_symlink_safe_rmtree(linked, monkeypatch):
+    repo, wt, w = linked
+    monkeypatch.setattr(checks, "_rmtree_is_safe", lambda: False)
+    with pytest.raises(RuntimeError, match="symlink"):
+        checks.remove_worktree(repo, w)
+    assert wt.exists()
+
+
+def test_remove_kills_the_job_group_first(linked):
+    repo, wt, w = linked
+    proc = subprocess.Popen(["sleep", "60"], cwd=wt, start_new_session=True)
+    checks.remove_worktree(repo, w, pgid=proc.pid)
+    assert proc.wait(timeout=10) is not None
+    assert not wt.exists()
 
 
 def test_repo_config_fsmonitor_is_overridden(linked, tmp_path):

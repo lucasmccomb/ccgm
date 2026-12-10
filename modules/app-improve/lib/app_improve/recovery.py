@@ -30,16 +30,17 @@ def boot_time():
         return None
 
 
-def _remove(job, repo):
+def _remove(job, repo, pgid):
     """Delete the job's worktree without running git inside it (its `.git`
     may be agent-written). The prune target comes from the registry or from
     the gitdir recorded on the job, never from the worktree itself."""
     worktree = job.get("worktree")
-    if not worktree or not os.path.lexists(worktree):
-        return
-    if not checks._inside(worktree, checks.worktrees_root()):
-        return  # never delete a path the daemon did not create
-    checks.remove_worktree(repo or checks.repo_of_git_dir(job.get("git_dir")), worktree)
+    # Never delete a path the daemon did not create.
+    if worktree and os.path.lexists(worktree) and checks._inside(worktree, checks.worktrees_root()):
+        # remove_worktree kills the group before it deletes anything.
+        checks.remove_worktree(repo or checks.repo_of_git_dir(job.get("git_dir")), worktree, pgid=pgid)
+    elif pgid:
+        kill_group(pgid)
 
 
 def recover(store, repo_for_app, boot_time=boot_time):
@@ -51,13 +52,13 @@ def recover(store, repo_for_app, boot_time=boot_time):
     booted = boot_time() if callable(boot_time) else boot_time
     ids = []
     for job in store.non_terminal():
-        pgid = job.get("pgid")
         # A pgid recorded before the last boot may now name an unrelated process.
-        if pgid and (booted is None or job["updated_at"] >= booted):
-            kill_group(pgid)
+        pgid = job.get("pgid")
+        if pgid and not (booted is None or job["updated_at"] >= booted):
+            pgid = None
         try:
-            _remove(job, repo_for_app(job["app_id"]))
-        except (OSError, ValueError, gitutil.GitError):
+            _remove(job, repo_for_app(job["app_id"]), pgid)
+        except (OSError, ValueError, RuntimeError, gitutil.GitError):
             pass  # the state change below still happens; the worktree is reported by status
         store.transition(job["id"], "interrupted", error=f"daemon restarted while job was {job['state']}")
         ids.append(job["id"])

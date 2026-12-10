@@ -144,10 +144,31 @@ def _read_git_file(path):
 
 
 def verify_worktree(w):
-    """Raise WorktreeTampered unless the worktree's `.git` is exactly as recorded."""
+    """Raise WorktreeTampered unless the worktree's `.git` is exactly as
+    recorded and no other `.git` (a nested repo git would load config from)
+    exists anywhere below it."""
     st = os.lstat(w.path) if os.path.lexists(w.path) else None
     if st is None or not stat.S_ISDIR(st.st_mode) or _read_git_file(w.path) != w.git_file:
         raise WorktreeTampered("worktree .git was tampered with")
+    nested = _nested_git(w.path)
+    if nested:
+        raise WorktreeTampered(f"worktree .git was tampered with: nested .git at {nested}")
+
+
+def _nested_git(top):
+    """First `.git` entry (any type, any case) below `top` other than the
+    top-level file, or None. Symlinks are not followed; an unreadable folder
+    counts as a hit, since it could hide one."""
+    top = str(top)
+
+    def unreadable(err):
+        raise WorktreeTampered(f"worktree .git was tampered with: unreadable folder {err.filename}")
+
+    for root, dirs, files in os.walk(top, onerror=unreadable, followlinks=False):
+        for name in dirs + files:
+            if name.lower() == ".git" and not (root == top and name == ".git"):
+                return os.path.relpath(os.path.join(root, name), top)
+    return None
 
 
 def worktree_git(w, *args, check=True, input_text=None):
@@ -194,6 +215,25 @@ def forbidden_staged(staged, env_files):
             if p.lower() in env or any(risk.glob_match(pat, p) for pat in SECRET_FILE_PATTERNS)]
 
 
+GITLINK_MODE = "160000"
+
+
+def staged_gitlinks(w):
+    """Staged changes that add, change or remove a submodule (mode 160000).
+
+    `--ignore-submodules=none` overrides the diff.ignoreSubmodules=all that
+    worktree_git sets, so gitlinks always show here.
+    """
+    raw = worktree_git(w, "diff", "--cached", "--raw", "--no-renames", "--ignore-submodules=none", "-z").stdout
+    parts = raw.split("\0")
+    links = []
+    for meta, path in zip(parts[0::2], parts[1::2]):
+        fields = meta.lstrip(":").split()
+        if len(fields) >= 2 and GITLINK_MODE in fields[:2]:
+            links.append(path)
+    return links
+
+
 def commit_worktree(w, message, env_files=()):
     """Commit everything the agent left in the worktree, as the daemon.
 
@@ -209,9 +249,14 @@ def commit_worktree(w, message, env_files=()):
     """
     excludes = COMMIT_EXCLUDES + [f":(exclude,literal){p}" for p in env_files]
     worktree_git(w, "add", "-A", "--", ".", *excludes)
-    staged = [p for p in worktree_git(w, "diff", "--cached", "--name-only", "-z").stdout.split("\0") if p]
+    names = worktree_git(w, "diff", "--cached", "--name-only", "--ignore-submodules=none", "-z").stdout
+    staged = [p for p in names.split("\0") if p]
     if not staged:
         return None
+    links = staged_gitlinks(w)
+    if links:
+        worktree_git(w, "reset", "-q")
+        raise CommitRefused("refusing to commit submodule entries: " + ", ".join(links))
     bad = forbidden_staged(staged, env_files)
     if bad:
         worktree_git(w, "reset", "-q")
@@ -226,31 +271,70 @@ def _inside(child, parent):
     return child != parent and os.path.commonpath([child, parent]) == parent
 
 
-def remove_worktree(repo, path):
+def _rmtree_is_safe():
+    return shutil.rmtree.avoids_symlink_attacks
+
+
+def remove_worktree(repo, path, pgid=None):
     """Remove a job worktree (dirty or not, tampered or not). The branch is kept.
 
-    The directory is deleted without running git in it (its `.git` may be
-    agent-written); then `git worktree prune`, run against `repo` (the
-    checkout or its git dir), drops the stale admin entry.
+    Kills the job's process group first (`pgid`), so nothing is still
+    writing. The directory is then deleted without running git in it (its
+    `.git` may be agent-written) and without following symlinks: folders are
+    made writable through file descriptors, and removal needs a symlink-safe
+    rmtree or it is refused. Finally `git worktree prune`, run against `repo`
+    (the checkout or its git dir), drops the stale admin entry.
     """
     path = Path(getattr(path, "path", path))
     if not _inside(path, worktrees_root()):
         raise ValueError(f"refusing to remove {path}: not under {worktrees_root()}")
-    if os.path.lexists(path):
-        _make_writable(path)
+    if pgid:
+        kill_group(pgid)
+    if os.path.islink(path):
+        os.unlink(path)
+    elif os.path.lexists(path):
+        if not _rmtree_is_safe():
+            raise RuntimeError("refusing to remove a worktree: this platform's rmtree is not symlink-safe")
+        _make_dirs_writable(path)
         shutil.rmtree(path)
     if repo:
         gitutil.run(repo, "worktree", "prune", check=False)
 
 
-def _make_writable(path):
-    """Read-only folders (an agent can chmod them) would block rmtree."""
-    for root, dirs, _files in os.walk(path):
+def _chmod_dir(name, dir_fd):
+    """Make one entry writable if, and only if, it is a real directory."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=dir_fd)
+    except PermissionError:
+        # Mode 000: it cannot be opened. lchmod-style chmod never follows a
+        # symlink; where the platform lacks it, rmtree will report the folder.
+        st = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        if stat.S_ISDIR(st.st_mode) and os.chmod in os.supports_follow_symlinks:
+            os.chmod(name, 0o700, dir_fd=dir_fd, follow_symlinks=False)
+        return
+    except OSError:
+        return  # a symlink (O_NOFOLLOW) or not a directory: leave it alone
+    try:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            os.fchmod(fd, 0o700)
+    finally:
+        os.close(fd)
+
+
+def _make_dirs_writable(path):
+    """Read-only folders (an agent can chmod them) would block rmtree.
+
+    os.fwalk never follows symlinks, and each chmod goes through a file
+    descriptor checked as a directory, so no path outside the worktree changes.
+    """
+    top = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fchmod(top, 0o700)
+    finally:
+        os.close(top)
+    for _root, dirs, _files, root_fd in os.fwalk(str(path), follow_symlinks=False):
         for d in dirs:
-            p = os.path.join(root, d)
-            if not os.path.islink(p):
-                os.chmod(p, 0o700)
-    os.chmod(path, 0o700)
+            _chmod_dir(d, root_fd)
 
 
 def repo_of_git_dir(git_dir):
