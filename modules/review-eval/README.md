@@ -1,0 +1,130 @@
+# review-eval
+
+Grade a code reviewer against bugs that shipped. The eval set is a list of known-bug changes, each with a one-sentence answer key, plus clean control changes. The score is recall per pipeline stage and the false-positive rate on controls.
+
+One end-to-end number hides where recall is lost. A reviewer can find a bug in its raw findings and drop it in a later stage. Three recall numbers show which stage loses it.
+
+## Pieces
+
+| Piece | What it is |
+|-------|------------|
+| `ccgm-review-eval` | Deterministic CLI: `build`, `controls`, `run`, `judge`, `score`. Python standard library only. |
+| `skills/review-eval/SKILL.md` | The workflow, and the rules for drafting answer keys. |
+| `skills/review-eval/references/judge-prompt.md` | The prompt for the one latent step, judging a finding against a key. |
+
+## Flow
+
+```
+keys.json (human-approved)
+   |  ccgm-review-eval controls   add size-matched clean merges
+   v
+   |  ccgm-review-eval build      worktree per example, diff, answers.json, test lock
+   v
+   |  ccgm-review-eval run        reviewer per example, findings per stage, cost, time
+   v
+   |  ccgm-review-eval judge      LLM: does this finding locate the bug?
+   v
+   |  ccgm-review-eval score      recall per stage, control FP rate, cost table
+   v
+score.json + score.md
+```
+
+## Keys file
+
+JSON. YAML is not read, to avoid a dependency.
+
+```json
+{
+  "repo": "/path/to/repo",
+  "examples": [
+    {"id": "discount-fraction", "kind": "bug", "split": "tune", "fix": "37a4d63",
+     "key": "apply_discount multiplies by the raw percent instead of percent / 100.",
+     "files": ["src/cart.py"], "approved": true},
+    {"id": "ctl-discount-fraction", "kind": "control", "split": "tune", "commit": "2ef8de7"}
+  ]
+}
+```
+
+| Field | Rule |
+|-------|------|
+| `id` | Lowercase letters, digits, `.`, `_`, `-`. Unique. |
+| `kind` | `bug` or `control`. |
+| `split` | `tune` or `test`. Required. |
+| `buggy`, `revert`, `fix` | A bug names one. `buggy` is the commit that merged the bug. `revert` is a revert commit; its `This reverts commit` line names the buggy one. `fix` is a fix commit; the buggy commit is the one that wrote most of the lines the fix removed (`git blame` votes, shown in the manifest). |
+| `key` | One sentence, at most 400 characters. Describes the wrong behavior, not the fix. |
+| `files` | Paths where the bug lives. At least one must appear in the buggy diff. |
+| `approved` | Must be `true`. A human sets it. `build` refuses anything else. |
+| `commit` | Controls only. |
+
+The reviewer reviews the change `commit^1..commit`. The worktree sits at the buggy commit, so `HEAD` is the change under review.
+
+## Commands
+
+| Command | What it does |
+|---------|--------------|
+| `build --keys K --out DIR [--isolate]` | Writes `DIR/evalset.json`, `DIR/answers.json`, `DIR/examples/<id>/diff.patch`, and one worktree per example in `DIR-worktrees/`. Answer keys live only in `answers.json`. `--isolate` builds each example as a two-commit repo (`main` is the base tree, `change` is the head tree), so the reviewer cannot read the fix with `git log --all`. Without it the worktree shares the source repo's history. |
+| `controls --keys K --ref main --window-days 30 [--write]` | For each bug without a control, picks the unused first-parent commit closest in changed lines that has no later revert or fix within the window. |
+| `run --evalset DIR [--split tune] [--reviewer CMD] [--adapter ce-review]` | Runs the reviewer in each worktree, then maps its output to stages. |
+| `judge --run RUN [--judge-cmd CMD]` | Sends each candidate finding and its key to the judge. Resumes: judged items are skipped. |
+| `score --run RUN [--split all] [--min-severity P2]` | Writes `RUN/score.json` and `RUN/score.md`. Exits 1 while any candidate finding lacks a judgment. |
+
+Exit codes: 0 ok, 1 a check failed, 2 usage or input error.
+
+### Control selection
+
+A candidate qualifies when its window is fully observed (its date plus the window is not after the newest commit), no commit in the window names it in a `This reverts commit` line, none mentions its short SHA or PR number in a fix or revert message, and no fix or revert commit in the window touches one of its files. A fix or revert commit is never a control. This is a heuristic on commit messages: a bug fixed under a message with no "fix" word counts as clean.
+
+### The test split is fixed
+
+`build` hashes the test-split examples (id, commit, key, files). Once an eval set has test examples, a later `build` whose hash differs exits 1. Tune examples can change. Run `controls` before the first `build`, because a new test control changes the hash. To change the test split, build into a new directory.
+
+## Reviewer command and stages
+
+`--reviewer` is a command template. Fields: `{worktree}`, `{base}`, `{head}`, `{id}`, `{out}`, `{diff}`. The command runs with the worktree as its working directory. The default runs ce-review headless:
+
+```
+claude -p "/ce-review mode:headless base:{base} head:{head}" --output-format json --permission-mode bypassPermissions
+```
+
+`bypassPermissions` fits a throwaway worktree on a runner. Replace it for anything else.
+
+Cost and reviewer time come from the `total_cost_usd` and `duration_ms` fields of `claude -p --output-format json`. A reviewer that prints no such JSON gets `null` cost; wall time is always recorded.
+
+### Stage mapping
+
+| Stage | Meaning | `ce-review` adapter source |
+|-------|---------|----------------------------|
+| `raw` | Every finding the reviewers produced, before merge, dedupe and the confidence gate | Union of `.context/ce-review/reviewers/*/*.json` in the worktree |
+| `verified` | Findings that survived a verification pass | Envelope findings whose `verified` field is `true`. Unavailable when the envelope has no `verified` field on any finding |
+| `final` | The output the user receives | Envelope `findings` plus `adversarial`, from the newest `.context/ce-review/*.json` |
+
+ce-review has no separate verification pass at the time of writing, so `verified` reports as unavailable for it. A stage shows `n/a` in the table, never `0%`. When ce-review adds a per-finding `verified` field, the mapping picks it up with no code change.
+
+`--adapter files` is for any other reviewer. The command writes `{out}/raw.json`, `{out}/verified.json` and `{out}/final.json`, any subset. Each file is an array of findings, or `{"findings": [...]}`. A finding has `file`, and optionally `line`, `severity` (P0 to P3), `title`, `detail`.
+
+A run that exits non-zero or times out marks all its stages `failed`. Failed bug examples count as misses in recall. Failed controls are left out of the false-positive rate. Both are listed under the table.
+
+## What counts as a match
+
+A finding counts only when both hold:
+
+1. Its file overlaps a key file (path equality or a path-suffix match).
+2. The judge answers `match` for the finding against the one-sentence key. `references/judge-prompt.md` holds the prompt. Same file alone is not a match.
+
+Judging is the only latent step. Judgments are stored in `RUN/judgments.json` with the judge's one-line reason, so a human can audit them. A judge that returns no parseable verdict records `error` and `score` treats the finding as unjudged.
+
+## Metrics
+
+| Metric | Definition |
+|--------|------------|
+| Recall, per stage | Bug examples with at least one matching finding at that stage, divided by bug examples where the stage is available |
+| Control FP rate, per stage | Control examples with at least one finding at that stage, divided by controls that ran. `--min-severity` drops weaker findings first |
+| Mean findings per control | Average finding count per control |
+| Cost and time | Per kind: example count, mean and total seconds, mean and total USD |
+
+## Limits
+
+- The worktree is not a sandbox. A reviewer can read `../` paths. Keep the eval directory out of the reviewer's reach if that matters; the judge, not the reviewer, sees the keys.
+- Controls are clean by commit-message heuristic. A hidden bug in a control shows up as a false positive.
+- A full run on a real repo is not part of this module's tests. The tests cover the builder, controls, adapters and scorer math on fixtures.
+- Tracking outcomes over time (reverted merges, rejected changes) is not built. `score.json` per run is the unit to compare.

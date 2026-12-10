@@ -23,7 +23,7 @@ Modular configuration system for [Claude Code](https://docs.anthropic.com/en/doc
 
 ## What is CCGM?
 
-CCGM is a curated collection of <!-- ccgm:generated module-count -->85<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
+CCGM is a curated collection of <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> configuration modules for Claude Code. Instead of hand-crafting rules, hooks, commands, and permissions from scratch, you pick modules and install them with a single command.
 
 Each module is self-contained with its own README, so you can also [copy individual files manually](#manual-installation) without the installer.
 
@@ -134,7 +134,7 @@ For a quick install with a preset:
 | **standard** | 16 modules | Most individual developers. The recommended starting point. |
 | **team** | 22 modules | Teams with shared repositories who want consistent practices across contributors. |
 | **cloud-agent** | 56 modules | Running CCGM on headless cloud VMs that dispatch parallel agents to work on GitHub issues. |
-| **full** | 81 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |
+| **full** | 82 modules | Power users who want the complete CCGM experience, including multi-agent coordination, brand research, and tech-specific guides. |
 <!-- /ccgm:generated readme-presets -->
 
 ### Other install options
@@ -238,6 +238,7 @@ The marketplace catalog (`.claude-plugin/marketplace.json`) and per-module `plug
 | **relevance-injection** [BETA] | workflow | `/rules-scope` | Opt-in, backward-compatible relevance-scoped rule injection plus a tiered always-on safety core. | hooks |
 | **remote-server** | workflow | `/onremote` | SSH access to a remote server. | - |
 | **research** | commands | `/research` | /research - multi-channel research using parallel agents with WebSearch, WebFetch, GitHub, and Reddit. | - |
+| **review-eval** | workflow | `/review-eval` | Grade a code reviewer against known-bug changes. | - |
 | **rule-authoring** | patterns | `/pressure-test` | Discipline for writing rules that hold up under pressure. | - |
 | **self-improving** | workflow | `/consolidate`, `/learnings-store`, `/reflect`, `/retro` | Meta-learning system with a structured JSONL learnings store (confidence decay, staleness, prompt-injection-filtered), automated reflection triggers, and hooks that fire at key moments (PR merge… | - |
 | **session-history** | workflow | `/recall` | Cross-platform session historian agent and the /recall command. | session-log |
@@ -371,8 +372,8 @@ The `docs/` directory contains comprehensive documentation:
 |----------|-------------|
 | [Getting Started](docs/getting-started.md) | Installation walkthrough, first session, prerequisites |
 | [Install via Agent](docs/install-via-agent.md) | Per-preset paste-blocks and how to dry-run them safely |
-| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->85<!-- /ccgm:generated module-count --> modules |
-| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->108<!-- /ccgm:generated command-count --> slash commands and skills |
+| [Module Catalog](docs/modules.md) | Detailed reference for all <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> modules |
+| [Commands Reference](docs/commands.md) | All <!-- ccgm:generated command-count -->109<!-- /ccgm:generated command-count --> slash commands and skills |
 | [Hooks Reference](docs/hooks.md) | All <!-- ccgm:generated hook-count -->40<!-- /ccgm:generated hook-count --> hooks explained - what they do and when they fire |
 | [Presets](docs/presets.md) | Preset breakdowns and recommendations |
 | [Installer](docs/installer.md) | How the installer works, updating, uninstalling |
