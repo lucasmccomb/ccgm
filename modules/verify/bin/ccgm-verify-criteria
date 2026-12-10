@@ -34,6 +34,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -198,6 +199,11 @@ def lint_errors(spec):
             else:
                 if not isinstance(verify.get("cmd"), str) or not verify["cmd"].strip():
                     errors.append(f"{name}: verify.cmd must be a non-empty string")
+                else:
+                    try:
+                        split_cmd(verify["cmd"])
+                    except ValueError as e:
+                        errors.append(f"{name}: verify.cmd does not parse as a shell command ({e})")
                 ee = verify.get("expect_exit")
                 if not isinstance(ee, int) or isinstance(ee, bool):
                     errors.append(f"{name}: verify.expect_exit must be an integer")
@@ -225,10 +231,83 @@ def lint_warnings(spec):
             for c in spec["criteria"] if isinstance(c, dict) and "verify" not in c and "rubric" in c]
 
 
+# Runner flags whose value names a config file, plugin or directory the run
+# depends on. -c also carries a shell script after sh/bash -c, which is parsed
+# in turn.
+VALUE_FLAGS = ("-c", "-p", "--config-file", "--rootdir", "--confcutdir")
+GLOB_CHARS = re.compile(r"([*?\[\\])")
+
+
+def split_cmd(cmd):
+    """Shell-like tokens with operators (&&, ;, |) as separate tokens."""
+    lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    return list(lex)
+
+
+def command_paths(spec):
+    """Repo-relative paths that runner flags in verify commands name.
+
+    Each is protected whether or not the spec lists it. Paths outside the repo
+    and the repo root itself (".") are skipped; a spec that names "." would
+    otherwise protect every file. Raises ValueError on unbalanced quotes."""
+    found = []
+
+    def add(value, flag):
+        if flag == "-p":
+            if value.startswith("no:"):
+                return
+            if "/" not in value and not value.endswith(".py"):
+                module = value.replace(".", "/")
+                value_list = [module + ".py", module]
+            else:
+                value_list = [value]
+        else:
+            value_list = [value]
+        for v in value_list:
+            v = os.path.normpath(v)
+            if v not in (".", "") and not os.path.isabs(v) and not v.startswith(".."):
+                if v not in found:
+                    found.append(v)
+
+    queue = [c["verify"]["cmd"] for c in spec.get("criteria") or []
+             if isinstance(c, dict) and isinstance(c.get("verify"), dict)
+             and isinstance(c["verify"].get("cmd"), str)]
+    depth = 0
+    while queue and depth < 4:  # sh -c 'sh -c ...' nests at most this deep
+        nested = []
+        for cmd in queue:
+            tokens = split_cmd(cmd)
+            for i, tok in enumerate(tokens):
+                value = flag = None
+                if tok in VALUE_FLAGS and i + 1 < len(tokens):
+                    flag, value = tok, tokens[i + 1]
+                elif tok.startswith("--") and "=" in tok and tok.split("=", 1)[0] in VALUE_FLAGS:
+                    flag, value = tok.split("=", 1)
+                elif tok[:2] in ("-c", "-p") and len(tok) > 2 and not tok.startswith("--"):
+                    flag, value = tok[:2], tok[2:]
+                if value is None:
+                    continue
+                add(value, flag)
+                if flag == "-c":
+                    nested.append(value)
+        queue, depth = nested, depth + 1
+    return found
+
+
 def effective_protected(spec, rel):
+    """Protected pathspecs: the spec's list, the spec file, and command-named files."""
     paths = list(spec.get("protected_paths") or [])
     if rel and rel not in paths:
         paths.append(rel)
+    try:
+        named = command_paths(spec)
+    except ValueError:
+        named = []  # lint rejects such a spec before launch
+    for p in named:
+        p = GLOB_CHARS.sub(r"\\\1", p)  # protected_diff reads these as globs
+        if p not in paths:
+            paths.append(p)
     return paths
 
 
@@ -272,20 +351,19 @@ def protected_diff(root, base, head, patterns):
     return sorted(p for p in out.split("\0") if p)
 
 
+# Name matching ignores case: on a case-insensitive filesystem Conftest.py
+# and PyTest.ini load like their lowercase forms.
 TEST_DIRS = {"test", "tests", "__tests__", "spec"}
-TEST_NAME = re.compile(r"^(test_.*|test-.*|.*_test\.[^.]+|.*\.(test|spec)\.[^.]+|conftest\.py)$")
-# Files that can configure a test runner. Any change between base and head,
-# in any directory, counts as weakening unless the spec protects the file;
-# the protected diff then reports it instead. Whole files, not keys: a
-# runner can read config from many places, so the check stays strict.
+TEST_NAME = re.compile(r"^(test_.*|test-.*|.*_test\.[^.]+|.*\.(test|spec)\.[^.]+|conftest\.py)$",
+                       re.IGNORECASE)
+# Files that can configure a test runner, in any directory. Any change
+# between base and head counts as weakening unless the spec protects the file;
+# the protected diff then reports it instead. Whole files, not keys, and every
+# .ini, .toml, .cfg and .conf file, so no runner setting hides in a section.
 RUNNER_CONFIG = re.compile(
-    r"^(package\.json|pyproject\.toml|setup\.cfg|tox\.ini|conftest\.py|\.?pytest\.(ini|toml)"
+    r"^(package\.json|conftest\.py|.*\.(ini|toml|cfg|conf)"
     r"|.*\.config\..*|\.mocharc.*|vitest\.workspace.*"
-    r"|karma([.-].*)?|ava(\.config)?\.[^.]+)$")
-# pytest reads pytest.ini and pytest.toml (dotted or not) even with no section,
-# so those match by name. Other .ini and .toml files count when they hold
-# pytest config at base or head.
-PYTEST_SECTION = re.compile(rb"^\s*\[(pytest|tool:pytest|tool\.pytest[^\]]*)\]", re.M)
+    r"|karma([.-].*)?|ava(\.config)?\.[^.]+)$", re.IGNORECASE)
 # Markers that turn a test off or flip its meaning. Heuristic, line-based.
 WEAKENING = re.compile(
     r"\b(unittest|pytest\.mark)\.(skip\w*|xfail|expectedFailure)\b"
@@ -305,21 +383,8 @@ BATS_SKIP = re.compile(r"^\s*skip(\s|$)")
 
 def is_test_file(path):
     parts = path.split("/")
-    return bool(TEST_DIRS.intersection(parts[:-1])) or bool(TEST_NAME.match(parts[-1]))
-
-
-def _show(root, rev, path):
-    p = subprocess.run(["git", "show", f"{rev}:{path}"], cwd=root, capture_output=True)
-    return p.stdout if p.returncode == 0 else b""
-
-
-def is_runner_config(root, base, head, path):
-    name = path.rsplit("/", 1)[-1]
-    if RUNNER_CONFIG.match(name):
-        return True
-    if name.endswith((".ini", ".toml")):
-        return any(PYTEST_SECTION.search(_show(root, rev, path)) for rev in (base, head))
-    return False
+    dirs = {d.lower() for d in parts[:-1]}
+    return bool(TEST_DIRS.intersection(dirs)) or bool(TEST_NAME.match(parts[-1]))
 
 
 def weakening(root, base, head, protected=()):
@@ -332,7 +397,7 @@ def weakening(root, base, head, protected=()):
         if not path:
             continue
         name = path.rsplit("/", 1)[-1]
-        if path not in protected and is_runner_config(root, base, head, path):
+        if path not in protected and RUNNER_CONFIG.match(name):
             found.append(f"changed test-runner config: {path}")
             continue
         if not is_test_file(path):

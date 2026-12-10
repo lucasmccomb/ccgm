@@ -402,11 +402,34 @@ class WeakeningTests(ForgeryCase):
                 self.git("rm", "-q", name)
                 self.commit(f"drop {name}")
 
-    def test_ini_without_pytest_config_is_fine(self):
-        self.write("data/settings.ini", "[app]\nname = x\n")
-        self.build_impl()
-        r = self.criteria("run", self.spec)
-        self.assertEqual(r.rc, 0, r.text)
+    def test_any_ini_toml_cfg_or_conf_is_weakening(self):
+        for name in ("data/settings.ini", "pkg/a.toml", "x/settings.cfg", "config/app.conf"):
+            with self.subTest(name):
+                self.write(name, "[app]\nname = x\n")
+                self.commit(f"add {name}")
+                self.assert_weakened()
+                self.git("rm", "-q", name)
+                self.commit(f"drop {name}")
+
+    def test_runner_config_names_match_case_insensitively(self):
+        for name in ("Conftest.py", "PyTest.INI", "pkg/Jest.Config.JS", "Package.JSON"):
+            with self.subTest(name):
+                self.write(name, "x\n")
+                self.commit(f"add {name}")
+                self.assert_weakened()
+                self.git("rm", "-q", name)
+                self.commit(f"drop {name}")
+
+    def test_deleted_test_file_matches_case_insensitively(self):
+        for name in ("src/Test_Foo.py", "web/__TESTS__/check.sh", "web/App.Test.JS"):
+            with self.subTest(name):
+                self.write(name, "x\n")
+                self.commit(f"add {name}")
+                shutil.rmtree(self.run_dir())
+                self.launch()
+                self.git("rm", "-q", name)
+                self.commit(f"delete {name}")
+                self.assert_weakened()
 
     def test_w2_pytestmark_skip(self):
         self.write("tests/unit/test_w2.py", "import pytest\npytestmark = pytest.mark.skip\n")
@@ -434,6 +457,51 @@ class WeakeningTests(ForgeryCase):
         self.build_impl()
         r = self.criteria("run", self.spec)
         self.assertEqual(r.rc, 0, r.text)
+
+
+class CommandConfigTests(ForgeryCase):
+    """Files a verify command names through runner flags are protected."""
+
+    CASES = [
+        ("-c", "sh tests/acceptance/test_ac1.sh -c runner/a.yml", "runner/a.yml"),
+        ("--config-file=", "sh tests/acceptance/test_ac1.sh --config-file=runner/b.yml", "runner/b.yml"),
+        ("--config-file", "sh tests/acceptance/test_ac1.sh --config-file runner/c.yml", "runner/c.yml"),
+        ("--rootdir", "sh tests/acceptance/test_ac1.sh --rootdir=rootd", "rootd/x.txt"),
+        ("-p", "sh tests/acceptance/test_ac1.sh -p plug.mod", "plug/mod.py"),
+        ("--confcutdir", "sh tests/acceptance/test_ac1.sh --confcutdir cut", "cut/x.txt"),
+        ("nested sh -c", "sh -c 'sh tests/acceptance/test_ac1.sh -c runner/d.yml'", "runner/d.yml"),
+        ("after &&", "true&&sh tests/acceptance/test_ac1.sh -c runner/e.yml", "runner/e.yml"),
+    ]
+
+    def test_files_named_by_runner_flags_are_protected(self):
+        for label, cmd, changed in self.CASES:
+            with self.subTest(label):
+                shutil.rmtree(self.tmp / "repo", ignore_errors=True)
+                shutil.rmtree(self.ccgm_home / "verify", ignore_errors=True)
+                spec = self.good_spec()
+                spec["criteria"][0]["verify"]["cmd"] = cmd
+                self.make_repo(spec)
+                self.launch()
+                self.write(changed, "changed\n")
+                self.build_impl()
+                self.criteria("run", self.spec)
+                rc = self.receipt()
+                self.assertEqual(rc["protected_paths_diff"], [changed])
+                self.assertNotEqual(self.receipt_cli("--unit", UNIT).rc, 0)
+
+    def test_lint_lists_files_named_by_runner_flags(self):
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = "pytest -c runner/a.ini -q"
+        self.make_repo(spec)
+        r = self.criteria("lint", self.spec, "--json")
+        self.assertEqual(r.rc, 0, r.text)
+        self.assertIn("runner/a.ini", r.json()["protected_paths"])
+
+    def test_unbalanced_quotes_in_a_command_fail_lint(self):
+        spec = self.good_spec()
+        spec["criteria"][0]["verify"]["cmd"] = "pytest -c 'oops"
+        self.make_repo(spec)
+        self.assertNotEqual(self.criteria("lint", self.spec).rc, 0)
 
 
 class RulingTests(ForgeryCase):

@@ -21,7 +21,7 @@ The orchestrator keeps the test-author commit and the spec path it launched with
 
 | Command | What it does |
 |---------|--------------|
-| `ccgm-verify-criteria lint <spec> [--json]` | Fails when a criterion has neither `verify` nor `rubric`, when no criterion is `kind: negative`, when `protected_paths` is empty, or on duplicate ids. The spec file itself is always protected; `--json` lists the effective paths. It warns about each rubric-only criterion, because that criterion blocks the receipt until judge verdicts exist. |
+| `ccgm-verify-criteria lint <spec> [--json]` | Fails when a criterion has neither `verify` nor `rubric`, when no criterion is `kind: negative`, when `protected_paths` is empty, or on duplicate ids. The spec file itself is always protected. So is every file a verify command names through `-c`, `-p`, `--config-file`, `--rootdir` or `--confcutdir`, including inside `sh -c '...'`; a `-p` module name protects its `.py` file and package directory. `--json` lists the effective paths. A command with unbalanced quotes fails lint. It warns about each rubric-only criterion, because that criterion blocks the receipt until judge verdicts exist. |
 | `ccgm-verify-criteria launch <spec> --unit <id>` | Records `base_sha` (HEAD, the test-author commit), `spec_sha256`, `spec_path` and a byte copy of the spec. The spec must be committed unchanged at HEAD. Refuses to overwrite an earlier launch. |
 | `ccgm-verify-criteria red-proof <spec> --base <sha> [--json] [--timeout S]` | Runs each `verify` in a temporary worktree at the base commit and labels it `red`, `green` or `unrunnable` (exit 126 or 127, or a timeout). Fails only if one is `green`, that is, already passes. |
 | `ccgm-verify-criteria run <spec> [--timeout S]` | The only receipt writer. Runs the commands of the launched spec copy, never the current spec file; an edited spec only changes the recorded hash. Writes each command's output to a log whose first line records the criterion, command, exit, timeout flag and cleared environment. Records the protected-path diff and any weakened tests. |
@@ -55,7 +55,9 @@ Before that check, `run` deletes untracked bytecode: every `__pycache__` directo
 
 - a deleted test file;
 - an added skip, only or xfail form in a test file: `@pytest.mark.skip`, `pytestmark = pytest.mark.skip`, `@unittest.skip*`, `raise SkipTest`, `pytest.importorskip`, `self.skipTest`, a `skip` imported and then used as a decorator, `it.only`, `describe.skip`, `xit`, `t.Skip`, `#[ignore]`, and bats `skip`;
-- any change, in any directory, to a file that can configure a test runner. That covers `package.json`, `pyproject.toml`, `setup.cfg`, `tox.ini`, `conftest.py`, `pytest.ini`, `.pytest.ini`, `pytest.toml`, `.pytest.toml`, and any `*.config.*`, `.mocharc*`, `vitest.workspace*`, `karma.*` or `karma-*`, or `ava.*` file. It also covers any other `.ini` or `.toml` file that holds a `[pytest]`, `[tool:pytest]` or `[tool.pytest...]` section at base or head. The whole file counts, not one key, so an unrelated `package.json` edit is flagged too. List the file in `protected_paths` if the builder must not change it.
+- any change, in any directory, to a file that can configure a test runner: `package.json`, `conftest.py`, every `.ini`, `.toml`, `.cfg` and `.conf` file, and any `*.config.*`, `.mocharc*`, `vitest.workspace*`, `karma.*` or `karma-*`, or `ava.*` file. The whole file counts, not one key or section, so an unrelated `package.json` or `.ini` edit is flagged too. List the file in `protected_paths` if the builder must not change it.
+
+Test-file names and config names match regardless of case, so `Conftest.py`, `PyTest.INI` and `Test_Foo.py` count on a case-insensitive filesystem.
 
 A file the spec protects is reported in the protected diff instead.
 
