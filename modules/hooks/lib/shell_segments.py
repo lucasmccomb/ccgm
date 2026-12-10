@@ -905,7 +905,7 @@ def _literal_args_ok(argv: list) -> bool:
 
 
 _MESSAGE_OPTS = {
-    "git": (("-m", "--message"), ("--message=", "-m")),
+    "git": (("-m", "--message", "--trailer"), ("--message=", "-m", "--trailer=")),
     "gh": (("-t", "--title", "-b", "--body"), ("--title=", "--body=", "-t", "-b")),
 }
 
@@ -914,7 +914,7 @@ def _quoted_ok(words: list) -> bool:
     """False when the segment has a quoted argument, unless the command is on
     the allowlist: a data reader under its option rules, `echo`/`printf`
     with no redirection but to a plain file, grep or find taking a quoted
-    literal pattern (_literal_args_ok), the message of
+    literal pattern (_literal_args_ok), the message or trailer of
     `git [-C dir] commit`, or the title or body of `gh pr|issue
     create|edit|comment`."""
     if not any(word.quoted for word in words):

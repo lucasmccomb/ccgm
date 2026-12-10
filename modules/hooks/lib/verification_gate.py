@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 import time
 
@@ -44,9 +45,9 @@ _TEST_RES = [re.compile(_ASSIGN + p) for p in (
 _COMMAND_TAG = re.compile(r"<command-name>/?([\w:.-]+)</command-name>")
 _VERIFIED_LINE = re.compile(r"(?mi)^[ \t]*Verified[ \t]*:")
 _UNVERIFIED_LINE = re.compile(r"(?mi)^[ \t]*Unverified[ \t]*:[ \t]*\S")
-_COMMIT_WORD = re.compile(
-    r"\bgit\b(?:\s+(?:-C\s+\S+|-c\s+\S+|--[\w-]+(?:=\S+)?))*\s+commit\b"
-)
+_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=")
+# git global options that take their value in the next word when written without `=`.
+_GLOBAL_WITH_VALUE = frozenset({"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"})
 
 
 def home_dir() -> str:
@@ -67,8 +68,73 @@ def is_test_segment(segment: str) -> bool:
     return any(r.match(text) for r in _TEST_RES)
 
 
+def _words(segment: str):
+    """Yield (text, end) for each shell word of `segment`: quotes and
+    backslashes are removed from text, end is the offset just past the word.
+    Raises ValueError on an unterminated quote."""
+    i, n = 0, len(segment)
+    while i < n:
+        if segment[i].isspace():
+            i += 1
+            continue
+        out = []
+        while i < n and not segment[i].isspace():
+            c = segment[i]
+            if c == "'":
+                j = segment.find("'", i + 1)
+                if j < 0:
+                    raise ValueError("unterminated quote")
+                out.append(segment[i + 1:j])
+                i = j + 1
+            elif c == '"':
+                i += 1
+                while i < n and segment[i] != '"':
+                    if segment[i] == "\\" and i + 1 < n:
+                        i += 1
+                    out.append(segment[i])
+                    i += 1
+                if i >= n:
+                    raise ValueError("unterminated quote")
+                i += 1
+            elif c == "\\" and i + 1 < n:
+                out.append(segment[i + 1])
+                i += 2
+            else:
+                out.append(c)
+                i += 1
+        yield "".join(out), i
+
+
+def commit_end(segment: str) -> int | None:
+    """Offset just past the `commit` word when the segment IS a git commit:
+    optional `VAR=value` words and `command`/`env`, then `git`, then only
+    global options, then `commit`. None otherwise (also on a quoting error),
+    so `echo "git commit"`, `gh ... --body "git commit"` and `git commit-tree`
+    never match."""
+    try:
+        state, skip = "pre", False
+        for text, end in _words(segment):
+            if skip:
+                skip = False
+            elif state == "pre":
+                if _ASSIGNMENT.match(text) or text in ("command", "env"):
+                    continue
+                if text != "git" and not text.endswith("/git"):
+                    return None
+                state = "opts"
+            elif text == "commit":
+                return end
+            elif text in _GLOBAL_WITH_VALUE:
+                skip = True
+            elif not text.startswith("-"):
+                return None
+        return None
+    except ValueError:
+        return None
+
+
 def is_commit_segment(segment: str) -> bool:
-    return bool(_COMMIT_WORD.search(segment))
+    return commit_end(segment) is not None
 
 
 def _kind_of_skill(name: str) -> str | None:
@@ -159,15 +225,44 @@ def has_unverified_reason(texts: list[str]) -> bool:
     return any(_UNVERIFIED_LINE.search(t) for t in texts)
 
 
+def argv_gains_only_trailer(segment: str, rewritten: str, end: int, value: str) -> bool:
+    """True when `rewritten` tokenizes (shlex) as `segment`'s argv with exactly
+    `--trailer` and `Verified: <value>` inserted right after the commit word
+    that ends at offset `end`. A segment shlex cannot read (a heredoc body
+    with an apostrophe) is checked on the prefix up to `commit` instead; the
+    text after it is unchanged by construction."""
+    inserted = ["--trailer", f"Verified: {value}"]
+    cut = end + len(rewritten) - len(segment)  # end of the inserted text
+    if rewritten[:end] != segment[:end] or rewritten[cut:] != segment[end:]:
+        return False
+    try:
+        head = shlex.split(segment[:end])
+        if shlex.split(rewritten[:cut]) != head + inserted:
+            return False
+    except ValueError:
+        return False
+    try:
+        original = shlex.split(segment)
+    except ValueError:
+        return True
+    try:
+        return shlex.split(rewritten) == original[:len(head)] + inserted + original[len(head):]
+    except ValueError:
+        return False
+
+
 def insert_trailer(command: str, segment: str, value: str) -> str | None:
     """`command` with `--trailer "Verified: value"` placed right after the
-    `commit` word of `segment`; None when the segment is not found exactly once."""
+    `commit` word of `segment`; None when the segment is not found exactly
+    once or the rewrite would change the argv in any other way."""
     if command.count(segment) != 1:
         return None
-    m = _COMMIT_WORD.search(segment)
-    if not m:
+    end = commit_end(segment)
+    if end is None:
         return None
-    new = segment[: m.end()] + f' --trailer "Verified: {value}"' + segment[m.end():]
+    new = segment[:end] + f' --trailer "Verified: {value}"' + segment[end:]
+    if not argv_gains_only_trailer(segment, new, end, value):
+        return None
     return command.replace(segment, new, 1)
 
 

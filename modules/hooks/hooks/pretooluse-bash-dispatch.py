@@ -73,7 +73,8 @@ def build_manifest() -> "hd.Manifest":
     m.add(hd.Check(60, "migration_timestamp", bash_only, checks.migration_timestamp_check,
                    runs_in_bypass=True, short_circuit=False, per_segment=False))
     m.add(hd.Check(65, "verification_gate", bash_only, checks.verification_gate_check,
-                   runs_in_bypass=True, short_circuit=False, per_segment=False))
+                   runs_in_bypass=True, short_circuit=False, per_segment=False,
+                   rewrites=True))
     m.add(hd.Check(70, "force_push_main", bash_only, checks.force_push_main_check,
                    runs_in_bypass=True, short_circuit=False))
     m.add(hd.Check(80, "careful", bash_only, checks.careful_check,
