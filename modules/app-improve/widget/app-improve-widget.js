@@ -115,6 +115,26 @@ export function cssSelector(el) {
   return parts.join(' > ');
 }
 
+const isMac = (platform) => /mac/i.test(String(platform || ''));
+
+// Cmd+Shift+I on macOS; Ctrl+Alt+I elsewhere, because Ctrl+Shift+I opens
+// DevTools there and the widget must never swallow it. Matching by code too
+// keeps Ctrl+Alt+I working on layouts where it types another character.
+export function isHotkey(event, platform) {
+  const isI = event.code === 'KeyI' || String(event.key).toLowerCase() === 'i';
+  if (!isI) return false;
+  if (isMac(platform)) return event.metaKey && event.shiftKey && !event.altKey && !event.ctrlKey;
+  return event.ctrlKey && event.altKey && !event.shiftKey && !event.metaKey;
+}
+
+export function hotkeyLabel(platform) {
+  return isMac(platform) ? 'Cmd+Shift+I' : 'Ctrl+Alt+I';
+}
+
+function currentPlatform() {
+  return (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+}
+
 // Show one daemon event. `view` holds the status, link and undo nodes.
 // Daemon text only ever goes through textContent.
 export function renderEvent(view, ev) {
@@ -241,8 +261,12 @@ function defineElement() {
         if (e.key === 'Escape' && !this.pickCleanup) this.toggle(false);
       });
       this.setupDictation();
+      const platform = currentPlatform();
+      const label = `Improve this app (${hotkeyLabel(platform)})`;
+      this.ui.fab.setAttribute('aria-label', label);
+      this.ui.fab.setAttribute('title', label);
       this.listen(window, 'keydown', (e) => {
-        if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && String(e.key).toLowerCase() === 'i') {
+        if (isHotkey(e, platform)) {
           e.preventDefault();
           this.toggle();
         }

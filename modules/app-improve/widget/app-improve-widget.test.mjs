@@ -3,8 +3,40 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  buildPayload, capBytes, cssSelector, isAllowedLink, ringBuffer, renderEvent, CAPS, SCREENSHOT_MAX_BYTES,
+  buildPayload, capBytes, cssSelector, isAllowedLink, ringBuffer, renderEvent, isHotkey, hotkeyLabel,
+  CAPS, SCREENSHOT_MAX_BYTES,
 } from './app-improve-widget.js';
+
+// A keydown event with only the named modifiers held.
+function key(k, mods = {}, code = `Key${k.toUpperCase()}`) {
+  return { key: k, code, metaKey: false, ctrlKey: false, shiftKey: false, altKey: false, ...mods };
+}
+
+test('isHotkey on macOS is Cmd+Shift+I only', () => {
+  assert.equal(isHotkey(key('I', { metaKey: true, shiftKey: true }), 'macOS'), true);
+  assert.equal(isHotkey(key('i', { metaKey: true, shiftKey: true }), 'MacIntel'), true);
+  assert.equal(isHotkey(key('i', { metaKey: true, altKey: true }), 'macOS'), false); // DevTools on macOS
+  assert.equal(isHotkey(key('I', { ctrlKey: true, shiftKey: true }), 'macOS'), false);
+  assert.equal(isHotkey(key('I', { metaKey: true, shiftKey: true, altKey: true }), 'macOS'), false);
+  assert.equal(isHotkey(key('j', { metaKey: true, shiftKey: true }), 'macOS'), false);
+});
+
+test('isHotkey elsewhere is Ctrl+Alt+I and never the DevTools Ctrl+Shift+I', () => {
+  assert.equal(isHotkey(key('I', { ctrlKey: true, shiftKey: true }), 'Linux x86_64'), false);
+  assert.equal(isHotkey(key('I', { ctrlKey: true, shiftKey: true }), 'Win32'), false);
+  assert.equal(isHotkey(key('i', { ctrlKey: true, altKey: true }), 'Linux x86_64'), true);
+  assert.equal(isHotkey(key('i', { ctrlKey: true, altKey: true }), 'Windows'), true);
+  // A layout where Ctrl+Alt+I types another character still matches by code.
+  assert.equal(isHotkey(key('ı', { ctrlKey: true, altKey: true }, 'KeyI'), 'Linux'), true);
+  assert.equal(isHotkey(key('I', { metaKey: true, shiftKey: true }), 'Linux'), false);
+  assert.equal(isHotkey(key('i', { ctrlKey: true, altKey: true, shiftKey: true }), 'Linux'), false);
+  assert.equal(isHotkey(key('i', { ctrlKey: true, altKey: true }), ''), true);
+});
+
+test('hotkeyLabel names the shortcut for the platform', () => {
+  assert.equal(hotkeyLabel('macOS'), 'Cmd+Shift+I');
+  assert.equal(hotkeyLabel('Linux x86_64'), 'Ctrl+Alt+I');
+});
 
 const bytes = (s) => new TextEncoder().encode(s).length;
 
