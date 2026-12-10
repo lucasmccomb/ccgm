@@ -166,6 +166,16 @@ export function renderEvent(view, ev) {
   view.undo.hidden = !(ev.type === 'state' && ev.state === 'landed');
 }
 
+// One step of following a job's stream, given the last seq already shown.
+// Every connection replays the job's events from the start, so events at or
+// below lastSeq are skipped. That includes the stored terminal `landed`
+// event when Undo reconnects, which must not close the new stream.
+export function streamStep(lastSeq, ev) {
+  if (typeof ev.seq === 'number' && ev.seq <= lastSeq) return { show: false, close: false, lastSeq };
+  const next = typeof ev.seq === 'number' ? ev.seq : lastSeq;
+  return { show: true, close: Boolean(ev.terminal), lastSeq: next };
+}
+
 function describe(arg) {
   if (arg instanceof Error) return arg.stack || `${arg.name}: ${arg.message}`;
   if (typeof arg === 'string') return arg;
@@ -499,9 +509,9 @@ function defineElement() {
       }
     }
 
-    follow(id) {
+    follow(id, lastSeq = -1) {
       this.closeStream();
-      this.current = { id, lastSeq: -1 };
+      this.current = { id, lastSeq };
       this.ui.link.hidden = true;
       this.ui.undo.hidden = true;
       const source = new EventSource(`${API}/requests/${encodeURIComponent(id)}/events`);
@@ -513,16 +523,14 @@ function defineElement() {
         } catch {
           return;
         }
-        // A reconnect replays from the start; skip what was already shown.
-        if (typeof ev.seq === 'number') {
-          if (ev.seq <= this.current.lastSeq) return;
-          this.current.lastSeq = ev.seq;
-        }
+        const step = streamStep(this.current.lastSeq, ev);
+        if (!step.show) return;
+        this.current.lastSeq = step.lastSeq;
         renderEvent(this.ui, ev);
         const entry = { id, state: ev.type === 'undo' ? `undo ${ev.status}` : ev.state };
         if (isAllowedLink(ev.prUrl)) entry.prUrl = ev.prUrl;
         this.remember(entry);
-        if (ev.terminal) this.closeStream();
+        if (step.close) this.closeStream();
       };
       source.addEventListener('state', onEvent);
       source.addEventListener('undo', onEvent);
@@ -541,7 +549,7 @@ function defineElement() {
 
     async undo() {
       if (!this.current) return;
-      const { id } = this.current;
+      const { id, lastSeq } = this.current;
       this.ui.undo.disabled = true;
       try {
         const res = await fetch(`${API}/requests/${encodeURIComponent(id)}/undo`, {
@@ -554,7 +562,9 @@ function defineElement() {
           this.ui.status.textContent = `Undo refused: ${body.error || `HTTP ${res.status}`}`;
           return;
         }
-        this.follow(id);
+        // Resume after what was shown, so the replayed terminal `landed`
+        // event does not close the stream before the undo result arrives.
+        this.follow(id, lastSeq);
       } catch (err) {
         this.ui.status.textContent = `Undo failed: ${err.message}`;
       } finally {
