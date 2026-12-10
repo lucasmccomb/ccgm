@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""ccgm-prune-scan - propose rules, checklist items, REVIEW.md lines and tests to prune.
+
+Usage:
+    ccgm-prune-scan [--repo DIR] [--scope checklist,review,rules,tests]
+                    [--prs N] [--min-exposure N] [--min-runs N] [--matcher PATH]
+                    [--base REF] [--context-dir DIR]
+                    [--junit FILE] [--durations FILE] [--slow N] [--stale-days N]
+                    [--format markdown|json]
+
+Prints a proposal on stdout, grouped by kind. Never edits a file and never runs
+a test suite: pass timing output from a run you already have with --junit or
+--durations. Removals land by PR in the target repo.
+"""
+
+import argparse
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "lib"))
+
+import prune_scan as ps  # noqa: E402
+
+SCOPES = ("checklist", "review", "rules", "tests")
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--repo", default=".")
+    p.add_argument("--scope", default="all", help="comma list of: " + ", ".join(SCOPES))
+    p.add_argument("--prs", type=int, default=30, help="merged PRs to replay for fire counts")
+    p.add_argument("--min-exposure", type=int, default=10, help="PRs an item must have been in before never-fired counts")
+    p.add_argument("--min-runs", type=int, default=3, help="reviews an item must have run in before never-failed counts")
+    p.add_argument("--matcher", help="path to ccgm-reliability-match")
+    p.add_argument("--base", default="origin/main")
+    p.add_argument("--context-dir", help="ce-review run folder (default: REPO/.context/ce-review)")
+    p.add_argument("--junit", action="append", default=[], help="JUnit XML timing file")
+    p.add_argument("--durations", action="append", default=[], help="pytest --durations text output")
+    p.add_argument("--slow", type=int, default=10)
+    p.add_argument("--stale-days", type=int, default=30)
+    p.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    a = p.parse_args(argv)
+
+    scope = set(SCOPES) if a.scope == "all" else set(a.scope.split(","))
+    if scope - set(SCOPES):
+        p.error(f"unknown scope: {', '.join(sorted(scope - set(SCOPES)))}")
+    repo = Path(a.repo).resolve()
+    ctx = a.context_dir or str(repo / ".context" / "ce-review")
+    results = []
+    if "checklist" in scope:
+        results.append(ps.scan_checklist(repo, a.base, a.prs, a.min_exposure, a.min_runs, ps.find_matcher(a.matcher), ctx))
+    if "review" in scope:
+        results.append(ps.scan_review_md(repo, ctx))
+    if "rules" in scope:
+        results.append(ps.scan_rules(repo))
+    if "tests" in scope:
+        timings, notes = {}, []
+        for f in a.junit:
+            timings.update(ps.parse_junit(f))
+        for f in a.durations:
+            timings.update(ps.parse_durations(f))
+        if not timings:
+            notes.append("tests: no --junit or --durations input; slowest-test check skipped")
+        skips = ps.scan_skips(repo, a.stale_days)
+        skips["notes"] += notes
+        skips["candidates"] += ps.scan_slow(timings, a.slow)
+        results.append(skips)
+
+    if a.format == "json":
+        print(json.dumps(results, indent=2))
+    else:
+        print(ps.render_markdown(results))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,11 +1,12 @@
 ---
-description: Maintain the learnings store via delta-first ops (supersede over rewrite) - dedup, retire stale entries, reconcile with legacy MEMORY.md
-allowed-tools: Agent
+description: Maintain the learnings store via delta-first ops (supersede over rewrite) - dedup, retire stale entries, reconcile with legacy MEMORY.md. With `rules`, propose pruning of checklist items, REVIEW.md, rule files, and tests
+allowed-tools: Agent, AskUserQuestion
+argument-hint: "[rules] [--junit FILE] [--durations FILE]"
 ---
 
 # /consolidate - Learnings Maintenance
 
-Use the Agent tool to execute this workflow:
+If the arguments contain `rules`, follow "Scope: rules" below and skip the rest. Otherwise use the Agent tool to execute this workflow:
 
 - **model**: sonnet
 - **description**: learnings consolidation
@@ -137,3 +138,21 @@ For MEMORY.md entries worth keeping, port them via `ccgm-learnings-log --from-js
 ```
 
 A healthy consolidation pass is **supersede- and verify-heavy, deprecate-light**. A run that deprecates many entries and writes many fresh ones is a red flag that you replaced whole entries instead of applying deltas — re-check those against the policy in step 0.
+
+---
+
+## Scope: rules (prune pass)
+
+Rules, checklist items, `REVIEW.md` lines, and tests only grow. This pass proposes what to cut. It edits nothing: accepted removals land by PR in the target repo.
+
+1. Look for timing input: a JUnit XML or `pytest --durations` output file in the arguments or the repo. The scan never runs a test suite. If none exists and slow tests matter, ask with AskUserQuestion before running the suite, and state that a full run can take minutes.
+2. Run the scan with the Agent tool (model sonnet) in the repo root: `ccgm-prune-scan --repo . [--junit FILE] [--durations FILE]`. Add `--scope checklist,review,rules,tests` to narrow it and `--prs N` to change the 30-PR window.
+3. Relay the proposal as printed. The "Scan notes" section names each signal that was skipped and why (no `ccgm-reliability-match`, no `.context/ce-review/` envelopes, no timing input). Do not fill a skipped signal by judgment.
+4. Ask which candidates to act on. For each accepted one, open a PR in the target repo that removes it. Do not delete in place.
+
+Candidates by kind:
+
+- Checklist items that never fired in the last N merged PRs, or whose check never failed.
+- Duplicate or uncited `REVIEW.md` lines.
+- Near-duplicate sentences across rule files, and files over their `tests/rule-byte-budget.tsv` row.
+- The slowest tests, and skip or xfail markers older than 30 days.
