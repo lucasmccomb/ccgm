@@ -281,6 +281,38 @@ def git_toplevel(path):
     return Path(os.path.realpath(proc.stdout.strip()))
 
 
+def check_inside(root, target):
+    """Refuse a target reached through a symlink or resolving outside the repo.
+
+    A committed symlink could otherwise point init's writes at any file the
+    owner can write.
+    """
+    rel = Path(os.path.relpath(target, root))
+    if rel.is_absolute() or rel.parts[:1] == ("..",):
+        raise Refused(f"{target} is outside the repo {root}")
+    current = root
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            raise Refused(f"{current.relative_to(root)} is a symlink; init does not write through symlinks")
+    resolved = Path(target).resolve()
+    if resolved != root.resolve() and root.resolve() not in resolved.parents:
+        raise Refused(f"{target} resolves outside the repo {root}")
+
+
+def write_inside(root, target, payload):
+    """Write `payload` to `target` after re-checking it, never following a symlink."""
+    check_inside(root, target.parent)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    check_inside(root, target)
+    flags = os.O_WRONLY | os.O_NOFOLLOW
+    flags |= os.O_TRUNC if os.path.lexists(target) else os.O_CREAT | os.O_EXCL
+    data = payload if isinstance(payload, bytes) else payload.encode()
+    fd = os.open(target, flags, 0o644)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+
+
 def build_config(app_id, app_dir, pm, root):
     return {
         "version": 1, "id": app_id, "modes": ["local"],
@@ -302,8 +334,12 @@ def plan_init(args):
     if missing:
         raise Refused(f"widget files are missing from this install: {', '.join(missing)}; reinstall the module")
 
-    actions, notes = [], []
     cfg_path = root / config.FILENAME
+    dest_dir = root / app_dir / WIDGET_SUBDIR
+    for target in (cfg_path, vite_path, dest_dir, *(dest_dir / n for n in WIDGET_FILES)):
+        check_inside(root, target)
+
+    actions, notes = [], []
     if cfg_path.exists():
         try:
             cfg = config.validate(_read_json(cfg_path))
@@ -326,7 +362,6 @@ def plan_init(args):
     if not config.ID_RE.match(app_id):
         raise Refused(f"app id {app_id!r} is not valid; pass --id")
 
-    dest_dir = root / app_dir / WIDGET_SUBDIR
     for src in widget_src:
         dest = dest_dir / src.name
         data = src.read_bytes()
@@ -376,11 +411,7 @@ def cmd_init(args):
         return 0
     for kind, target, payload, label in actions:
         if kind == "write":
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if isinstance(payload, bytes):
-                target.write_bytes(payload)
-            else:
-                target.write_text(payload)
+            write_inside(root, target, payload)
         else:
             registry.register(target, *payload)
         print(f"done: {label}")
@@ -394,6 +425,15 @@ def cmd_init(args):
 
 
 # --- daemon client ---------------------------------------------------------------
+
+_CONTROL = {c: None for c in (*range(0x00, 0x20), *range(0x7F, 0xA0))}
+
+
+def printable(value):
+    """`value` as text with C0, DEL and C1 control characters removed, so a
+    stored or daemon-supplied string cannot drive the terminal."""
+    return str(value if value is not None else "").translate(_CONTROL)
+
 
 class UnixHTTPConnection(http.client.HTTPConnection):
     def __init__(self, path, timeout=10):
@@ -447,7 +487,8 @@ def cmd_undo(args):
     if status == 202:
         print(f"undo requested for {args.job_id}; follow it with `status`")
         return 0
-    raise Refused(f"undo refused ({status}): {body.get('error', body)}")
+    detail = body.get("error", body) if isinstance(body, dict) else body
+    raise Refused(f"undo refused ({status}): {printable(detail)}")
 
 
 # --- status --------------------------------------------------------------------------
@@ -510,7 +551,7 @@ def cmd_status(args):
             durs = [j["finished_at"] - j["created_at"] for j in finished if j["finished_at"]]
             med = fmt_duration(statistics.median(durs)) if durs else "n/a"
             top = fmt_duration(p90(durs)) if durs else "n/a"
-            print(f"{app}  jobs {len(rows)}  landed {landed}/{len(finished)} ({rate})  median {med}  p90 {top}")
+            print(f"{printable(app)}  jobs {len(rows)}  landed {landed}/{len(finished)} ({rate})  median {med}  p90 {top}")
         return 0
     jobs = load_jobs(args.app, args.limit)
     if not jobs:
@@ -522,9 +563,10 @@ def cmd_status(args):
         reason = j["error"] or j["undo_reason"] or j["land_reason"] or ""
         if j["undo_status"]:
             reason = f"undo {j['undo_status']}" + (f": {reason}" if reason else "")
-        reason = " ".join(reason.split())[:100]
-        print(f"{j['id']}  {j['app_id']}  {j['state']}  {fmt_age(now - j['created_at'])}  "
-              f"${j['cost_usd']:.2f}  {j['pr_url'] or '-'}  {reason or '-'}")
+        reason = printable(" ".join(reason.split()))[:100]
+        print(f"{printable(j['id'])}  {printable(j['app_id'])}  {printable(j['state'])}  "
+              f"{fmt_age(now - j['created_at'])}  ${j['cost_usd']:.2f}  {printable(j['pr_url']) or '-'}  "
+              f"{reason or '-'}")
     return 0
 
 

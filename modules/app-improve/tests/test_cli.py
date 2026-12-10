@@ -337,6 +337,57 @@ def test_init_refuses_id_taken_by_other_repo(tmp_path, mod, env):
     assert run(mod, env, "init", "--path", str(other), "--id", "single-app-2").returncode == 0
 
 
+def test_init_refuses_symlinked_widget_dir(tmp_path, mod, env):
+    repo = single_app(tmp_path)
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (repo / "app-improve").symlink_to(outside, target_is_directory=True)
+    before = tree(repo)
+    proc = run(mod, env, "init", "--path", str(repo))
+    assert proc.returncode != 0
+    assert "symlink" in proc.stdout + proc.stderr
+    assert list(outside.iterdir()) == []
+    assert tree(repo) == before
+    assert registry_json() is None
+
+
+def test_init_refuses_symlinked_vite_config(tmp_path, mod, env):
+    repo = single_app(tmp_path)
+    real = tmp_path / "elsewhere.vite.config.ts"
+    real.write_text(VITE_CONFIG)
+    (repo / "vite.config.ts").unlink()
+    (repo / "vite.config.ts").symlink_to(real)
+    proc = run(mod, env, "init", "--path", str(repo))
+    assert proc.returncode != 0
+    assert "symlink" in proc.stdout + proc.stderr
+    assert real.read_text() == VITE_CONFIG
+    assert not (repo / ".app-improve.json").exists()
+
+
+def test_status_strips_control_characters(mod, env):
+    store = queue.JobStore()
+    jid = store.create("app-a", {"text": "x"})
+    store._db.execute("UPDATE jobs SET state='failed', error=?, pr_url=? WHERE id=?",
+                      ("boom\x1b[2J\x9b31mred\x7f done", "https://github.com/o/a/pull/1\x1b]0;x\x07", jid))
+    store.close()
+    out = run(mod, env, "status").stdout
+    assert not any(ord(c) < 32 and c != "\n" or 127 <= ord(c) < 160 for c in out)
+    assert "boom[2J31mred done" in out
+    assert "https://github.com/o/a/pull/1]0;x" in out
+
+
+def test_undo_strips_control_characters(mod, env, short_state):
+    srv, _ = start_fake_daemon(short_state / "daemon.sock", status=409)
+    srv.RequestHandlerClass.error_text = "nope\x1b[2J\x9bX"
+    try:
+        out = run(mod, env, "undo", "d" * 32).stderr
+        assert "nope[2JX" in out
+        assert "\x1b" not in out and "\x9b" not in out
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 # --- status ----------------------------------------------------------------------
 
 def seed_jobs():
@@ -413,6 +464,8 @@ def start_fake_daemon(sock_path, status=202):
     calls = []
 
     class H(http.server.BaseHTTPRequestHandler):
+        error_text = "job is not landed"
+
         def log_message(self, *a):
             pass
 
@@ -434,7 +487,7 @@ def start_fake_daemon(sock_path, status=202):
             if status == 202:
                 self._send(202, {"id": self.path.split("/")[2]})
             else:
-                self._send(status, {"error": "job is not landed"})
+                self._send(status, {"error": self.error_text})
 
         def address_string(self):
             return "unix"
