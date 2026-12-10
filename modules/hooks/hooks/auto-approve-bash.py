@@ -83,10 +83,9 @@ def pattern_matches_command(pattern: str, command: str) -> bool:
         - "git status:*" matches "git status"
         - "npm run lint" matches exactly "npm run lint" or "npm run lint ..."
 
-    NOTE: This matches a SINGLE command segment. Whole-command matching is
-    done by check_pattern_decision(), which first decomposes a chained
-    command into segments via split_command_segments() and applies this
-    matcher to each. A bare prefix match against a whole chained string
+    NOTE: This matches a SINGLE command segment. Whole-command matching
+    splits the command with lib/shell_segments and applies this matcher to
+    each segment (segment_decision, chain_decision). A bare prefix match against a whole chained string
     (e.g. "echo hi && rm -rf /") would let a benign leading command smuggle
     a dangerous trailing one past the deny list — see GitHub issue #660.
     """
@@ -104,12 +103,6 @@ def pattern_matches_command(pattern: str, command: str) -> bool:
 
     # Exact match or prefix match
     return command.startswith(pattern)
-
-
-def split_command_segments(command: str) -> list[str]:
-    """The lexer's segments of `command` (lib/shell_segments). Deny and hard
-    blocks are decided on these; coarse-only pieces can only prompt."""
-    return policy_segments(command)[0]
 
 
 # Curated set of destructive command shapes that must be hard-blocked even in
@@ -157,29 +150,6 @@ def destructive_segment(segment: str) -> tuple[str | None, str | None]:
     return (None, None)
 
 
-def check_destructive(command: str) -> tuple[str | None, str | None]:
-    """
-    Detect curated destructive command shapes in any segment of `command`.
-
-    Run ABOVE the bypass short-circuit in main(); a hit is promoted to
-    hook_utils.hard_block() (exit 2) so it cannot be bypassed by
-    --dangerously-skip-permissions. Decomposes the command first so a
-    destructive segment hidden behind a benign one (e.g.
-    "echo go && rm -rf /") is still caught.
-
-    Returns (label, reason) on the first destructive segment, else (None, None).
-    """
-    for segment in split_command_segments(command):
-        label, reason = destructive_segment(segment)
-        if label:
-            return (label, reason)
-    return (None, None)
-
-
-# Escape hatch for a genuinely-intended force delete of an unmerged branch.
-# Honored from the environment, or as a leading assignment of the segment it
-# governs (`ALLOW_BRANCH_FORCE_DELETE=1 git branch -D x`), matching
-# ALLOW_MAIN_COMMIT in branch-guard.py.
 _FORCE_DELETE_HATCH = "ALLOW_BRANCH_FORCE_DELETE"
 _TRUTHY = frozenset({"1", "true", "yes"})
 
@@ -241,26 +211,6 @@ def is_force_branch_delete(segment: str) -> bool:
             if "f" in letters:
                 has_force = True
     return has_delete and has_force
-
-
-def check_force_branch_delete(command: str) -> tuple[str | None, str | None]:
-    """Block `git branch` force-deletes, naming the segment and the way out.
-
-    Runs ABOVE the bypass short-circuit in main() so the reason reaches the
-    agent in bypassPermissions sessions. There, the settings.json pattern
-    check never runs, and Claude Code's own deny enforcement emits a generic
-    "Permission to use Bash with command <whole chain> has been denied" — which
-    reads as if worktree removal were blocked and makes agents abandon teardown
-    (GitHub issue #907).
-
-    Returns (segment, reason) on the first force-delete segment, else
-    (None, None).
-    """
-    for segment in split_command_segments(command):
-        found, reason = force_delete_segment(segment)
-        if found:
-            return (found, reason)
-    return (None, None)
 
 
 def force_delete_segment(segment: str) -> tuple[str | None, str | None]:
@@ -335,29 +285,6 @@ def _smart_rule(segment: str) -> tuple[str | None, str | None]:
     )
 
 
-def check_smart_rules(command: str) -> tuple[str | None, str | None]:
-    """
-    Context-aware rules for commands that are safe in some forms but dangerous in others.
-    These run BEFORE settings.json patterns AND before the bypass-mode short-circuit.
-
-    git reset --hard: allowed when targeting a remote ref (origin/main),
-    hard-blocked otherwise (bare, HEAD~3, a local ref).
-
-    Returns: (decision, reason) where decision is:
-      - "hard_block": any segment is a reset --hard without a remote ref
-      - "allow": EVERY segment is a reset --hard to a remote ref. The allow
-        approves only its own segments, never the rest of a chain.
-      - None: fall through to bypass / pattern matching
-    """
-    results = [_smart_rule(seg) for seg in split_command_segments(command)]
-    for decision, reason in results:
-        if decision == "hard_block":
-            return (decision, reason)
-    if results and all(decision == "allow" for decision, _ in results):
-        return results[0]
-    return (None, None)
-
-
 def segment_decision(
     segment: str, allow_patterns: list[str], deny_patterns: list[str]
 ) -> tuple[str | None, str | None]:
@@ -378,24 +305,6 @@ def chain_decision(decisions: list[tuple[str | None, str | None]]) -> tuple[str 
     if decisions and all(decision == "allow" for decision, _ in decisions):
         return ("allow", "All command segments are allowed")
     return (None, None)
-
-
-def check_pattern_decision(command: str, allow_patterns: list[str], deny_patterns: list[str]) -> tuple[str | None, str | None]:
-    """
-    Allow/deny decision from settings.json patterns, evaluated PER SEGMENT.
-
-      - DENY if ANY segment matches ANY deny pattern. A chain is only as safe
-        as its most dangerous link.
-      - ALLOW only if EVERY segment matches some allow pattern. One
-        un-allowed segment means the whole chain falls through (returns None),
-        so the caller's normal permission flow still applies to it.
-
-    Returns: (decision, reason) where decision is "allow", "deny", or None.
-    """
-    return chain_decision([
-        segment_decision(seg, allow_patterns, deny_patterns)
-        for seg in split_command_segments(command)
-    ])
 
 
 def coarse_finding(

@@ -7,9 +7,10 @@
 #     --delete --force, combined short flags, `git -C <path> branch -D`), and
 #     the shapes that must NOT match (safe -d, --list, a grep pattern that
 #     merely mentions the string).
-#   - check_force_branch_delete(): names the offending SEGMENT, not the chain,
-#     and points at the sanctioned worktree-sweep teardown path.
-#   - The escape hatch (ALLOW_BRANCH_FORCE_DELETE) via env and inline.
+#   - The Bash dispatcher: names the offending SEGMENT, not the chain, and
+#     points at the sanctioned worktree-sweep teardown path.
+#   - The escape hatch (ALLOW_BRANCH_FORCE_DELETE) via env and inline, through
+#     the dispatcher.
 #   - main(): hard-blocks (exit 2) in bypassPermissions mode, where the
 #     settings.json pattern check never runs and Claude Code's own denial
 #     message names the whole chain with no reason.
@@ -117,21 +118,31 @@ git log --oneline -D
 EOF
 
 # ---------------------------------------------------------------------------
-# 3. check_force_branch_delete: names the SEGMENT, not the whole chain.
+# 3. Dispatcher: names the SEGMENT, not the whole chain.
 #    This is the diagnostic the generic Claude Code denial loses.
 # ---------------------------------------------------------------------------
-CHAIN='git worktree remove .claude/worktrees/agent-abc && git worktree prune && git branch -D 907-foo'
-out=$(py "
-seg, reason = aab.check_force_branch_delete('''${CHAIN}''')
-print(seg)
-")
-assert_eq "${out}" "git branch -D 907-foo" "offending segment identified from a teardown chain"
+# The dispatcher (the installed PreToolUse:Bash entry point) imports its lib
+# from ~/.claude/lib, so run it from a temporary HOME holding this code.
+DISPATCH_HOME="$(mktemp -d -t force_delete_dispatch.XXXXXX)"
+DISPATCH_CWD="$(mktemp -d -t force_delete_cwd.XXXXXX)"
+trap 'rm -rf "${DISPATCH_HOME}" "${DISPATCH_CWD}"' EXIT
+mkdir -p "${DISPATCH_HOME}/.claude/lib" "${DISPATCH_HOME}/.claude/hooks"
+cp "${LIB}"/*.py "${DISPATCH_HOME}/.claude/lib/"
+cp "${MODULE_ROOT}/hooks"/*.py "${DISPATCH_HOME}/.claude/hooks/"
+printf '{"permissions": {"allow": [], "deny": []}}' > "${DISPATCH_HOME}/.claude/settings.json"
+DISPATCH="${DISPATCH_HOME}/.claude/hooks/pretooluse-bash-dispatch.py"
+dispatch() {
+    # $1 = command, $2 = permission_mode; the caller's environment passes through.
+    printf '{"tool_name":"Bash","tool_input":{"command":%s},"permission_mode":"%s","cwd":"%s"}' \
+        "$(python3 -c "import json,sys; print(json.dumps(sys.argv[1]))" "$1")" "$2" "${DISPATCH_CWD}" \
+        | (cd "${DISPATCH_CWD}" && HOME="${DISPATCH_HOME}" python3 "${DISPATCH}")
+}
 
-reason=$(py "
-seg, reason = aab.check_force_branch_delete('''${CHAIN}''')
-print(reason)
-")
+CHAIN='git worktree remove .claude/worktrees/agent-abc && git worktree prune && git branch -D 907-foo'
+reason=$(dispatch "${CHAIN}" bypassPermissions 2>&1 >/dev/null)
+assert_eq "$?" "2" "dispatcher hard-blocks a teardown chain with a force-delete"
 assert_contains "${reason}" "git branch -D 907-foo" "reason quotes the offending segment"
+assert_not_contains "${reason}" "agent-abc && git worktree prune &&" "reason does not quote the whole chain"
 assert_contains "${reason}" "ONLY this segment is at fault" "reason says only one segment is at fault"
 assert_contains "${reason}" "git worktree prune" "reason states the worktree commands are permitted"
 assert_contains "${reason}" "worktree-sweep.sh --worktree" "reason names the per-unit teardown command"
@@ -139,32 +150,20 @@ assert_contains "${reason}" "worktree-sweep.sh --merged-branches" "reason names 
 assert_contains "${reason}" "ALLOW_BRANCH_FORCE_DELETE=1" "reason names the escape hatch"
 
 # A chain with no force-delete segment is untouched.
-out=$(py "
-seg, reason = aab.check_force_branch_delete('git worktree remove x && git worktree prune')
-print(seg)
-")
-assert_eq "${out}" "None" "clean teardown chain is not flagged"
+dispatch 'git worktree remove x && git worktree prune' bypassPermissions >/dev/null 2>&1
+assert_eq "$?" "0" "clean teardown chain is not flagged"
 
 # ---------------------------------------------------------------------------
-# 4. Escape hatch: env var and inline assignment.
+# 4. Escape hatch through the dispatcher: env var and inline assignment.
 # ---------------------------------------------------------------------------
-out=$(ALLOW_BRANCH_FORCE_DELETE=1 py "
-seg, reason = aab.check_force_branch_delete('git branch -D foo')
-print(seg)
-")
-assert_eq "${out}" "None" "ALLOW_BRANCH_FORCE_DELETE=1 in env suppresses the block"
+ALLOW_BRANCH_FORCE_DELETE=1 dispatch 'git branch -D foo' bypassPermissions >/dev/null 2>&1
+assert_eq "$?" "0" "ALLOW_BRANCH_FORCE_DELETE=1 in env suppresses the block"
 
-out=$(py "
-seg, reason = aab.check_force_branch_delete('ALLOW_BRANCH_FORCE_DELETE=1 git branch -D foo')
-print(seg)
-")
-assert_eq "${out}" "None" "inline ALLOW_BRANCH_FORCE_DELETE=1 suppresses the block"
+dispatch 'ALLOW_BRANCH_FORCE_DELETE=1 git branch -D foo' bypassPermissions >/dev/null 2>&1
+assert_eq "$?" "0" "inline ALLOW_BRANCH_FORCE_DELETE=1 suppresses the block"
 
-out=$(ALLOW_BRANCH_FORCE_DELETE=0 py "
-seg, reason = aab.check_force_branch_delete('git branch -D foo')
-print(seg)
-")
-assert_eq "${out}" "git branch -D foo" "ALLOW_BRANCH_FORCE_DELETE=0 does not suppress the block"
+ALLOW_BRANCH_FORCE_DELETE=0 dispatch 'git branch -D foo' bypassPermissions >/dev/null 2>&1
+assert_eq "$?" "2" "ALLOW_BRANCH_FORCE_DELETE=0 does not suppress the block"
 
 # ---------------------------------------------------------------------------
 # 5. main(): hard-blocks (exit 2) in bypass mode.

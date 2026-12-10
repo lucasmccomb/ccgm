@@ -578,12 +578,6 @@ def _destructive_segment(segment: str, cwd: str | None) -> None:
         )
 
 
-def check_destructive_git(command: str, cwd: str | None) -> None:
-    """Hard-block destructive git commands that would lose unsaved work."""
-    for segment in policy_segments(command)[0]:
-        _destructive_segment(segment, cwd)
-
-
 # ─── Rule checks: stash, AI attribution, debug tags ──────────────────
 # Three prose rules (git-workflow "Never Stash" and "No AI Attribution in
 # Commits", systematic-debugging Phase 4) enforced here. A check that cannot
@@ -842,12 +836,6 @@ def _git_rules_segment(segment: str, cwd: str | None) -> None:
         return  # fail open
 
 
-def check_git_rules(command: str, cwd: str | None) -> None:
-    """Hard-block stash creation, AI attribution and committed debug tags."""
-    for segment in policy_segments(command)[0]:
-        _git_rules_segment(segment, cwd)
-
-
 _MAIN_HATCH = "ALLOW_MAIN_COMMIT"
 
 
@@ -869,12 +857,6 @@ def _branch_rules_segment(segment: str, cwd: str | None) -> None:
         check_commit(segment, branch, repo)
     else:
         check_push(segment, branch, repo)
-
-
-def check_branch_rules(command: str, cwd: str | None) -> None:
-    """Protected-branch and message rules for every commit and push segment."""
-    for segment in policy_segments(command)[0]:
-        _branch_rules_segment(segment, cwd)
 
 
 def evaluate_segment(segment: str, cwd: str | None) -> None:
