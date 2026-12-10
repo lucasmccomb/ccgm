@@ -1,0 +1,28 @@
+{
+  "cleanupPeriodDays": 365,
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 $HOME/.claude/hooks/session-log-ingest.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume|clear",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 $HOME/.claude/hooks/session-log-ingest.py",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,6 +1,6 @@
 # Module Catalog
 
-CCGM contains <!-- ccgm:generated module-count -->84<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
+CCGM contains <!-- ccgm:generated module-count -->85<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
 
 The tables below are generated from the manifests by `python3 lib/gen-docs.py`. Do not edit them by hand. Each module name links to the module's README, which holds its full behavior and setup. For commands and skills, see the [Commands Reference](commands.md). For preset membership, see [Presets](presets.md).
 
@@ -95,8 +95,9 @@ Development workflow patterns and coordination systems.
 | [relevance-injection](../modules/relevance-injection/README.md) | beta | Opt-in, backward-compatible relevance-scoped rule injection plus a tiered always-on safety core. | hooks | 1 | 1 | 0 | 0 | 2 |
 | [remote-server](../modules/remote-server/README.md) | stable | SSH access to a remote server. | - | 0 | 1 | 0 | 0 | 0 |
 | [self-improving](../modules/self-improving/README.md) | stable | Meta-learning system with a structured JSONL learnings store (confidence decay, staleness, prompt-injection-filtered), automated reflection triggers, and hooks that fire at key moments (PR merge… | - | 1 | 3 | 1 | 0 | 3 |
-| [session-history](../modules/session-history/README.md) | stable | Cross-platform session historian agent. | - | 0 | 1 | 0 | 1 | 0 |
+| [session-history](../modules/session-history/README.md) | stable | Cross-platform session historian agent and the /recall command. | session-log | 0 | 1 | 0 | 1 | 0 |
 | [session-lifecycle](../modules/session-lifecycle/README.md) | stable | Structured session shutdown via /sds. | multi-agent, self-improving, git-workflow | 0 | 1 | 0 | 0 | 0 |
+| [session-log](../modules/session-log/README.md) | beta | Append-only, searchable index of every Claude Code and Codex session. ccgm-log ingests transcripts (subagents and tool output included), keeps gzip copies the harness cleanup cannot delete, redacts… | - | 0 | 0 | 1 | 0 | 1 |
 | [skillify](../modules/skillify/README.md) | stable | Slash command that promotes an ad-hoc session capability into a durable skill: a command file with triggers and rules, optional deterministic helper script, a pinning test, and a learnings-store… | - | 0 | 1 | 0 | 0 | 0 |
 | [startup-dashboard](../modules/startup-dashboard/README.md) | stable | Plain-text /startup dashboard for Claude Code sessions. | session-history | 0 | 1 | 0 | 0 | 1 |
 | [statusline](../modules/statusline/README.md) | stable | Compact single-line Claude Code statusline: model + effort, multi-clone identity (.env.clone), dir + git branch, context-used % with a compaction warning, session cost, and 5h/7d rate-limit bars. | - | 0 | 0 | 0 | 0 | 0 |

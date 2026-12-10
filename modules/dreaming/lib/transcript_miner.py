@@ -35,7 +35,7 @@ learnings_store.detect_project_slug() -- NEVER via
 session-history/repo_detect.py, which computes a DIFFERENT string for the
 same repo (a bare repo-directory name vs the canonical `owner-repo` form
 derived from the git remote, empirically verified to diverge in plan.md).
-session-history's discover-sessions.sh/repo_detect.py are never imported
+session-history's repo_detect.py is never imported
 or consulted here; this file resolves identity fresh, per transcript,
 from content -- not from a project-directory name.
 """

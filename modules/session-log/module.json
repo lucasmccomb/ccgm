@@ -1,0 +1,90 @@
+{
+  "name": "session-log",
+  "displayName": "Session Log",
+  "description": "Append-only, searchable index of every Claude Code and Codex session. ccgm-log ingests transcripts (subagents and tool output included), keeps gzip copies the harness cleanup cannot delete, redacts secrets on ingest and on output, and answers list, search, read and guarded read-only SQL with session:seq citations. purge, reredact and gc are the only ways stored text is removed.",
+  "category": "workflow",
+  "scope": [
+    "global"
+  ],
+  "status": "beta",
+  "dependencies": [],
+  "files": {
+    "bin/ccgm-log": {
+      "target": "bin/ccgm-log",
+      "type": "script",
+      "template": false
+    },
+    "lib/cli.py": {
+      "target": "lib/session_log/cli.py",
+      "type": "lib",
+      "template": false
+    },
+    "lib/ingest.py": {
+      "target": "lib/session_log/ingest.py",
+      "type": "lib",
+      "template": false
+    },
+    "lib/store.py": {
+      "target": "lib/session_log/store.py",
+      "type": "lib",
+      "template": false
+    },
+    "lib/redact.py": {
+      "target": "lib/session_log/redact.py",
+      "type": "lib",
+      "template": false
+    },
+    "lib/query.py": {
+      "target": "lib/session_log/query.py",
+      "type": "lib",
+      "template": false
+    },
+    "lib/maintenance.py": {
+      "target": "lib/session_log/maintenance.py",
+      "type": "lib",
+      "template": false
+    },
+    "lib/readers/__init__.py": {
+      "target": "lib/session_log/readers/__init__.py",
+      "type": "lib",
+      "template": false
+    },
+    "lib/readers/claude.py": {
+      "target": "lib/session_log/readers/claude.py",
+      "type": "lib",
+      "template": false
+    },
+    "lib/readers/codex.py": {
+      "target": "lib/session_log/readers/codex.py",
+      "type": "lib",
+      "template": false
+    },
+    "hooks/session-log-ingest.py": {
+      "target": "hooks/session-log-ingest.py",
+      "type": "hook",
+      "template": false
+    },
+    "skills/session-log/SKILL.md": {
+      "target": "skills/session-log/SKILL.md",
+      "type": "skill",
+      "template": false
+    },
+    "settings.partial.json": {
+      "target": "settings.json",
+      "type": "config",
+      "merge": true,
+      "template": false
+    }
+  },
+  "tags": [
+    "session",
+    "history",
+    "transcripts",
+    "search",
+    "fts5",
+    "memory",
+    "claude-code",
+    "codex"
+  ],
+  "configPrompts": []
+}

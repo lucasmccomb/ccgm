@@ -31,7 +31,7 @@ work on next. Deterministic data gather + model-powered summarization.
 
 ## Dependencies
 
-- `session-history` — supplies `~/.claude/scripts/recall.py`, which powers the Recent Activity block.
+- `session-history` — pulls in `session-log`, whose `~/.claude/bin/ccgm-log sessions list` powers the Recent Activity block.
 
 ## Manual Installation
 

@@ -811,7 +811,7 @@ development machine: `repo_detect.py` returns the bare repo-directory
 name, while `detect_project_slug()` returns the canonical `owner-repo`
 form derived from the git remote). Using the wrong one silently mines
 into an orphaned namespace no read path ever queries. `session-history`'s
-`discover-sessions.sh` / `repo_detect.py` exist only to locate transcript
+`repo_detect.py` exists only to locate transcript
 *files* by directory-name heuristic; this module
 never imports or consults them for identity.
 

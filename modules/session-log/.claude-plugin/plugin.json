@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "author": {
+    "name": "CCGM"
+  },
+  "description": "Append-only, searchable index of every Claude Code and Codex session. ccgm-log ingests transcripts (subagents and tool output included), keeps gzip copies the harness cleanup cannot delete, redacts secrets on ingest and on output, and answers list, search, read and guarded read-only SQL with session:seq citations. purge, reredact and gc are the only ways stored text is removed.",
+  "displayName": "Session Log",
+  "keywords": [
+    "claude-code",
+    "codex",
+    "fts5",
+    "history",
+    "memory",
+    "search",
+    "session",
+    "transcripts"
+  ],
+  "license": "MIT",
+  "name": "session-log"
+}

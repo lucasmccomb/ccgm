@@ -40,7 +40,7 @@ Five presets exist, and the interactive menu offers all of them. You can also se
 | **minimal** | Core autonomy + git workflow rules | Trying CCGM for the first time |
 | **standard** | Minimal + hooks, settings, core commands | Most individual developers |
 | **team** | Core workflow + code-quality, systematic-debugging, verification, autoheal, and PR-review/compound-knowledge tooling | Teams with shared repos |
-| **full** | 79 modules | Power users who want everything |
+| **full** | 80 modules | Power users who want everything |
 | **cloud-agent** | Full minus 19 desktop/interactive-only modules (writing-system, capability-router, ccgm-doctor, skillify, todos, orrery, etc.) | Headless cloud VMs dispatching parallel agents |
 
 See [Presets](presets.md) for detailed breakdowns.
