@@ -23,22 +23,29 @@ segment, and the raw text mentions a deny-table program, the command is
 denied. The machine UUID comes from `ccgm-machine-id`; the provider is a
 parameter of decide() so tests never read the real machine.
 
-osascript is denied off the runner unless the script is passed inline with
-`-e` and holds none of OSASCRIPT_WORDS. A script from a file or stdin is denied.
+osascript is denied off the runner unless every argument is `-e SCRIPT` and
+each script fully matches OSASCRIPT_ALLOWED (`return` with a literal, or
+`display notification` with literal strings). A script from a file or stdin,
+and any `-l`, `-s` or `-i`, is denied.
 
-Self-disable guard: a Bash command that writes, moves, deletes, truncates or
-chmods live-testing.json (by any path that resolves to it, a symlink to it, a
-glob that matches it, or a directory that holds it), and any command that runs
-`ccgm-machine-id --write-runner`, is denied on every machine, whether or not
-the config exists. An unreadable segment that mentions live-testing.json is
-denied. The bring-up runs `--write-runner` outside a Claude Bash call.
+Config self-protection is an allowlist. A segment is denied when any argument
+resolves to live-testing.json (symlinks, `..`, `~`, `$HOME` and matching
+globs included) or to a directory above it, up to the home directory, unless
+the program is in READ_ONLY. A redirection to the config is always denied.
+A segment that mentions `.claude` (or runs in that directory after a `cd`)
+and has an argument the hook cannot resolve (`$`, a backtick, an unquoted
+glob) is denied unless the program is read-only. When an earlier segment sets
+a variable or makes a link (`ln`, `cp -s`, `cp -l`), a later path-changing
+program with an unresolvable argument is denied. `ccgm-machine-id
+--write-runner` is denied. All of it applies on every machine, and whether or
+not the config exists. An unreadable segment that mentions live-testing.json
+is denied. The bring-up runs `--write-runner` outside a Claude Bash call.
 Writes through the Edit or Write tools are out of scope for this hook.
 
 Ceiling: a GUI app whose process name starts with a lowercase letter and is
-not in GUI_LOWER passes the gate. A glob or relative name reached after a
-`cd` is caught only by its name (four or more literal characters) or when
-the command mentions `.claude`. A file name assembled at run time passes.
-Widen the table when a real case slips through.
+not in GUI_LOWER passes the table. A file name assembled at run time, in a
+segment that never mentions `.claude`, passes the self-protection. Widen the
+tables when a real case slips through.
 """
 from __future__ import annotations
 
@@ -67,18 +74,23 @@ GUI_LOWER = frozenset({
     "arc", "discord", "zoom", "spotify", "electron",
 })
 KILL_VALUE_OPTS = frozenset({"-s", "-u", "-U", "-g", "-G", "-P", "-t", "-F"})
-OSASCRIPT_WORDS = ("tell application", "system events", "keystroke", "key code", "key down", "click",
-                   "activate", "launch", "reopen", "open", "frontmost", "run")
+_LIT = r'(?:-?\d+(?:\.\d+)?|"[^"\\$`\n]*")'
+_STR = r'"[^"\\$`\n]*"'
+OSASCRIPT_ALLOWED = re.compile(
+    rf"return\s+{_LIT}|display notification {_STR}(?: with title {_STR})?(?: subtitle {_STR})?")
 CONFIG_NAME = "live-testing.json"
 CONFIG_MENTION = re.compile(r"live-testing\.json")
 MUT_ALL = frozenset({
     "rm", "rmdir", "unlink", "mv", "tee", "truncate", "chmod", "chown", "chgrp", "chflags", "ln",
     "touch", "shred", "sponge", "patch", "ed", "ex", "vi", "vim", "nano", "emacs", "xattr",
 })
-MUT_DEST = frozenset({"cp", "install", "rsync", "ditto"})  # only the destination changes
-MUT_ANCESTOR = frozenset({"rm", "rmdir", "mv", "chmod", "chown", "chgrp", "chflags", "shred"})
-INTERPRETERS = re.compile(r"(python|perl|ruby|php|node|nodejs|awk|gawk|sh|bash|zsh|dash|ksh|xargs|eval)[0-9.]*")
-FIND_ACTIONS = frozenset({"-delete", "-exec", "-execdir", "-ok", "-okdir"})
+MUT_DEST = frozenset({"cp", "install", "rsync", "ditto"})
+READ_ONLY = frozenset({
+    "cat", "head", "tail", "less", "jq", "ls", "stat", "grep", "rg", "wc", "file", "diff", "test", "[",
+    "echo", "printf", "pwd",
+})
+SETTERS = frozenset({"export", "declare", "typeset", "readonly", "local", "for", "select", "read",
+                     "mapfile", "readarray", "alias"})
 REDIRECT = re.compile(r"^(?:\d*|&)(?:>>|>\||>)(.*)$", re.S)
 OPEN_FLAG = re.compile(r"-[A-Za-z]*[ab][A-Za-z]*")
 
@@ -147,18 +159,11 @@ def _argv_hit(argv: list[str], segment: str) -> bool:
 
 
 def _osascript_hit(args: list[str]) -> bool:
-    """True unless the script is inline (`-e`) and holds none of OSASCRIPT_WORDS."""
-    scripts, i = [], 0
-    while i < len(args):
-        if args[i] == "-e" and i + 1 < len(args):
-            scripts.append(args[i + 1])
-            i += 2
-        elif args[i] in ("-l", "-s") and i + 1 < len(args):
-            i += 2
-        else:
-            return True  # a file, stdin, -i or an option this gate does not know
-    joined = " ".join(scripts).lower()
-    return not scripts or "$" in joined or any(w in joined for w in OSASCRIPT_WORDS)
+    """True unless every argument is `-e SCRIPT` and each script fully matches
+    OSASCRIPT_ALLOWED (a literal `return`, or `display notification`)."""
+    if not args or len(args) % 2 or any(a != "-e" for a in args[::2]):
+        return True  # a file, stdin, -l, -s, -i or any option the allowlist does not cover
+    return not all(OSASCRIPT_ALLOWED.fullmatch(script) for script in args[1::2])
 
 
 def _segment_hit(segment: str) -> bool:
@@ -195,26 +200,33 @@ def _expand(value: str) -> str:
     return value.replace("${HOME}", home).replace("$HOME", home)
 
 
-def _names_config(candidates: list[str], config: Path, cwd: str, ancestor: bool) -> bool:
-    """True when a word names the config: by file name, by a glob with four or
-    more literal characters that matches the name, or by a path that resolves
-    to it (symlinks, `..` and `~` included), or to a directory that holds it."""
+def _unresolvable(value: str, text: str, quoted: bool) -> bool:
+    """A word the hook cannot turn into one fixed path: a variable other than
+    HOME, a substitution, or an unquoted glob."""
+    if value == "$" or re.search(r"\$(?!HOME\b|\{HOME\})|`", text) or re.search(r"\$(?!HOME\b|\{HOME\})|`", value):
+        return True
+    return not quoted and bool(re.search(r"[*?\[]", value))
+
+
+def _resolves_to(cand: str, config: Path, cwd: str) -> bool:
+    """True when the word is the config, a symlink to it, a glob that matches
+    it, or a directory that holds it (up to the home directory)."""
+    if not cand or cand == "$":
+        return False
     real = os.path.realpath(config)
-    for cand in candidates:
-        if not cand or cand == "$":
-            continue
-        base = cand.rstrip("/").rsplit("/", 1)[-1]
-        if base == CONFIG_NAME:
+    parent = os.path.dirname(real)
+    home = os.path.realpath(os.path.expanduser("~"))
+    floor = home if real.startswith(home + os.sep) else parent
+    base = cand.rstrip("/").rsplit("/", 1)[-1]
+    if base == CONFIG_NAME:
+        return True
+    if re.search(r"[*?\[]", base) and len(re.sub(r"[*?\[\]]", "", base)) >= 4 and fnmatch.fnmatch(CONFIG_NAME, base):
+        return True
+    path = os.path.join(cwd, _expand(cand))
+    for p in (glob.glob(path) if re.search(r"[*?\[]", path) else [path]):
+        got = os.path.realpath(p)
+        if got == real or (real.startswith(got.rstrip(os.sep) + os.sep) and len(got) >= len(floor)):
             return True
-        globby = re.search(r"[*?\[]", base)
-        if globby and len(re.sub(r"[*?\[\]]", "", base)) >= 4 and fnmatch.fnmatch(CONFIG_NAME, base):
-            return True
-        path = os.path.join(cwd, _expand(cand))
-        paths = glob.glob(path) if re.search(r"[*?\[]", path) else [path]
-        for p in paths:
-            got = os.path.realpath(p)
-            if got == real or (ancestor and real.startswith(got.rstrip(os.sep) + os.sep)):
-                return True
     return False
 
 
@@ -222,7 +234,28 @@ def _config_mention(text: str) -> bool:
     return bool(CONFIG_MENTION.search(text)) or ("--write-runner" in text and "ccgm-machine-id" in text)
 
 
-def _self_disable_segment(segment: str, config: Path, cwd: str, claude_text: bool) -> bool:
+def _links(name: str, args: list[str]) -> bool:
+    if name == "ln":
+        return True
+    return name == "cp" and any(re.fullmatch(r"-[A-Za-z]*[sl][A-Za-z]*|--symbolic-link|--link", a) for a in args)
+
+
+def _changes_paths(name: str, args: list[str]) -> bool:
+    return (name in MUT_ALL or name in MUT_DEST or name == "dd"
+            or (name in ("sed", "perl") and any(re.fullmatch(r"-[A-Za-z]*i.*|--in-place.*", a) for a in args)))
+
+
+class _Walk:
+    """State carried along the segments of one command."""
+
+    def __init__(self, config: Path, cwd: str) -> None:
+        self.config, self.cwd = config, cwd
+        self.indirection = False  # a link or a variable was set earlier
+        self.cwd_unknown = False
+
+
+def _self_protect_segment(segment: str, walk: _Walk) -> bool:
+    config, cwd = walk.config, walk.cwd
     words = segment_words(segment)
     if words is None:  # past a lexer cap
         return _config_mention(segment)
@@ -231,48 +264,69 @@ def _self_disable_segment(segment: str, config: Path, cwd: str, claude_text: boo
     normal = command_words(values)
     if normal is None:  # the front of the segment cannot be read
         return _config_mention(segment)
+    assignments, argv = normal
     if "--write-runner" in values and any(v.rsplit("/", 1)[-1] == "ccgm-machine-id" for v in values):
         return True
-    for k, word in enumerate(words):  # redirection to the config
+    for k, word in enumerate(words):  # a redirection target is always a write
         match = REDIRECT.match(values[k]) if not word.quoted else None
         if match:
-            target = match.group(1) or (values[k + 1] if k + 1 < len(values) else "")
-            tail = texts[k + 1] if not match.group(1) and k + 1 < len(texts) else match.group(1)
-            if _names_config([target, tail], config, cwd, False):
+            j = k if match.group(1) else k + 1
+            rest = match.group(1) or (values[k + 1] if k + 1 < len(values) else "")
+            text = _strip(match.group(1)) if match.group(1) else (texts[k + 1] if k + 1 < len(texts) else "")
+            quoted = words[j].quoted if j < len(words) else False
+            if _resolves_to(rest, config, cwd) or _resolves_to(text, config, cwd):
                 return True
-    argv = normal[1]
+            if ".claude" in segment and _unresolvable(rest, text, quoted):
+                return True
     if not argv:
+        walk.indirection = walk.indirection or bool(assignments)
         return False
     base = len(values) - len(argv)
     name = argv[0].rsplit("/", 1)[-1]
-    args = list(zip(argv[1:], texts[base + 1:]))
-    pairs = [(v, t) for v, t in args if not v.startswith("-")]
+    args = argv[1:]
+    items = [(v, texts[base + 1 + i], words[base + 1 + i].quoted) for i, v in enumerate(args)]
+    # cwd tracking: `cd X` moves the directory later segments resolve against.
+    if name in ("cd", "pushd"):
+        target = next(((v, t, q) for v, t, q in items if not v.startswith("-")), None)
+        if target is None:
+            walk.cwd = os.path.expanduser("~")
+        elif _unresolvable(*target):
+            walk.cwd_unknown = walk.cwd_unknown or ".claude" in segment
+        else:
+            walk.cwd = os.path.realpath(os.path.join(cwd, _expand(target[0])))
+        return False
+    setter = bool(assignments) or name in SETTERS or _links(name, args)
+    if name in READ_ONLY:
+        walk.indirection = walk.indirection or setter
+        return False
     mention = _config_mention(segment)
-    if name in MUT_ALL:
-        if mention or any(_names_config([v, t], config, cwd, name in MUT_ANCESTOR) for v, t in pairs):
-            return True
-        return claude_text and any(re.search(r"[*?\[]", v) for v, _ in pairs)
-    if name in MUT_DEST:
-        return bool(pairs) and _names_config(list(pairs[-1]), config, cwd, False)
-    if name == "dd":
-        return any(v.startswith("of=") and _names_config([v[3:], t[3:]], config, cwd, False) for v, t in args)
-    if name in ("sed", "perl") and any(re.fullmatch(r"-[A-Za-z]*i.*|--in-place.*", v) for v, _ in args):
-        return mention or any(_names_config([v, t], config, cwd, False) for v, t in pairs)
-    if name == "find" and FIND_ACTIONS & set(argv):
-        return mention or any(_names_config([v, t], config, cwd, True) for v, t in pairs)
-    if INTERPRETERS.fullmatch(name):
-        return mention
-    return False
+    sensitive = (".claude" in segment or walk.cwd_unknown
+                 or os.path.realpath(walk.cwd) == os.path.dirname(os.path.realpath(config)))
+    hit = mention
+    changes = _changes_paths(name, args)
+    for v, t, q in items:
+        cands = [v, t] + [x.split("=", 1)[1] for x in (v, t) if "=" in x and not x.startswith("-")]
+        if any(_resolves_to(c, config, walk.cwd) for c in cands):
+            hit = True
+        unresolved = _unresolvable(v, t, q)
+        if unresolved and sensitive:
+            hit = True
+        if unresolved and changes and walk.indirection:  # a link or variable may point at the config
+            hit = True
+    if walk.cwd_unknown and changes and any(not v.startswith("-") for v, _, _ in items):
+        hit = True
+    walk.indirection = walk.indirection or setter
+    return hit
 
 
-def self_disable_hit(command: str, config: Path, cwd: str) -> bool:
+def self_protect_hit(command: str, config: Path, cwd: str) -> bool:
     if not LEXER:
         return _config_mention(command)
     segments, coarse_only, ambiguous = policy_segments(command)
     if ambiguous and _config_mention(command):
         return True
-    claude_text = ".claude" in command or str(config.parent) in command
-    return any(_self_disable_segment(s, config, cwd, claude_text) for s in segments + coarse_only)
+    walk = _Walk(config, cwd)
+    return any([_self_protect_segment(s, walk) for s in segments + coarse_only])
 
 
 def load_runner(path: Path) -> tuple[str, str | None]:
@@ -312,7 +366,7 @@ def decide(command: str, *, uuid_provider=machine_uuid, config_path: Path | None
     if not command:
         return None
     path = config_path or CONFIG.expanduser()
-    if self_disable_hit(command, path, cwd or os.getcwd()):
+    if self_protect_hit(command, path, cwd or os.getcwd()):
         return (f"live-testing gate: this command changes {path} or runs `ccgm-machine-id --write-runner`. "
                 "An agent must not edit the gate. Ask the operator to do it in their own terminal.")
     if not table_hit(command):

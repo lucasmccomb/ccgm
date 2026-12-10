@@ -124,7 +124,6 @@ class GateDecisionTest(TempDirCase):
         rows = [
             "xcrun simctl list devices",
             "xcrun simctl bootstatus booted",
-            "osascript -e 'display dialog \"hi\"'",
             "killall node",
             "pkill -f vite",
             "echo 'open -a Safari'",
@@ -214,36 +213,53 @@ class GateDecisionTest(TempDirCase):
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, OTHER))
 
-    def test_osascript_denied_off_runner_unless_inline_and_plain(self):
+    def test_osascript_denied_off_runner_unless_inline_script_matches_the_allowlist(self):
         denied = [
             "osascript script.scpt",
             "osascript /tmp/a.applescript",
             "osascript",
             "osascript -i",
             "echo 'beep' | osascript",
-            "osascript <<EOF\nbeep\nEOF",
-            "osascript -e 'beep' extra.scpt",
+            "osascript <<EOF\nreturn 1\nEOF",
+            "osascript -e 'return 1' extra.scpt",
             "osascript -e \"$SCRIPT\"",
             "osascript -e 'tell application \"Finder\" to get name'",
             "osascript -e 'tell app \"System Events\" to get name'",
-            "osascript -e 'key code 36'",
-            "osascript -e 'key down shift'",
-            "osascript -e 'launch'",
-            "osascript -e 'reopen'",
-            "osascript -e 'open location \"x\"'",
-            "osascript -e 'get frontmost'",
-            "osascript -e 'run script \"x\"'",
+            "osascript -e 'display dialog \"hi\"'",
+            "osascript -e 'beep'",
+            "osascript -e 'say \"x\"'",
+            "osascript -e 'set volume 0'",
+            "osascript -e 'do shell script \"id\"'",
+            "osascript -e 'return (do shell script \"id\")'",
+            "osascript -e 'return \"a\" & (do shell script \"id\")'",
+            "osascript -e 'display notification \"x\"; beep'",
+            "osascript -e 'display notification \"x\" & (do shell script \"id\")'",
+            "osascript -e 'return 1' -e 'beep'",
+            "osascript -l JavaScript -e '1+1'",
+            "osascript -l AppleScript -e 'return 1'",
+            "osascript -s h -e 'return 1'",
+            "osascript -e 'return \"$HOME\"'",
+            "osascript -e 'return \"a\\\"b\"'",
             "osascript -e 'ACTIVATE'",
-            "osascript -l JavaScript -e 'Application(\"X\").activate()'",
-            "bash -c 'osascript -e beep'",
-            "osascript -e 'beep' | xargs echo $(",
+            "osascript -e 'key code 36'",
+            "bash -c 'osascript -e \"return 1\"'",
+            "osascript -e 'return 1' | xargs echo $(",
         ]
         for command in denied:
             with self.subTest(command=command):
                 self.assertIsNotNone(self.decide(command, OTHER))
                 self.assertIsNone(self.decide(command, RUNNER))
-        for command in ("osascript -e 'display dialog \"hi\"'", "osascript -e 'return 1' -e 'return 2'",
-                        "/usr/bin/osascript -l JavaScript -e '1+1'"):
+        allowed = [
+            "osascript -e 'return 1'",
+            "osascript -e 'return \"hello world\"'",
+            "osascript -e 'display notification \"done\"'",
+            "osascript -e 'display notification \"done\" with title \"CI\"'",
+            "osascript -e 'display notification \"done\" with title \"CI\" subtitle \"x\"'",
+            "osascript -e 'return 1' -e 'return 2'",
+            "/usr/bin/osascript -e 'return 3.5'",
+            "env X=1 osascript -e 'return -2'",
+        ]
+        for command in allowed:
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, OTHER))
 
@@ -333,13 +349,77 @@ class GateDecisionTest(TempDirCase):
             with self.subTest(command=command[:50]):
                 self.assertIsNotNone(self.decide(command, RUNNER))
 
-    def test_reading_the_config_and_the_machine_id_is_allowed(self):
-        c = str(self.config)
-        for command in (f"cat {c}", f"jq .runner_uuid {c}", f"ls -l {c}", f"grep runner {c}",
-                        "ccgm-machine-id", "echo live-testing.json", "git log -- live-testing.json",
-                        f"cp {c} /tmp/backup.json"):
+    def test_read_only_programs_may_name_the_config_and_its_directory(self):
+        c, d = str(self.config), str(self.claude)
+        rows = [
+            f"cat {c}", f"head -n 1 {c}", f"tail {c}", f"less {c}", f"jq .runner_uuid {c}",
+            f"ls -l {c}", f"ls {d}", f"stat {c}", f"grep runner {c}", f"grep -r x {d}", f"rg runner {c}",
+            f"wc -c {c}", f"file {c}", f"diff {c} /tmp/x", f"test -f {c}", f"[ -f {c} ]",
+            f"cat {d}/*", f"ls {d}/$X", f"cat ~/.claude/$X", "ccgm-machine-id", f"cd {d}",
+            "echo live-testing.json",
+        ]
+        for command in rows:
             with self.subTest(command=command):
                 self.assertIsNone(self.decide(command, OTHER), command)
+
+    def test_any_other_program_naming_the_config_or_its_directory_is_denied(self):
+        c, d = str(self.config), str(self.claude)
+        rows = [
+            f"sed -n p {c}", f"awk '{{print}}' {c}", f"git log -- {c}", f"cp {c} /tmp/backup.json",
+            f"cp -r {d} /tmp/backup", f"tar -cf /tmp/x.tar {d}", f"tar -xf /tmp/x.tar -C {d}",
+            f"ln -s {c} /tmp/l", f"ln {c} /tmp/l", f"ln -s {d} /tmp/d", f"cp -s {c} /tmp/l",
+            f"cp -l {c} /tmp/l", f"mv /tmp/x {c}", f"mv /tmp/x {d}", f"rsync {c} /tmp/x",
+            f"chmod -R 777 {d}", f"git -C {d} status", f"find {d} -name x",
+            f"xargs -a {c} echo", f"cp /tmp/x {d}/",
+        ]
+        for command in rows:
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command, RUNNER), command)
+
+    def test_unresolvable_argument_in_a_segment_that_mentions_dot_claude_is_denied(self):
+        d = str(self.claude)
+        rows = [
+            f"rm {d}/$X", "rm ~/.claude/$X", "rm ~/.claude/*", f"rm {d}/*", f"rm {d}/live-t?sting.js?n",
+            f"touch {d}/`echo f`", f"touch {d}/$(echo f)", f"chmod 000 {d}/[a-z]*", "mv ~/.claude/${X} /tmp/x",
+            f"cd {d} && rm *", f"cd {d} && rm $X", f"cd {d} && chmod 000 *", f"cd ~/.claude/$S && rm x",
+            f"pushd {d} && rm -f *",
+        ]
+        for command in rows:
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command, RUNNER), command)
+
+    def test_dot_claude_paths_that_cannot_reach_the_config_stay_allowed(self):
+        wt = self.claude / "worktrees" / "e4"
+        wt.mkdir(parents=True)
+        rows = [
+            f"cd {wt} && git add modules/*", f"cd {wt} && npm test", f"git -C {wt} status",
+            f"rm {wt}/x.txt", f"cd {wt} && rm *.tmp", "rm /tmp/x", "rm $X", "rm *", "npm run build",
+        ]
+        for command in rows:
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, RUNNER), command)
+
+    def test_a_link_or_variable_followed_by_a_path_change_that_cannot_be_resolved_is_denied(self):
+        rows = [
+            "L=$(echo ~/.claude)/live-testing.json; rm $L",
+            "D=$HOME/.claude && rm -rf $D",
+            "X=1; rm $Y",
+            "export D=/x; chmod 000 $D/f",
+            "ln -s /dev/null /tmp/l; rm $X",
+            "ln -s /dev/null /tmp/l && truncate -s 0 $X",
+            "cp -s a b; chmod 600 *",
+            "cp --symbolic-link a b; mv $A /tmp/z",
+            "cp -al a b; rm $A",
+            "for f in x; do rm $f; done",
+            "read A; rm $A",
+        ]
+        for command in rows:
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.decide(command, RUNNER), command)
+        for command in ("X=1 npm test", "FOO=bar; npm test", "ln -s a b && ls $Y", "X=1; ls $Y",
+                        "ln -s a b && rm c", "X=1; echo $X", "rm $Y; X=1"):
+            with self.subTest(command=command):
+                self.assertIsNone(self.decide(command, RUNNER), command)
 
     def test_no_config_file_means_the_gate_is_off(self):
         self.config.unlink()
