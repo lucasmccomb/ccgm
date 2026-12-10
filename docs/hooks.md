@@ -546,7 +546,7 @@ Deterministic measurement oracle for the rest of the dynamic rule-loading work: 
 
 ### subagent-stop-check.py
 
-**Type**: SubagentStop
+**Type**: SubagentStop (not registered; the file ships until a later change deletes it)
 **Module**: subagent-patterns
 **Can block**: Yes (one narrow case)
 
@@ -558,13 +558,13 @@ An earlier version called Haiku on every subagent stop to judge whether the agen
 
 ### task-completed-check.py
 
-**Type**: TaskCompleted
+**Type**: TaskCompleted (not registered; the file ships until a later change deletes it)
 **Module**: subagent-patterns
 **Can block**: No (always allows)
 
 Always allows completion. Writes a stderr warning when the task description is empty or placeholder-like (`todo`, `tbd`, `wip`, and similar), but never blocks on it.
 
-The slot is kept registered so deterministic logic can be added later — telemetry, description linting — without a new registration. Like `subagent-stop-check.py`, this replaced a Haiku-backed version that blocked legitimate completions from inputs (`task_subject`, `task_description`) that cannot support the judgment.
+The slot is no longer registered; the file stays until a later change deletes it. Like `subagent-stop-check.py`, this replaced a Haiku-backed version that blocked legitimate completions from inputs (`task_subject`, `task_description`) that cannot support the judgment.
 
 ---
 

@@ -293,7 +293,7 @@ Highlights of the catalog:
 | Session lifecycle | `/startup`, `/handoff`, `/sds`, `/checkpoint`, `/recall` |
 | Safety modes | `/freeze`, `/unfreeze`, `/guard`, `/advisor` |
 | Worktrees | `/worktree-start`, `/worktree-finish`, `/worktree-sweep` |
-| Multi-agent & remote | `/workspace-setup`, `/dispatch`, `/dispatch-status`, `/dispatch-stop`, `/vm-manage`, `/onremote`, `/agents` |
+| Multi-agent & remote | `/workspace-setup`, `/dispatch`, `/dispatch-status`, `/dispatch-stop`, `/vm-manage`, `/onremote` |
 | Research & content | `/research`, `/deepresearch`, `/brand`, `/brand-check`, `/transcript`, `/copycat` |
 | Docs & onboarding | `/docupdate`, `/onboarding`, `/walkthrough`, `/capabilities`, `/promote-rule`, `/pressure-test` |
 | Misc | `/debug`, `/launch`, `/ccgm-sync`, `/cws-submit`, `/todo-create`, `/todo-triage`, `/todo-resolve`, `/make-interfaces-feel-better`, `/agent-native-audit` |
@@ -316,7 +316,7 @@ Decisions with their rationale, in roughly the order they were made:
 12. **Worktrees over clones for parallel delegation; teardown mandatory.** Ephemeral per-unit isolation with enforced cleanup replaced permanent clone farms after the disk incident; clones remain for the enumerated cases worktrees can't serve (long-lived agents, per-branch ports, cross-machine dispatch).
 13. **Fail-open vs fail-closed chosen per gate, documented per gate.** Broken git state never bricks a session; anything that would *widen* a gate or *admit* an automated write fails closed.
 14. **Model economics are a design input.** Fan-out agents default to cheaper models and lower effort; several commands were deliberately upgraded from the cheapest tier when reliability data demanded it; the heavy-agent concurrency cap came from a measured throttle incident.
-15. **Deprecate, don't delete.** The Go agent-manager was superseded, then deleted in Epic 5.
+15. **Deprecate first, delete when nothing depends on it.** The Go agent-manager was superseded, then deleted in Epic 5.
 16. **Ship capabilities wired-but-off when the evidence isn't in.** Optimistic memory integration is fully built, red-teamed, and held closed by its own eval gate until mined memory beats the full-context baseline — the gate's honesty matters more than the feature's activation.
 17. **Dogfooding as architecture.** CCGM develops itself: symlink installs from a canonical clone, a reverse-sync command for changes made in the live config, workspace clones for parallel CCGM development, and a post-merge hook that updates the canonical clone automatically.
 18. **Capability removal, not prompting, is what holds a delegation posture.** Prior-art research into production orchestrator incidents found the same pattern three separate times: a prompt-only "you never implement" instruction holds until an integration-pressure moment, then the orchestrator patches inline anyway — and the fix that held in every documented case was removing the capability, not writing a better prompt. Advisor mode's PreToolUse gate applies that lesson to CCGM itself: a denial is steering ("delegate this"), not an obstacle, and hardening the gate's own shell-parsing model went through the same discipline it enforces — spec it, delegate it, adversarially review it, fix, repeat.

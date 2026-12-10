@@ -37,10 +37,29 @@ J
     echo "  FAIL: a /agents reference should exit non-zero"; rc=1
   else echo "  PASS: a /agents reference exits non-zero"; fi
 
-  printf 'See ~/.claude/hooks/gone.py\n' > "$tmp/modules/scratch/README.md"
+  # An uninstalled target must fail whatever its depth: a folder file, a
+  # top-level file, or a file in a folder no module installs.
+  local ref
+  for ref in "hooks/gone.py" "statusline-command.sh" "github-repo-protocols.md" "preamble/preamble.md"; do
+    printf 'See ~/.claude/%s\n' "$ref" > "$tmp/modules/scratch/README.md"
+    if CCGM_DANGLING_ROOT="$tmp" python3 -I "$CHECK" >/dev/null; then
+      echo "  FAIL: uninstalled path $ref should exit non-zero"; rc=1
+    else echo "  PASS: uninstalled path $ref exits non-zero"; fi
+  done
+
+  # A top-level target that a module.json installs, and runtime state, pass.
+  printf 'See ~/.claude/top.md and ~/.claude/projects/x/y.jsonl\n' > "$tmp/modules/scratch/README.md"
+  python3 - "$tmp/modules/scratch/module.json" <<'P'
+import json, sys
+p = sys.argv[1]
+d = json.load(open(p))
+d["files"]["top.md"] = {"target": "top.md", "type": "doc"}
+json.dump(d, open(p, "w"))
+P
+  : > "$tmp/modules/scratch/top.md"
   if CCGM_DANGLING_ROOT="$tmp" python3 -I "$CHECK" >/dev/null; then
-    echo "  FAIL: an uninstalled path should exit non-zero"; rc=1
-  else echo "  PASS: an uninstalled path exits non-zero"; fi
+    echo "  PASS: an installed top-level target and runtime state exit 0"
+  else echo "  FAIL: an installed top-level target and runtime state should exit 0"; rc=1; fi
   return $rc
 }
 

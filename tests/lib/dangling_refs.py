@@ -3,9 +3,10 @@
 
 Two kinds of reference are checked, and nothing else:
 
-1. Installed path. A written path `~/.claude/<dir>/<rest>` (or `$HOME/.claude/...`)
-   with <dir> in INSTALLED_DIRS must equal a `target` that some module.json
-   installs, or be a folder prefix of one (a trailing slash, or no file name).
+1. Installed path. Any written path `~/.claude/<path>` (or `$HOME/.claude/...`)
+   must equal a `target` that some module.json installs (top-level files
+   included), or be a folder prefix of one, or start with a RUNTIME entry: state
+   that modules write while they run and never install.
 2. Command name. A backticked `/name` or `/name args` (name = lowercase letters,
    digits, hyphens) must match a command or skill name (or a Claude Code built-in in BUILTINS): the `name:` in
    frontmatter of a module's commands/*.md or skills/*/SKILL.md, or the file stem.
@@ -22,10 +23,18 @@ import sys
 ROOT = os.environ.get("CCGM_DANGLING_ROOT") or os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 # Claude Code built-ins. A module may name these; they are not module commands.
 BUILTINS = {"autocompact", "clear", "compact", "config", "context", "cost", "effort", "help", "init", "memory", "model", "permissions", "resume", "rewind", "status"}
-INSTALLED_DIRS = ("commands", "skills", "agents", "lib", "bin", "hooks", "scripts", "rules")
+# Paths under ~/.claude that modules create at run time. Add an entry only for
+# state a module writes; a path a module installs comes from its module.json.
+RUNTIME = (
+    ".ccgm.env", ".ccgm-manifest.json", "autoheal", "dreaming", "projects",
+    "cross-agent-review", "learnings", "logs", "advisor-mode", "freeze-dir.txt",
+    "handoffs", "persist", "checkpoints", "git-flow-direct-to-main-repos.json",
+    "git-flow-protected-branches.json", "sessions", "ideation", "rule-loading",
+    "retro-context.md", "mcp.json", "local", "etp-receipts",
+)
 TEXT_EXT = {".md", ".json", ".sh", ".py", ".txt", ".yaml", ".yml", ".mjs", ".toml"}
 
-PATH_RE = re.compile(r"(?:~|\$HOME|\$\{HOME\})/\.claude/((?:%s)/[A-Za-z0-9_./-]*)" % "|".join(INSTALLED_DIRS))
+PATH_RE = re.compile(r"(?:~|\$HOME|\$\{HOME\})/\.claude/([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_./-]*)?)")
 CMD_RE = re.compile(r"`/([a-z][a-z0-9-]*)(?:[ `])")
 
 
@@ -72,6 +81,10 @@ def collect():
 
 def path_ok(ref, targets):
     ref = ref.rstrip(".,)")  # sentence punctuation after a path
+    if ref.split("/")[0] in RUNTIME:
+        return True
+    if os.path.basename(ref).split(".")[0] == "foo":  # placeholder in prose
+        return True
     if ref in targets:
         return True
     prefix = ref if ref.endswith("/") else ref + "/"
