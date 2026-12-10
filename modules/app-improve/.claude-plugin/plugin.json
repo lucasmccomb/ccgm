@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "author": {
+    "name": "CCGM"
+  },
+  "description": "An 'Improve this app' box for the owner's own dev apps: a request becomes a sandboxed Claude Code job in a git worktree, the app's checks run in a sandbox, and the change lands as a draft PR or, opt-in, a fast-forward of the dev checkout, with undo. This release ships the core library only; the daemon, widget and CLI follow.",
+  "displayName": "App Improve",
+  "keywords": [
+    "agent",
+    "dev-server",
+    "sandbox",
+    "self-improving-apps",
+    "worktree"
+  ],
+  "license": "MIT",
+  "name": "app-improve"
+}
