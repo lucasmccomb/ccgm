@@ -1,0 +1,182 @@
+// Tests for the widget's pure helpers. No DOM: the helpers take plain objects.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import {
+  buildPayload, capBytes, cssSelector, isAllowedLink, ringBuffer, renderEvent, CAPS, SCREENSHOT_MAX_BYTES,
+} from './app-improve-widget.js';
+
+const bytes = (s) => new TextEncoder().encode(s).length;
+
+test('importing the widget in node registers nothing and throws nothing', () => {
+  assert.equal(typeof globalThis.customElements, 'undefined');
+});
+
+test('capBytes leaves short strings alone', () => {
+  assert.equal(capBytes('hello', 10), 'hello');
+  assert.equal(capBytes(undefined, 10), '');
+});
+
+test('capBytes never splits a multi-byte character', () => {
+  // 'é' is 2 bytes, '€' 3, the emoji 4 (a surrogate pair in UTF-16).
+  const s = 'aé€😀b';
+  assert.equal(capBytes(s, 1), 'a');
+  assert.equal(capBytes(s, 2), 'a');
+  assert.equal(capBytes(s, 3), 'aé');
+  assert.equal(capBytes(s, 6), 'aé€');
+  assert.equal(capBytes(s, 9), 'aé€');
+  assert.equal(capBytes(s, 10), 'aé€😀');
+  for (let n = 0; n < 12; n++) {
+    const out = capBytes(s, n);
+    assert.ok(bytes(out) <= n, `cap ${n}`);
+    assert.ok(!out.includes('�'));
+    assert.ok(s.startsWith(out));
+  }
+});
+
+test('buildPayload caps every field at the daemon limits', () => {
+  const p = buildPayload({
+    text: 'é'.repeat(CAPS.text),
+    route: '/x'.repeat(2000),
+    selector: 'div'.repeat(1000),
+    buildSha: 'a'.repeat(5000),
+    domSubtree: '<p>'.repeat(10000),
+    consoleErrors: 'e'.repeat(10000),
+  });
+  assert.equal(bytes(p.text), CAPS.text);
+  assert.equal(bytes(p.route), CAPS.route);
+  assert.equal(bytes(p.selector), CAPS.selector);
+  assert.equal(bytes(p.buildSha), CAPS.buildSha);
+  assert.equal(bytes(p.domSubtree), CAPS.domSubtree);
+  assert.equal(bytes(p.consoleErrors), CAPS.consoleErrors);
+});
+
+test('buildPayload drops empty fields and never sends appId', () => {
+  const p = buildPayload({ text: 'hi', route: '', selector: null, appId: 'other', screenshotPngBase64: null });
+  assert.deepEqual(p, { text: 'hi' });
+});
+
+test('buildPayload keeps a screenshot at the cap and drops one over it', () => {
+  const atCap = 'A'.repeat((SCREENSHOT_MAX_BYTES / 3) * 4); // decodes to exactly 5 MiB
+  assert.equal(buildPayload({ text: 'x', screenshotPngBase64: atCap }).screenshotPngBase64, atCap);
+  const over = atCap + 'AAAA';
+  assert.equal('screenshotPngBase64' in buildPayload({ text: 'x', screenshotPngBase64: over }), false);
+});
+
+test('isAllowedLink accepts GitHub issue and PR URLs only', () => {
+  assert.ok(isAllowedLink('https://github.com/example-org/example-app/pull/12'));
+  assert.ok(isAllowedLink('https://github.com/example-org/example.app/issues/3'));
+  for (const bad of [
+    'javascript:alert(1)',
+    'JAVASCRIPT:alert(1)//https://github.com/a/b/pull/1',
+    'http://github.com/a/b/pull/1',
+    'https://github.com.evil.example/a/b/pull/1',
+    'https://evil.example/github.com/a/b/pull/1',
+    'https://github.com@evil.example/a/b/pull/1',
+    'https://github.com/a/b/pull/1#frag',
+    'https://github.com/a/b/pull/1?x=1',
+    'https://github.com/a/b/commits/1',
+    'https://github.com/a/b/pull/1\n',
+    'https://github.com/a/b/pull/',
+    '',
+    null,
+    undefined,
+  ]) {
+    assert.equal(isAllowedLink(bad), false, String(bad));
+  }
+});
+
+test('ringBuffer keeps the newest lines within the byte cap', () => {
+  const ring = ringBuffer(20);
+  ring.push('first line');
+  ring.push('second');
+  ring.push('third');
+  assert.ok(bytes(ring.text()) <= 20);
+  assert.equal(ring.text(), 'second\nthird');
+  ring.push('x'.repeat(100));
+  assert.ok(bytes(ring.text()) <= 20);
+  ring.clear();
+  assert.equal(ring.text(), '');
+});
+
+test('ringBuffer stays within 4 KiB under many errors', () => {
+  const ring = ringBuffer(CAPS.consoleErrors);
+  for (let i = 0; i < 1000; i++) ring.push(`Error ${i}: something € failed`);
+  assert.ok(bytes(ring.text()) <= CAPS.consoleErrors);
+  assert.match(ring.text(), /Error 999/);
+});
+
+// A fake element tree: tagName, id, parentElement, children.
+function el(tagName, id, children = []) {
+  const node = { tagName: tagName.toUpperCase(), id: id || '', children, parentElement: null };
+  for (const child of children) child.parentElement = node;
+  return node;
+}
+
+test('cssSelector stops at the nearest plain id', () => {
+  const target = el('span');
+  el('div', 'main', [el('p'), el('p', '', [target])]);
+  assert.equal(cssSelector(target), '#main > p:nth-of-type(2) > span');
+});
+
+test('cssSelector walks to body and numbers same-tag siblings only', () => {
+  const li2 = el('li');
+  const ul = el('ul', '', [el('li'), li2, el('li')]);
+  const body = el('body', '', [el('header'), ul]);
+  el('html', '', [body]);
+  assert.equal(cssSelector(li2), 'body > ul > li:nth-of-type(2)');
+});
+
+test('cssSelector skips ids that are not plain identifiers', () => {
+  const target = el('a', '1"] , *');
+  el('body', '', [target]);
+  assert.equal(cssSelector(target), 'body > a');
+});
+
+// A fake node that records how it was written to.
+function fakeNode() {
+  const node = { writes: [], hidden: true, href: '' };
+  Object.defineProperty(node, 'textContent', {
+    set(v) { node.writes.push(['textContent', v]); node.text = v; },
+    get() { return node.text; },
+  });
+  Object.defineProperty(node, 'innerHTML', {
+    set(v) { node.writes.push(['innerHTML', v]); },
+  });
+  return node;
+}
+
+test('daemon text with markup is rendered as text, never as HTML', () => {
+  const view = { status: fakeNode(), link: fakeNode(), undo: fakeNode() };
+  const xss = '<img src=x onerror=alert(1)>';
+  renderEvent(view, { seq: 1, type: 'state', state: 'failed', message: xss, terminal: true });
+  assert.deepEqual(view.status.writes, [['textContent', `failed: ${xss}`]]);
+  assert.ok(!view.link.writes.some(([kind]) => kind === 'innerHTML'));
+  assert.equal(view.link.hidden, true);
+  assert.equal(view.undo.hidden, true);
+});
+
+test('a landed event shows an allowed PR link and the Undo button', () => {
+  const view = { status: fakeNode(), link: fakeNode(), undo: fakeNode() };
+  const url = 'https://github.com/example-org/example-app/pull/7';
+  renderEvent(view, { type: 'state', state: 'landed', message: 'Landed', prUrl: url, terminal: true });
+  assert.equal(view.link.href, url);
+  assert.deepEqual(view.link.writes, [['textContent', url]]);
+  assert.equal(view.link.hidden, false);
+  assert.equal(view.undo.hidden, false);
+});
+
+test('a landed event with a disallowed link shows no link', () => {
+  const view = { status: fakeNode(), link: fakeNode(), undo: fakeNode() };
+  renderEvent(view, { type: 'state', state: 'landed', message: 'Landed', prUrl: 'javascript:alert(1)', terminal: true });
+  assert.equal(view.link.href, '');
+  assert.equal(view.link.hidden, true);
+});
+
+test('undo events render their status and hide the Undo button', () => {
+  const view = { status: fakeNode(), link: fakeNode(), undo: fakeNode() };
+  view.undo.hidden = false;
+  renderEvent(view, { type: 'undo', status: 'failed', message: 'conflicts with a later request', terminal: true });
+  assert.equal(view.status.text, 'undo failed: conflicts with a later request');
+  assert.equal(view.undo.hidden, true);
+});
