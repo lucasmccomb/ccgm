@@ -76,6 +76,11 @@
       "type": "lib",
       "template": false
     },
+    "lib/verification_gate.py": {
+      "target": "lib/verification_gate.py",
+      "type": "lib",
+      "template": false
+    },
     "lib/shell_segments.py": {
       "target": "lib/shell_segments.py",
       "type": "lib",

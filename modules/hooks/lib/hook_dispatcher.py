@@ -138,6 +138,10 @@ class Result:
     decision: str = PASS
     reason: str = ""
     advisory: str = ""
+    # A rewritten Bash command. Sent as updatedInput only when the final
+    # verdict is allow or ask (or pass in bypass mode), so a rewrite never
+    # approves a command nothing else approved.
+    updated_command: str = ""
 
     def __post_init__(self) -> None:
         if self.decision not in DECISION_RANK:
@@ -202,6 +206,9 @@ class Check:
     runs_in_bypass: bool = True
     short_circuit: bool = False
     per_segment: bool = True
+    rewrites: bool = False
+    # `rewrites` marks a check that may return Result.updated_command. It is
+    # skipped when the dispatcher re-evaluates the rewritten command.
 
 
 @dataclass
@@ -225,7 +232,8 @@ class Manifest:
         return sorted(self.checks, key=lambda c: c.priority)
 
 
-def _emit_and_exit(decision: str, reason: str) -> None:
+def _emit_and_exit(decision: str, reason: str, updated_input: Optional[dict] = None,
+                   bypass: bool = False) -> None:
     """Emit a decision through the hook_utils primitives and terminate.
 
     hard_block → exit 2 (bypass-proof). deny/allow/ask → JSON on stdout,
@@ -234,6 +242,12 @@ def _emit_and_exit(decision: str, reason: str) -> None:
     """
     if decision == HARD_BLOCK:
         hook_utils.hard_block(reason or "hard-blocked")
+    if updated_input is not None:
+        if decision in (ALLOW, ASK):
+            hook_utils.emit_decision(decision, reason, updated_input)
+        if decision == PASS and bypass:
+            # Bypass mode already allows the command; the rewrite adds nothing.
+            hook_utils.emit_decision(ALLOW, "command rewritten by a hook", updated_input)
     if decision in (ALLOW, DENY, ASK):
         hook_utils.emit_decision(decision, reason)
     # PASS: no output, exit 0.
@@ -277,15 +291,41 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
         data = hook_utils.read_hook_input()
 
     bypass = hook_utils.is_bypass_mode(data)
+    decision, reason, rewritten = _evaluate(manifest, data, bypass, final=True)
+    updated_input = None
+    if rewritten:
+        updated_input = {**(data.get("tool_input") or {}), "command": rewritten}
+        # A rewrite must not change the verdict: judge the rewritten command
+        # by every check again (the checks that rewrite are skipped). A
+        # different verdict, a new block included, drops the rewrite.
+        again = {**data, "tool_input": updated_input}
+        if _evaluate(manifest, again, bypass, final=False)[0] != decision:
+            updated_input = None
+    _emit_and_exit(decision, reason, updated_input, bypass)
+
+
+def _evaluate(manifest: "Manifest", data: dict, bypass: bool, final: bool) -> tuple:
+    """Verdict of the manifest on one envelope: (decision, reason, rewritten).
+
+    final=True is the real run: a hard_block exits at once and advisories go
+    to stderr. final=False is the re-check of a rewritten command: nothing is
+    emitted, a hard_block is returned like any other verdict, and checks
+    marked `rewrites` are skipped.
+    """
     segmented = manifest.segmenter is not None
     units = (manifest.segmenter(data) if segmented else None) or [data]
 
     def runnable(check: "Check") -> bool:
-        return check.matches(data) and not (bypass and not check.runs_in_bypass)
+        return (check.matches(data) and not (bypass and not check.runs_in_bypass)
+                and (final or not check.rewrites))
+
+    rewritten = [""]
 
     def run(check: "Check", unit: dict) -> "Result":
         result = check.handler(unit)
-        if result.advisory:
+        if result.updated_command and final:
+            rewritten[0] = result.updated_command
+        if result.advisory and final:
             sys.stderr.write(result.advisory.rstrip("\n") + "\n")
             sys.stderr.flush()
         return result
@@ -307,7 +347,7 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
             if result.decision == PASS:
                 continue
             if check.short_circuit:
-                if result.decision == HARD_BLOCK and not advisory:
+                if result.decision == HARD_BLOCK and not advisory and final:
                     _emit_and_exit(result.decision, result.reason)
                 if result.decision == ASK:
                     pending_ask = pending_ask or result.reason
@@ -337,4 +377,4 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
             if result.decision != PASS and _stricter(result.decision, chain_decision):
                 chain_decision, chain_reason = result.decision, result.reason
 
-    _emit_and_exit(chain_decision or PASS, chain_reason)
+    return chain_decision or PASS, chain_reason, rewritten[0]

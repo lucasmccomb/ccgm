@@ -339,3 +339,90 @@ def careful_check(data: dict) -> "hd.Result":
     if is_destructive:
         return hd.Result(hd.ASK, reason)
     return hd.Result()
+
+
+# ─── commit verification stamp and gate ──────────────────────────────
+def verification_gate_check(data: dict) -> "hd.Result":
+    """Stamp `Verified: <list>` on the agent's commits; gate them in enforce mode.
+
+    Runs once on the whole command. Bypass-safe so an opted-in enforce mode
+    holds in bypass sessions. Any internal error passes (fails open).
+    """
+    try:
+        return _verification_gate(data)
+    except Exception:
+        return hd.Result()
+
+
+def _verification_gate(data: dict) -> "hd.Result":
+    import verification_gate as vg
+
+    command = _command(data)
+    transcript = data.get("transcript_path")
+    if data.get("tool_name", "") != "Bash" or not command or not transcript:
+        return hd.Result()
+    mode = vg.read_mode()
+    if mode == "off":
+        return hd.Result()
+    egw = _load_hook("egw", "enforce-git-workflow.py")
+    cwd = data.get("cwd")
+
+    targets = []  # (segment, repo, message texts)
+    for segment in segment_command(command)[0]:
+        parsed = egw._parse_git_segment(segment, cwd)
+        if not parsed or parsed[0] != "commit":
+            continue
+        opts = egw._commit_options(parsed[1])
+        heredoc = "<<" in segment
+        if opts.dry_run or not (opts.messages or opts.files or heredoc):
+            continue  # nothing to stamp: --amend/--no-edit/-C reuse a message
+        repo = parsed[2] or cwd
+        texts = list(opts.messages)
+        texts += [t for t in (egw._read_message_file(f, repo) for f in opts.files) if t]
+        if heredoc:
+            texts.append(segment[segment.index("<<"):])
+        targets.append((segment, repo, texts))
+    if not targets:
+        return hd.Result()
+
+    kinds = vg.observed_kinds(transcript, command, data.get("tool_use_id") or "")
+    if kinds is None:
+        return hd.Result()
+    stamp = vg.stamp_value(kinds)
+    session = data.get("session_id") or ""
+    rewritten = command
+    for segment, repo, texts in targets:
+        self_declared = vg.has_verified_line(texts)
+        unverified = vg.has_unverified_reason(texts)
+        would_block = stamp == "none" and not unverified
+        record = {
+            "repo": (egw._git_out(["rev-parse", "--show-toplevel"], repo) or "").strip() or repo,
+            "branch": egw.get_current_branch(repo),
+            "stamp": stamp,
+            "would_block": would_block,
+            "mode": mode,
+            "session": session,
+        }
+        if self_declared:
+            record["self_declared"] = True
+        if unverified:
+            record["unverified"] = True
+        if mode == "enforce" and would_block:
+            if vg.should_block(session):
+                record["blocked"] = True
+                vg.log_commit(record)
+                return hd.Result(hd.HARD_BLOCK, (
+                    "Blocked: no verification ran since the last commit "
+                    "(no /verify, review or test run in this session).\n"
+                    "Run /verify, a review, or the tests, then commit again. "
+                    "If the commit cannot be verified, add a line "
+                    "`Unverified: <reason>` to the message.\n"
+                    "Gate mode is set in ~/.claude/verification-gate.json."
+                ))
+            record["escaped"] = True
+        vg.log_commit(record)
+        if not self_declared:
+            candidate = vg.insert_trailer(rewritten, segment, stamp)
+            if candidate:
+                rewritten = candidate
+    return hd.Result(updated_command=rewritten if rewritten != command else "")

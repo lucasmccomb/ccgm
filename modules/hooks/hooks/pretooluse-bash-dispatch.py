@@ -33,6 +33,7 @@ its hard_block is emitted at once.
   40        port_advisory_check         advisory             no           no     command
   50        agent_tracking_check        advisory             no           no     command
   60        migration_timestamp_check   hard_block           yes          no     command
+  65        verification_gate_check     hard_block (enforce) yes          no     command
   70        force_push_main_check       hard_block           yes          no     segment
   80        careful_check               ask                  no           no     segment
   85        ambiguity_check             ask                  no           no     command
@@ -71,6 +72,9 @@ def build_manifest() -> "hd.Manifest":
                    runs_in_bypass=False, short_circuit=False, per_segment=False))
     m.add(hd.Check(60, "migration_timestamp", bash_only, checks.migration_timestamp_check,
                    runs_in_bypass=True, short_circuit=False, per_segment=False))
+    m.add(hd.Check(65, "verification_gate", bash_only, checks.verification_gate_check,
+                   runs_in_bypass=True, short_circuit=False, per_segment=False,
+                   rewrites=True))
     m.add(hd.Check(70, "force_push_main", bash_only, checks.force_push_main_check,
                    runs_in_bypass=True, short_circuit=False))
     m.add(hd.Check(80, "careful", bash_only, checks.careful_check,

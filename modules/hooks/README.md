@@ -81,6 +81,7 @@ cp lib/sched_platform.py ~/.claude/lib/sched_platform.py
 cp lib/hook_dispatcher.py ~/.claude/lib/hook_dispatcher.py
 cp lib/pretooluse_bash_checks.py ~/.claude/lib/pretooluse_bash_checks.py
 cp lib/shell_segments.py ~/.claude/lib/shell_segments.py
+cp lib/verification_gate.py ~/.claude/lib/verification_gate.py
 
 # 3. Make hooks executable
 chmod +x ~/.claude/hooks/*.py
@@ -101,6 +102,67 @@ You can add additional protected branches by creating `~/.claude/git-flow-protec
 ```
 
 The default protected branches are: main, master, production, prod, staging, stag, develop, dev, release, trunk.
+
+## Commit Verification Stamp and Gate
+
+The dispatcher stamps every `git commit` the agent runs with a trailer built
+from what the session did since its previous commit (read from the hook's
+`transcript_path`):
+
+```
+Verified: verify,review,tests
+```
+
+| Value | Source |
+|-------|--------|
+| `verify` | A Skill call to `verify` or `verify-*`, or the user's `/verify` |
+| `review` | A Skill call to `ce-review`, `code-review` or `review-pr` |
+| `tests` | A Bash test run that did not fail: pytest, unittest, npm/pnpm/yarn/bun test, vitest, jest, go test, cargo test, bats, `tests/*.sh` |
+| `none` | None of the above |
+
+The stamp is read from tool calls, so an agent cannot declare it. A commit
+that already carries its own `Verified:` line keeps it and gets no second
+trailer (the log marks it `self_declared`). The trailer names no tool or
+model, so the attribution check does not match it.
+
+**How the stamp reaches the command.** The dispatcher returns `updatedInput`
+(Claude Code applies it with `allow` or `ask`) with `--trailer "Verified: ..."`
+inserted after the `commit` word of the commit segment. It sends the rewrite
+only when the verdict is `allow` or `ask`, or `pass` in a bypass-permissions
+session; a command nothing approved is never approved by a rewrite. In a
+default-permission session whose settings do not allow `git commit`, the
+commit is logged but not stamped. A commit with no message of its own
+(`--amend --no-edit`, `-C`, `--dry-run`) is skipped: its message already
+carries the earlier stamp. `--amend -m ...` is stamped. Commits a person runs
+by hand never reach the hook.
+
+**Modes.** `~/.claude/verification-gate.json` holds `{"mode": "off"}`,
+`{"mode": "observe"}` or `{"mode": "enforce"}`. A missing or invalid file means
+`observe`.
+
+| Mode | Behavior |
+|------|----------|
+| `off` | No stamp, no log |
+| `observe` (default) | Stamp and log; never block |
+| `enforce` | Block (exit 2, holds in bypass mode) a commit stamped `none` unless its message has a line `Unverified: <reason>`. After 2 blocks in one session the next commit passes and the log marks it `escaped`; the count then restarts. |
+
+Every commit appends one JSON line to `~/.claude/verification-gate/log.jsonl`:
+`time`, `repo`, `branch`, `stamp`, `would_block`, `mode`, `session`, plus
+`blocked`, `escaped`, `unverified` or `self_declared` when true. The hook fails
+open: an unreadable transcript, a missing `transcript_path` or any internal
+error means no stamp, no log and no block.
+
+Review the log before enabling `enforce` in a repo: `ccgm-verify-stamps` (from
+the `verification` module) lists commits with `Verified: none` or no trailer and
+counts the commits that would have been blocked.
+
+Limits: the transcript is the main session's, so work done only inside a
+subagent does not count. A test run counts by command name, not by what it
+covered.
+
+**Why this module.** The hook and its `lib/verification_gate.py` live here
+because the dispatcher, the commit parser and the other commit gates are here.
+The query CLI lives in `verification` next to `ccgm-verify-baseline`.
 
 ## Hook Composition Dispatcher (default)
 

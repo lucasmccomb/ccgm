@@ -76,12 +76,13 @@ def is_bypass_mode(data: dict) -> bool:
     return permission_mode(data) in BYPASS_MODES
 
 
-def emit_decision(decision: str, reason: str) -> None:
+def emit_decision(decision: str, reason: str, updated_input: dict | None = None) -> None:
     """Emit a PreToolUse JSON decision and exit 0.
 
     `decision` must be one of 'allow', 'deny', 'ask'. The hook process
     terminates after this call — callers should not assume control
-    returns.
+    returns. `updated_input`, when given, replaces the tool's input (Claude
+    Code honors it with 'allow' or 'ask').
     """
     payload = {
         "hookSpecificOutput": {
@@ -90,6 +91,8 @@ def emit_decision(decision: str, reason: str) -> None:
             "permissionDecisionReason": reason,
         }
     }
+    if updated_input is not None:
+        payload["hookSpecificOutput"]["updatedInput"] = updated_input
     json.dump(payload, sys.stdout)
     sys.stdout.write("\n")
     sys.stdout.flush()

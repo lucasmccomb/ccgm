@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""ccgm-verify-stamps: list commits that were not verified, and summarize the gate log.
+
+  ccgm-verify-stamps [--repo PATH] [--since DATE]
+
+Lists commits whose `Verified:` trailer is `none` or missing, newest first,
+then counts the entries in ~/.claude/verification-gate/log.jsonl (written by
+the commit verification hook) for the same repo and date range. Without
+--repo the commits come from the current directory's repository and the log
+summary covers every repository.
+
+DATE is anything `git log --since` accepts. The log summary filters only
+when DATE is ISO (YYYY-MM-DD); other forms apply to the commit list alone.
+
+Exit codes: 0 done, 2 usage or setup error.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from collections import Counter
+from datetime import datetime
+
+FIELD, RECORD = "\x1f", "\x1e"
+FORMAT = f"%h{FIELD}%s{FIELD}%(trailers:key=Verified,valueonly,separator=%x2C){RECORD}"
+
+
+def git(repo: str, *args: str) -> str:
+    proc = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True)
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or f"git {args[0]} failed")
+    return proc.stdout
+
+
+def unverified_commits(repo: str, since: str | None) -> list[tuple[str, str, str]]:
+    cmd = ["log", f"--format={FORMAT}"]
+    if since:
+        cmd.append(f"--since={since}")
+    rows = []
+    for rec in git(repo, *cmd).split(RECORD):
+        if not rec.strip():
+            continue
+        sha, subject, value = (rec.strip("\n").split(FIELD) + ["", ""])[:3]
+        value = " ".join(value.split())
+        if value in ("", "none"):
+            rows.append((sha, value or "missing", subject))
+    return rows
+
+
+def read_log(since: str | None, repo: str | None) -> list[dict]:
+    path = os.path.expanduser("~/.claude/verification-gate/log.jsonl")
+    floor = None
+    if since:
+        try:
+            floor = datetime.fromisoformat(since).replace(tzinfo=None)
+        except ValueError:
+            print(f"note: --since {since!r} is not ISO; the log summary is not date-filtered",
+                  file=sys.stderr)
+    records = []
+    try:
+        with open(path) as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if repo and os.path.realpath(rec.get("repo", "")) != repo:
+                    continue
+                if floor:
+                    try:
+                        when = datetime.strptime(rec["time"][:19], "%Y-%m-%dT%H:%M:%S")
+                    except (KeyError, ValueError):
+                        continue
+                    if when < floor:
+                        continue
+                records.append(rec)
+    except OSError:
+        pass
+    return records
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="List commits with Verified: none or no trailer.")
+    ap.add_argument("--repo", help="repository path (default: current directory)")
+    ap.add_argument("--since", help="only commits and log entries since DATE")
+    args = ap.parse_args()
+
+    repo = args.repo or os.getcwd()
+    try:
+        toplevel = os.path.realpath(git(repo, "rev-parse", "--show-toplevel").strip())
+        rows = unverified_commits(toplevel, args.since)
+    except (RuntimeError, OSError) as exc:
+        print(f"ccgm-verify-stamps: {exc}", file=sys.stderr)
+        return 2
+
+    print(f"Commits with Verified: none or no trailer in {toplevel}: {len(rows)}")
+    for sha, stamp, subject in rows:
+        print(f"  {sha}  {stamp:<7}  {subject}")
+
+    records = read_log(args.since, toplevel if args.repo else None)
+    would = [r for r in records if r.get("would_block")]
+    print(f"\nGate log: {len(records)} commits logged, {len(would)} would be blocked "
+          f"({sum(1 for r in records if r.get('blocked'))} blocked, "
+          f"{sum(1 for r in records if r.get('escaped'))} escaped after 2 blocks)")
+    for name, n in Counter(r.get("repo", "?") for r in would).most_common():
+        print(f"  {n:>4}  {name}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
