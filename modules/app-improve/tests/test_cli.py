@@ -28,7 +28,7 @@ from app_improve import config, queue
 
 PY = sys.executable
 MODULE = Path(__file__).resolve().parent.parent
-WIDGET_FILES = ("app-improve.vite.js", "app-improve-widget.js")
+WIDGET_FILES = ("app-improve.vite.js", "app-improve-widget.js", "app-improve.vite.d.ts")
 # Account fields a real `claude auth status --json` prints; doctor must never echo them.
 ACCOUNT_EMAIL = "owner@example.invalid"
 TOKEN = "sk-ant-oat01-THIS-IS-THE-SECRET-TOKEN"
@@ -111,6 +111,7 @@ def single_app(tmp_path, vite=VITE_CONFIG):
         "package.json": {"name": "single-app", "scripts": SCRIPTS},
         "package-lock.json": "{}",
         "vite.config.ts": vite,
+        "index.html": "<!doctype html>\n",
         "src/main.ts": "console.log(1)\n",
     })
 
@@ -208,6 +209,7 @@ def test_init_npm_workspaces(tmp_path, mod, env):
         "package-lock.json": "{}",
         "apps/web/package.json": {"name": "web", "scripts": {"lint": "eslint .", "type-check": "tsc"}},
         "apps/web/vite.config.mts": VITE_CONFIG,
+        "apps/web/index.html": "<!doctype html>\n",
         "packages/ui/package.json": {"name": "ui", "scripts": {"test": "vitest"}},
     })
     proc = run(mod, env, "init", "--path", str(repo))
@@ -228,6 +230,7 @@ def test_init_pnpm_workspace(tmp_path, mod, env):
         "pnpm-lock.yaml": "lockfileVersion: 9\n",
         "apps/site/package.json": {"name": "site", "scripts": {"test": "vitest run"}},
         "apps/site/vite.config.js": "export default {\n  plugins: [],\n}\n",
+        "apps/site/index.html": "<!doctype html>\n",
     })
     proc = run(mod, env, "init", "--path", str(repo))
     assert proc.returncode == 0, proc.stderr + proc.stdout
@@ -267,8 +270,10 @@ def test_init_two_vite_apps_needs_app_dir(tmp_path, mod, env):
         "package-lock.json": "{}",
         "apps/a/package.json": {"name": "a"},
         "apps/a/vite.config.ts": VITE_CONFIG,
+        "apps/a/index.html": "<!doctype html>\n",
         "apps/b/package.json": {"name": "b"},
         "apps/b/vite.config.ts": VITE_CONFIG,
+        "apps/b/index.html": "<!doctype html>\n",
     })
     proc = run(mod, env, "init", "--path", str(repo))
     assert proc.returncode != 0
@@ -279,6 +284,152 @@ def test_init_two_vite_apps_needs_app_dir(tmp_path, mod, env):
     proc = run(mod, env, "init", "--path", str(repo), "--app-dir", "apps/b")
     assert proc.returncode == 0, proc.stderr
     assert json.loads((repo / ".app-improve.json").read_text())["appDir"] == "apps/b"
+
+
+# --- init: import placement, type declaration, served page ----------------------
+
+def init_import_case(tmp_path, mod, env, imports):
+    vite = imports + "\nexport default defineConfig({\n  plugins: [react()],\n})\n"
+    repo = single_app(tmp_path, vite=vite)
+    proc = run(mod, env, "init", "--path", str(repo))
+    return repo, proc
+
+
+def test_init_import_after_attribute_clause(tmp_path, mod, env):
+    imports = ('import { defineConfig } from "vite";\n'
+               'import manifest from "./manifest.json" with { type: "json" };\n')
+    repo, proc = init_import_case(tmp_path, mod, env, imports)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    text = (repo / "vite.config.ts").read_text()
+    assert ('import manifest from "./manifest.json" with { type: "json" };\n'
+            'import appImprove from "./app-improve/app-improve.vite.js";\n') in text
+
+
+def test_init_import_after_assert_clause_without_semicolon(tmp_path, mod, env):
+    imports = ("import { defineConfig } from 'vite'\n"
+               "import manifest from './manifest.json' assert { type: 'json' }\n")
+    repo, proc = init_import_case(tmp_path, mod, env, imports)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    text = (repo / "vite.config.ts").read_text()
+    assert ("import manifest from './manifest.json' assert { type: 'json' }\n"
+            "import appImprove from './app-improve/app-improve.vite.js'\n") in text
+
+
+def test_init_import_after_multiline_import(tmp_path, mod, env):
+    imports = ('import { defineConfig } from "vite";\n'
+               'import {\n  a,\n  b,\n} from "./lib.js";\n')
+    repo, proc = init_import_case(tmp_path, mod, env, imports)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    text = (repo / "vite.config.ts").read_text()
+    assert 'import {\n  a,\n  b,\n} from "./lib.js";\nimport appImprove from "./app-improve/app-improve.vite.js";\n' in text
+
+
+def test_init_import_after_multiline_attribute_clause(tmp_path, mod, env):
+    imports = ('import { defineConfig } from "vite";\n'
+               'import data from "./data.json" with {\n  type: "json",\n};\n')
+    repo, proc = init_import_case(tmp_path, mod, env, imports)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    text = (repo / "vite.config.ts").read_text()
+    assert ('with {\n  type: "json",\n};\n'
+            'import appImprove from "./app-improve/app-improve.vite.js";\n') in text
+
+
+def test_init_import_after_multiline_import_without_semicolon(tmp_path, mod, env):
+    imports = "import { defineConfig } from 'vite'\nimport {\n  a,\n  b\n} from './lib'\n"
+    repo, proc = init_import_case(tmp_path, mod, env, imports)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    text = (repo / "vite.config.ts").read_text()
+    assert "} from './lib'\nimport appImprove from './app-improve/app-improve.vite.js'\n" in text
+
+
+def test_init_import_after_side_effect_import(tmp_path, mod, env):
+    imports = 'import { defineConfig } from "vite";\nimport "./x.css";\n'
+    repo, proc = init_import_case(tmp_path, mod, env, imports)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    text = (repo / "vite.config.ts").read_text()
+    assert 'import "./x.css";\nimport appImprove from "./app-improve/app-improve.vite.js";\n' in text
+
+
+def test_init_import_keeps_trailing_comment_on_its_line(tmp_path, mod, env):
+    imports = 'import { defineConfig } from "vite"; // build tool\n'
+    repo, proc = init_import_case(tmp_path, mod, env, imports)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    text = (repo / "vite.config.ts").read_text()
+    assert ('import { defineConfig } from "vite"; // build tool\n'
+            'import appImprove from "./app-improve/app-improve.vite.js";\n') in text
+
+
+def test_init_ignores_dynamic_import_and_import_meta(tmp_path, mod, env):
+    imports = 'import { defineConfig } from "vite";\nimport.meta.url;\nimport("./x.js");\n'
+    repo, proc = init_import_case(tmp_path, mod, env, imports)
+    assert proc.returncode == 0, proc.stderr + proc.stdout
+    text = (repo / "vite.config.ts").read_text()
+    assert 'import { defineConfig } from "vite";\nimport appImprove from' in text
+
+
+@pytest.mark.parametrize("imports", [
+    'import { defineConfig } from "vite";\nimport a from "./a.json" with { type: "json";\n',
+    'import { defineConfig } from "vite";\nimport a = require("./a");\n',
+    'import { defineConfig } from "vite";\nimport a from "./a"; run();\n',
+    'import { defineConfig } from "vite";\nimport {\n  a,\n',
+])
+def test_init_refuses_import_it_cannot_place(tmp_path, mod, env, imports):
+    repo = single_app(tmp_path, vite=imports + "export default defineConfig({ plugins: [] })\n")
+    before = tree(repo)
+    proc = run(mod, env, "init", "--path", str(repo))
+    assert proc.returncode != 0
+    out = proc.stdout + proc.stderr
+    assert "import appImprove from './app-improve/app-improve.vite.js'" in out
+    assert "by hand" in out
+    assert tree(repo) == before
+
+
+def test_init_copies_type_declaration(tmp_path, mod, env):
+    repo = single_app(tmp_path)
+    assert run(mod, env, "init", "--path", str(repo)).returncode == 0
+    dts = repo / "app-improve" / "app-improve.vite.d.ts"
+    assert dts.read_bytes() == (MODULE / "widget" / "app-improve.vite.d.ts").read_bytes()
+    # Static check: tsc is not guaranteed in CI. The plugin's default export is a function
+    # that returns a Vite plugin; the declaration must say the same.
+    text = dts.read_text()
+    assert "import type { Plugin } from 'vite'" in text
+    assert "export default function appImprove(options?: Record<string, unknown>): Plugin" in text
+
+
+def test_init_dry_run_lists_type_declaration(tmp_path, mod, env):
+    repo = single_app(tmp_path)
+    proc = run(mod, env, "init", "--path", str(repo), "--dry-run")
+    assert proc.returncode == 0, proc.stderr
+    assert "app-improve/app-improve.vite.d.ts" in proc.stdout
+
+
+def test_init_refuses_app_without_index_html(tmp_path, mod, env):
+    repo = make_git_repo(tmp_path / "crx", {
+        "package.json": {"name": "crx", "scripts": SCRIPTS},
+        "package-lock.json": "{}",
+        "vite.config.ts": VITE_CONFIG,
+        "manifest.json": {"manifest_version": 3},
+    })
+    before = tree(repo)
+    proc = run(mod, env, "init", "--path", str(repo))
+    assert proc.returncode != 0
+    out = proc.stdout + proc.stderr
+    assert "index.html" in out
+    assert "served by the Vite dev server" in out
+    assert tree(repo) == before
+    assert registry_json() is None
+
+
+def test_init_refuses_workspace_app_without_index_html(tmp_path, mod, env):
+    repo = make_git_repo(tmp_path / "monocrx", {
+        "package.json": {"name": "m", "workspaces": ["apps/*"]},
+        "package-lock.json": "{}",
+        "apps/ext/package.json": {"name": "ext"},
+        "apps/ext/vite.config.ts": VITE_CONFIG,
+    })
+    proc = run(mod, env, "init", "--path", str(repo))
+    assert proc.returncode != 0
+    assert "apps/ext/index.html" in proc.stdout + proc.stderr
 
 
 @pytest.mark.parametrize("files,needle", [
@@ -315,7 +466,8 @@ def test_init_refuses_missing_widget_files(tmp_path, mod, env):
 def test_init_refuses_id_taken_by_other_repo(tmp_path, mod, env):
     repo = single_app(tmp_path)
     other = make_git_repo(tmp_path / "other" / "single-app", {
-        "package.json": {"name": "s"}, "package-lock.json": "{}", "vite.config.ts": VITE_CONFIG})
+        "package.json": {"name": "s"}, "package-lock.json": "{}", "vite.config.ts": VITE_CONFIG,
+        "index.html": "<!doctype html>\n"})
     assert run(mod, env, "init", "--path", str(repo)).returncode == 0
     proc = run(mod, env, "init", "--path", str(other))
     assert proc.returncode != 0
