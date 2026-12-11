@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
+  "author": {
+    "name": "CCGM"
+  },
+  "description": "Diff-triggered, incident-backed checklist per repo. A repo keeps .claude/reliability-checklist.md; each item has a trigger readable from a diff (path globs, regexes over added or removed lines), a check, and the incidents behind it. A deterministic matcher reads the checklist from the base ref and selects the items a diff fires; the /reliability-checklist skill runs each matched check and reports pass, fail, or needs-human. ce-review calls the matcher when the file exists.",
+  "displayName": "Reliability Checklist",
+  "keywords": [
+    "checklist",
+    "diff-triggered",
+    "incidents",
+    "reliability",
+    "review"
+  ],
+  "license": "MIT",
+  "name": "reliability-checklist"
+}

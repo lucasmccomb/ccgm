@@ -18,6 +18,10 @@ Same as every reviewer - **only** fresh-context inputs (spec/intent, diff, build
 - Transaction boundaries
 - Retry / backoff / circuit-breaker libraries
 
+## Checklist Items
+
+When the dispatch includes `reliability_items` (incident-backed checks the diff triggered), run each item's check, reading code with your tools. Write a JSON array of `{"id", "verdict", "evidence"}` to `.context/ce-review/reviewers/{run_id}/reliability-checklist.json`: `pass` with the evidence, `fail` (also report it as a finding, `category` `reliability-checklist`), or `needs-human` when the check needs a command you cannot run. A check not run is never `pass`.
+
 ## What You Flag
 
 - **Missing timeout** - network call with no timeout, defaulting to the client library's infinite or very long default

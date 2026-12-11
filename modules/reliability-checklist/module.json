@@ -1,0 +1,15 @@
+{
+  "name": "reliability-checklist",
+  "displayName": "Reliability Checklist",
+  "description": "Diff-triggered, incident-backed checklist per repo. A repo keeps .claude/reliability-checklist.md; each item has a trigger readable from a diff (path globs, regexes over added or removed lines), a check, and the incidents behind it. A deterministic matcher reads the checklist from the base ref and selects the items a diff fires; the /reliability-checklist skill runs each matched check and reports pass, fail, or needs-human. ce-review calls the matcher when the file exists.",
+  "category": "workflow",
+  "scope": ["global"],
+  "dependencies": [],
+  "files": {
+    "bin/ccgm-reliability-match": { "target": "bin/ccgm-reliability-match", "type": "script", "template": false },
+    "skills/reliability-checklist/SKILL.md": { "target": "skills/reliability-checklist/SKILL.md", "type": "skill", "template": false },
+    "skills/reliability-checklist/references/format.md": { "target": "skills/reliability-checklist/references/format.md", "type": "doc", "template": false }
+  },
+  "tags": ["review", "reliability", "incidents", "checklist", "diff-triggered"],
+  "configPrompts": []
+}

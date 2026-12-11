@@ -1,6 +1,6 @@
 # Module Catalog
 
-CCGM contains <!-- ccgm:generated module-count -->86<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
+CCGM contains <!-- ccgm:generated module-count -->87<!-- /ccgm:generated module-count --> modules across <!-- ccgm:generated category-count -->5<!-- /ccgm:generated category-count --> categories. Each module is self-contained in `modules/{name}/` with a `module.json` manifest, a `README.md`, and its content files.
 
 The tables below are generated from the manifests by `python3 lib/gen-docs.py`. Do not edit them by hand. Each module name links to the module's README, which holds its full behavior and setup. For commands and skills, see the [Commands Reference](commands.md). For preset membership, see [Presets](presets.md).
 
@@ -45,7 +45,7 @@ Slash commands that extend Claude Code with new capabilities.
 | [brainstorm](../modules/brainstorm/README.md) | stable | /brainstorm - hard gate that forbids code, scaffolding, or implementation until a design spec is written and user-approved. | - | 0 | 0 | 1 | 0 | 0 |
 | [brand-naming](../modules/brand-naming/README.md) | stable | Slash commands for brand naming research: /brand (full naming pipeline with word exploration, domain/trademark/app store checks) and /brand-check (single-name deep verification). | - | 0 | 2 | 0 | 0 | 0 |
 | [capability-router](../modules/capability-router/README.md) | stable | /capabilities - a decision map for CCGM's overlapping command/skill clusters. | - | 1 | 1 | 1 | 0 | 0 |
-| [ce-review](../modules/ce-review/README.md) | stable | Unified code-review orchestrator. | compound-knowledge, pr-review-toolkit, subagent-patterns | 0 | 0 | 1 | 10 | 0 |
+| [ce-review](../modules/ce-review/README.md) | stable | Unified code-review orchestrator. | compound-knowledge, pr-review-toolkit, subagent-patterns, reliability-checklist | 0 | 0 | 1 | 10 | 0 |
 | [commands-core](../modules/commands-core/README.md) | stable | Essential slash commands: /commit, /pr, /cpm (commit-PR-merge), /gs (git status), /ghi (create issue). | - | 0 | 5 | 2 | 0 | 0 |
 | [commands-extra](../modules/commands-extra/README.md) | stable | Additional slash commands: /audit (codebase audit), /pwv (Playwright visual verify), /walkthrough (step-by-step guide), /promote-rule (promote repo rules to global), /freeze + /unfreeze + /guard… | - | 0 | 8 | 1 | 0 | 0 |
 | [commands-utility](../modules/commands-utility/README.md) | stable | Utility commands and scripts: /cws-submit, /ccgm-sync (reverse-sync local config to CCGM), /user-test, statusline, agent-team launcher. | - | 0 | 3 | 0 | 0 | 0 |
@@ -92,6 +92,7 @@ Development workflow patterns and coordination systems.
 | [persist](../modules/persist/README.md) | stable | Opt-in Stop hook that keeps the main agent working on a declared task until it is marked done. | settings | 0 | 1 | 0 | 0 | 1 |
 | [pr-feedback](../modules/pr-feedback/README.md) | stable | Structured resolver for PR review comments. | skill-authoring, subagent-patterns | 0 | 0 | 1 | 1 | 0 |
 | [relevance-injection](../modules/relevance-injection/README.md) | beta | Opt-in, backward-compatible relevance-scoped rule injection plus a tiered always-on safety core. | hooks | 1 | 1 | 0 | 0 | 2 |
+| [reliability-checklist](../modules/reliability-checklist/README.md) | stable | Diff-triggered, incident-backed checklist per repo. | - | 0 | 0 | 1 | 0 | 0 |
 | [remote-server](../modules/remote-server/README.md) | stable | SSH access to a remote server. | - | 0 | 1 | 0 | 0 | 0 |
 | [review-eval](../modules/review-eval/README.md) | stable | Grade a code reviewer against known-bug changes. | - | 0 | 0 | 2 | 0 | 0 |
 | [self-improving](../modules/self-improving/README.md) | stable | Meta-learning system with a structured JSONL learnings store (confidence decay, staleness, prompt-injection-filtered), automated reflection triggers, and hooks that fire at key moments (PR merge… | - | 1 | 3 | 1 | 0 | 3 |
