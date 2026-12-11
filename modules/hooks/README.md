@@ -128,8 +128,9 @@ model, so the attribution check does not match it.
 **How the stamp reaches the command.** The dispatcher returns `updatedInput`
 (Claude Code applies it with `allow` or `ask`) with `--trailer "Verified: ..."`
 inserted after the `commit` word of the commit segment. It sends the rewrite
-only when the verdict is `allow` or `ask`, or `pass` in a bypass-permissions
-session; a command nothing approved is never approved by a rewrite. In a
+only when the verdict is `allow` or `ask`, or `pass` when the permission mode
+is `bypassPermissions` (not `auto` or `dontAsk`, where Claude Code still judges
+the command); a command nothing approved is never approved by a rewrite. In a
 default-permission session whose settings do not allow `git commit`, the
 commit is logged but not stamped. A commit with no message of its own
 (`--amend --no-edit`, `-C`, `--dry-run`) is skipped: its message already

@@ -233,7 +233,7 @@ class Manifest:
 
 
 def _emit_and_exit(decision: str, reason: str, updated_input: Optional[dict] = None,
-                   bypass: bool = False) -> None:
+                   allow_rewrite_on_pass: bool = False) -> None:
     """Emit a decision through the hook_utils primitives and terminate.
 
     hard_block → exit 2 (bypass-proof). deny/allow/ask → JSON on stdout,
@@ -245,8 +245,9 @@ def _emit_and_exit(decision: str, reason: str, updated_input: Optional[dict] = N
     if updated_input is not None:
         if decision in (ALLOW, ASK):
             hook_utils.emit_decision(decision, reason, updated_input)
-        if decision == PASS and bypass:
-            # Bypass mode already allows the command; the rewrite adds nothing.
+        if decision == PASS and allow_rewrite_on_pass:
+            # Only bypassPermissions: in auto and dontAsk Claude Code still
+            # judges the command, and a hook allow would skip that judgment.
             hook_utils.emit_decision(ALLOW, "command rewritten by a hook", updated_input)
     if decision in (ALLOW, DENY, ASK):
         hook_utils.emit_decision(decision, reason)
@@ -301,7 +302,8 @@ def dispatch(manifest: "Manifest", data: Optional[dict] = None) -> None:
         again = {**data, "tool_input": updated_input}
         if _evaluate(manifest, again, bypass, final=False)[0] != decision:
             updated_input = None
-    _emit_and_exit(decision, reason, updated_input, bypass)
+    _emit_and_exit(decision, reason, updated_input,
+                   hook_utils.permission_mode(data) == "bypassPermissions")
 
 
 def _evaluate(manifest: "Manifest", data: dict, bypass: bool, final: bool) -> tuple:
