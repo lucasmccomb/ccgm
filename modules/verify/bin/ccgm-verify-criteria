@@ -1030,9 +1030,11 @@ def npm_packages(data):
         if entry.get("link"):
             out.fixed[key] = canonical(entry)
             continue
-        resolved = entry.get("resolved")
-        if not (isinstance(resolved, str) and resolved.startswith(NPM_REGISTRY)):
-            raise LockfileError(f"{name} resolves outside the default registry: {resolved}")
+        resolved, version = entry.get("resolved"), entry.get("version")
+        tarball = (f"{NPM_REGISTRY}{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"
+                   if isinstance(version, str) else None)
+        if resolved != tarball:
+            raise LockfileError(f"{key} resolves to {resolved}, not the registry tarball {tarball}")
         for table in NPM_DEP_TABLES:
             npm_dep_map(entry.get(table), f"{key} {table}")
         out.entries[key] = (name, entry)
@@ -1106,28 +1108,6 @@ def npm_resolve(requirer, name, keys):
         d = posixpath.dirname(d)
 
 
-def npm_requires(entry):
-    """Dependency names an npm entry requires through its three install edges."""
-    return [n for t in ("dependencies", "optionalDependencies", "peerDependencies")
-            for n in (entry.get(t) or {})]
-
-
-def npm_reachable(locked, roots):
-    """Install paths at HEAD reachable from the allowed names by node's resolution."""
-    keys = set(locked.entries)
-    requirers = [""] + [k for k in locked.fixed if "node_modules/" not in k]
-    todo = [p for r in requirers for n in roots if (p := npm_resolve(r, n, keys))]
-    seen = set()
-    while todo:
-        path = todo.pop()
-        if path in seen:
-            continue
-        seen.add(path)
-        todo.extend(p for n in npm_requires(locked.entries[path][1])
-                    if (p := npm_resolve(path, n, keys)))
-    return seen
-
-
 # Commands a test runner or its wrappers are started by. A lockfile entry may
 # never declare a bin with one of these names, nor one the spec's own setup or
 # verify commands run, whether or not a runner is locked.
@@ -1159,10 +1139,9 @@ def npm_all_requires(entry):
 
 
 def npm_problem(old, new, roots, runner, reserved):
-    """npm rules on top of the whole-entry comparison: runner ancestors,
-    reachability, install scripts, bins and resolution changes."""
+    """npm rules on top of the whole-entry comparison: runner ancestors, bin
+    names and resolution changes."""
     old_keys, new_keys = set(old.entries), set(new.entries)
-    added = new_keys - old_keys
     differs = {k for k in old_keys | new_keys
                if k not in old_keys or k not in new_keys
                or canonical(old.entries[k][1]) != canonical(new.entries[k][1])}
@@ -1170,18 +1149,12 @@ def npm_problem(old, new, roots, runner, reserved):
         ancestors = key.split("node_modules/")[1:-1]
         if any(runner.match(a.rstrip("/")) for a in ancestors):
             return f"adds, removes or changes {key} under a runner package"
-    reachable = npm_reachable(new, roots)
-    for key in sorted(added):
-        if key not in reachable:
-            return f"adds {key}, which no allowed dependency reaches"
     runner_bins = {b.lower() for b in RUNNER_BINS | set(reserved)}
     for n, e in old.entries.values():
         if runner.match(n):
             runner_bins.update(b.lower() for b in npm_bin_names(n, e))
     for key in sorted(differs & new_keys):
         name, entry = new.entries[key]
-        if entry.get("hasInstallScript") and name not in roots:
-            return f"{key} has an install script, and {name} is not an allowed dependency"
         bad = [k for k in npm_bin_names(name, entry)
                if not BIN_NAME.fullmatch(k) or k in (".", "..")]
         if bad:
@@ -1305,29 +1278,40 @@ def root_change_problem(old, new, kind, roots):
 
 
 def python_wheel_only(kind, record):
-    """Whether a uv or poetry package record can only install from a wheel.
+    """Whether a uv or poetry package record can only install from wheels of
+    its own name and version.
 
-    Any sdist, or any file that is not a hashed .whl, lets the installer build
-    from source and run that build. Platform tags are not checked."""
+    Any sdist, or any file that is not a .whl named <name>-<version>-... (the
+    name escaped as in a wheel filename), lets the installer build from
+    source or fetch another package. uv wheels also need a hash. Platform tags
+    are not checked."""
+    prefix = (re.sub(r"[-_.]+", "_", str(record.get("name"))).lower()
+              + f"-{record.get('version')}-").lower()
+
+    def ours(filename):
+        filename = str(filename).rsplit("/", 1)[-1].lower()
+        return filename.startswith(prefix) and filename.endswith(".whl")
     if kind == "uv":
         wheels = record.get("wheels")
         return ("sdist" not in record and isinstance(wheels, list) and bool(wheels)
-                and all(isinstance(w, dict) and str(w.get("url", "")).endswith(".whl")
-                        and w.get("hash") for w in wheels))
+                and all(isinstance(w, dict) and ours(w.get("url", "")) and w.get("hash")
+                        for w in wheels))
     files = record.get("files")
     return (isinstance(files, list) and bool(files)
-            and all(isinstance(f, dict) and str(f.get("file", "")).endswith(".whl") for f in files))
+            and all(isinstance(f, dict) and ours(f.get("file", "")) for f in files))
 
 
 def lockfile_change_problem(root, base, head, path, allowed, reserved=frozenset()):
     """Why a listed lockfile's change is weakening, or None when it is allowed.
 
     Whole entries are compared: npm by install path, uv and poetry by name.
-    An entry may change only when its name is allowed. A new entry needs a
-    registry source (checked by the reader); a new npm entry also needs an
-    integrity hash and may not carry a bin unless its name is allowed. A new
-    or changed uv or poetry package must be allowed and install from wheels only. An
-    entry may be removed. No runner package may be added, changed or removed."""
+    An entry may be added or changed only when its name is allowed, since
+    lockfile metadata is not trusted. Every entry needs a registry source
+    (checked by the reader: npm `resolved` is the exact registry tarball); a
+    new or changed npm entry needs an integrity hash, and a new or changed uv
+    or poetry package must install from wheels of its own name and version
+    only. An entry may be removed. No runner package may be added, changed or
+    removed."""
     kind = PARSED_LOCKFILES.get(path.rsplit("/", 1)[-1].lower())
     if kind is None:
         return "no parser for this format"
@@ -1366,22 +1350,18 @@ def lockfile_change_problem(root, base, head, path, allowed, reserved=frozenset(
         if after is None:
             continue  # removed
         entry = after[1]
-        if before is not None and name not in roots:
-            return f"changes {key}, which is not an allowed dependency"
+        # Lockfile metadata comes from the branch, so none of it is trusted: a
+        # package can run install scripts, ship pytest plugins, .pth files or
+        # entry points the lockfile never shows. Only allowed names may be
+        # added or changed.
+        if name not in roots:
+            verb = "adds" if before is None else "changes"
+            return f"{verb} {key}, which is not an allowed dependency"
         if kind != "npm":
-            # A Python package can install pytest plugins, .pth files or entry
-            # points the lockfile never shows, so only allowed names may be
-            # added or changed, and each must install from wheels only.
-            if name not in roots:
-                return f"adds {key}, which is not an allowed dependency"
             if not all(python_wheel_only(kind, rec) for rec in entry):
-                return f"{key} can be built from source, so installing it may run its build"
-            continue
-        if kind == "npm":
-            if not (isinstance(entry.get("integrity"), str) and entry["integrity"]):
-                return f"{key} has no integrity hash"
-            if "bin" in entry and name not in roots:
-                return f"adds {key} with a bin, and {name} is not an allowed dependency"
+                return f"{key} can be built from source or names another wheel"
+        elif not (isinstance(entry.get("integrity"), str) and entry["integrity"]):
+            return f"{key} has no integrity hash"
     return npm_problem(old, new, roots, runner, reserved) if kind == "npm" else None
 
 

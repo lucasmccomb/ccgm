@@ -30,7 +30,7 @@ The orchestrator keeps the test-author commit and the spec path it launched with
 
 Lint's command rules have a narrow job. The spec is read from the launch base and protected, so its author is trusted. These command rules do not defend against a hostile spec author. They exist so `spec_programs` can name every program a spec runs, which the lockfile check needs to reserve those names. A command lint cannot read is refused, not guessed at.
 
-The Python lockfile rule is coarse on purpose. A Python package can install pytest plugins, `.pth` files or entry points that no lockfile shows. So `uv.lock` and `poetry.lock` accept only allowed packages that install from wheels, with no reachability walk.
+The lockfile rule is coarse on purpose, because lockfile metadata comes from the branch and is not trusted. A branch can forge `hasInstallScript`, `bin` or dependency edges. A package can also run install scripts or ship pytest plugins, `.pth` files or entry points that no lockfile shows. So every new or changed package, npm or Python, must be listed by name in `allowed_dependencies`. There is no reachability walk.
 
 Exit codes: 0 ok, 1 a check failed, 2 usage or setup error.
 
@@ -64,16 +64,15 @@ A setup command such as `npm ci` or `uv sync` installs what a lockfile pins, so 
 
 A listed lockfile is parsed at base and HEAD, and whole entries are compared. npm entries are keyed by install path, such as `node_modules/is-odd/node_modules/is-number`. uv and Poetry records are keyed by name. Every field counts, including npm's `bin`, `os`, `cpu` and `optional` and uv and Poetry markers and dependency edges. The change must pass these rules:
 
-- **Changed entries.** An entry present at base and HEAD may differ only when its name is in `allowed_dependencies`.
-- **New entries.** An entry may be added at a new path or under a new name when it comes from the registry. A new npm entry also needs an `integrity` hash, and may carry a `bin` only when its name is allowed. So npm may nest a second copy of a package under an allowed one.
-- **Python packages.** In `uv.lock` and `poetry.lock`, a new or changed package must have an allowed name and install from wheels only. It may list no sdist, and every file must be a `.whl`. In uv, each wheel also needs a hash. Platform tags are not checked.
+- **Listed names.** An entry may be added or changed only when its name is in `allowed_dependencies`. This covers new transitive packages and nested copies too. A new or changed npm entry also needs an `integrity` hash.
+- **Python packages.** In `uv.lock` and `poetry.lock`, a new or changed package must have an allowed name and install from wheels only. It may list no sdist. Every file must be a `.whl` whose name starts with the package's escaped name and version, such as `typing_extensions-4.12.2-`. In uv, each wheel also needs a hash. Platform tags are not checked.
 - **Removed entries.** Any entry except a runner may be removed, so an upgrade may drop a transitive package.
-- **npm resolution.** A new npm key must be reachable from an allowed dependency. The walk follows `dependencies`, `optionalDependencies` and `peerDependencies` the way node resolves them: the nearest `node_modules/<name>` going up from the requiring path. No key may be added, removed or changed under a runner package, such as `node_modules/mocha/node_modules/ms`.
-- **npm resolution changes.** Every requirer present at base and HEAD must load each name it requires from the same path. Requirers are the project root, workspace folders and installed packages, including runners. The walk reads all four dependency maps. Only an allowed package may load from a new path. The root may do so only for allowed names.
-- **npm scripts and bins.** A new entry with `hasInstallScript` must have an allowed name. A new or changed bin name must match `[A-Za-z0-9._-]+` and may not be `.` or `..`.
+- **Runner subtrees.** No npm key may be added, removed or changed under a runner package, such as `node_modules/mocha/node_modules/ms`.
+- **npm resolution changes.** Every requirer present at base and HEAD must load each name it requires from the same path. Node finds that path by taking the nearest `node_modules/<name>` going up. Requirers are the project root, workspace folders and installed packages, including runners, through all four dependency maps. Only an allowed package may load from a new path. The root may do so only for allowed names.
+- **npm bin names.** A new or changed bin name must match `[A-Za-z0-9._-]+` and may not be `.` or `..`.
 - **Reserved commands.** No new or changed entry may declare a bin a runner declares at base, even under an allowed name. The same holds for every program the spec's `setup` and `verify.cmd` commands run. A segment holding a launcher, such as `env`, `timeout`, `xargs`, `find`, `npx`, `uv`, `node`, `python` or a shell, reserves every word that is not an option. Names are compared case-insensitively. A fixed list is reserved even with no runner locked: `mocha`, `_mocha`, `jest`, `vitest`, `ava`, `karma`, `jasmine`, `pytest`, `py.test`, `tap`, `uvu`, `node`, `npm`, `npx`, `c8`, `nyc`, `ts-node`, `tsx` and `cross-env`.
 - **Runners.** No test-runner entry may be added, changed or removed, even under an allowed name. That covers `jest`, `vitest`, `mocha`, `ava`, `karma`, `jasmine` and their `-*` plugins, `@jest/*`, `@vitest/*`, `*-jest`, `pytest`, `pytest-*`, `pluggy`, `nose` and `iniconfig`.
-- **Registry.** Every package must come from the default registry. For npm, `resolved` must start with `https://registry.npmjs.org/`. For uv, `source` must be `https://pypi.org/simple` and file URLs must start with `https://files.pythonhosted.org/`. A `poetry.lock` entry may not have a `source` table.
+- **Registry.** Every package must come from the default registry. For npm, `resolved` must be exactly `https://registry.npmjs.org/<name>/-/<basename>-<version>.tgz` for that entry. For uv, `source` must be `https://pypi.org/simple` and file URLs must start with `https://files.pythonhosted.org/`. A `poetry.lock` entry may not have a `source` table.
 
 Entries that are not registry packages are held still:
 

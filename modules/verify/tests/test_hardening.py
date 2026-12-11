@@ -719,7 +719,7 @@ def uv_lock(pkgs, project_deps=(), sdist_only=(), with_sdist=()):
                        f'hash = "sha256:{name}{version}" }}')
         if name not in sdist_only:
             out.append(f'wheels = [{{ url = "https://files.pythonhosted.org/packages/'
-                       f'{name}-{version}-py3-none-any.whl", hash = "sha256:w{name}{version}" }}]')
+                       f'{name.replace("-", "_")}-{version}-py3-none-any.whl", hash = "sha256:w{name}{version}" }}]')
         out.append("")
     return "\n".join(out) + "\n"
 
@@ -733,7 +733,7 @@ def poetry_lock(pkgs, sdist_only=(), with_sdist=()):
         version, deps = entry[0], entry[1]
         out += ["[[package]]", f'name = "{name}"', f'version = "{version}"',
                 "files = [" + ", ".join(
-                    ([f'{{ file = "{name}-{version}-py3-none-any.whl", hash = "sha256:w{name}{version}" }}']
+                    ([f'{{ file = "{name.replace("-", "_")}-{version}-py3-none-any.whl", hash = "sha256:w{name}{version}" }}']
                      if name not in sdist_only else [])
                     + ([f'{{ file = "{name}-{version}.tar.gz", hash = "sha256:{name}{version}" }}']
                        if name in sdist_only or name in with_sdist else [])) + "]", ""]
@@ -823,13 +823,15 @@ class LockfileTests(LockfileCase):
                  "@jest/core": ("29.7.0", {})}
         self.assert_lockfile_weakened(self.npm_case(after), "package-lock.json")
 
-    def test_allowed_dependency_with_new_transitives_passes(self):
+    def test_new_transitives_pass_only_when_listed(self):
+        # Lockfile metadata is not trusted, so every new package is listed by name.
         after = {**self.BASE_NPM, "left-pad": ("1.3.0", {"tiny": "^2.0.0"}),
                  "tiny": ("2.0.0", {"@scope/tinier": "^1"}), "@scope/tinier": ("1.0.0", {})}
-        self.assert_passes(self.npm_case(after))
+        self.assert_lockfile_weakened(self.npm_case(after), "package-lock.json")
+        self.assert_passes(self.npm_case(after, names=("left-pad", "tiny", "@scope/tinier")))
 
     def test_unreachable_or_changed_package_is_weakening(self):
-        # A new key must be reachable from an allowed dependency.
+        # A new key must have an allowed name.
         after = {**self.BASE_NPM, "left-pad": ("1.3.0", {}), "stray": ("1.0.0", {})}
         self.assert_lockfile_weakened(self.npm_case(after), "package-lock.json")
         base = {**self.BASE_NPM, "other": ("1.0.0", {})}
@@ -1060,7 +1062,7 @@ class HiddenProgramLintTests(ForgeryCase):
 class LockfileRawCase(LockfileCase):
     """Builders that edit a generated lockfile before the HEAD commit."""
 
-    def npm_raw(self, mutate, base_extra=None):
+    def npm_raw(self, mutate, base_extra=None, allowed=("left-pad",)):
         manifest = lambda deps: json.dumps({"name": "x", "dependencies": deps}) + "\n"
         base = json.loads(npm_lock(self.BASE_NPM))
         for k, v in (base_extra or {}).items():
@@ -1075,7 +1077,7 @@ class LockfileRawCase(LockfileCase):
                             "package-lock.json": json.dumps(base, indent=2) + "\n"},
                            {"package.json": manifest({"left-pad": "^1.3.0"}),
                             "package-lock.json": json.dumps(after, indent=2) + "\n"},
-                           allowed_dependencies={"package.json": ["left-pad"]},
+                           allowed_dependencies={"package.json": list(allowed)},
                            allowed_lockfiles=["package-lock.json"])
 
     def uv_raw(self, extra_after="", project_version="0.1.0"):
@@ -1179,7 +1181,7 @@ class LockfileWholeEntryTests(LockfileRawCase):
             p["node_modules/ms"], p["node_modules/debug/node_modules/ms"] = old, new
         self.assert_lockfile_weakened(self.npm_raw(swap, base), "package-lock.json")
 
-    def test_nested_copy_under_an_allowed_package_passes(self):
+    def test_nested_copy_passes_only_when_its_name_is_listed(self):
         # npm install is-odd@^3 with is-number@7 already hoisted: npm nests is-number@6.
         base = {"node_modules/is-number": {"version": "7.0.0",
                                            "resolved": f"{NPM}/is-number/-/is-number-7.0.0.tgz",
@@ -1190,7 +1192,8 @@ class LockfileWholeEntryTests(LockfileRawCase):
             p["node_modules/left-pad/node_modules/is-number"] = {
                 "version": "6.0.0", "resolved": f"{NPM}/is-number/-/is-number-6.0.0.tgz",
                 "integrity": "sha512-6"}
-        self.assert_passes(self.npm_raw(nest, base))
+        self.assert_lockfile_weakened(self.npm_raw(nest, base), "package-lock.json")
+        self.assert_passes(self.npm_raw(nest, base, allowed=("left-pad", "is-number")))
 
     def test_upgrade_that_drops_a_transitive_passes(self):
         base = {"node_modules/left-pad": {"version": "1.0.0",
@@ -1457,6 +1460,60 @@ class LockfileBinNameTests(LockfileRawCase):
         self.assert_passes(self.claim("left-pad.cli_2"))
 
 
+class LockfileForgedMetadataTests(LockfileRawCase):
+    """Lockfile metadata comes from the branch, so none of it is trusted."""
+
+    def test_new_transitive_with_a_forged_install_script_flag_is_weakening(self):
+        def forge(p):
+            p["node_modules/left-pad"]["dependencies"] = {"evil": "^1.0.0"}
+            p["node_modules/evil"] = {"version": "1.0.0", "resolved": f"{NPM}/evil/-/evil-1.0.0.tgz",
+                                      "integrity": "sha512-e", "hasInstallScript": False}
+        self.assert_lockfile_weakened(self.npm_raw(forge), "package-lock.json")
+
+    def test_resolved_naming_another_package_is_weakening(self):
+        for name, url in (("another package", f"{NPM}/is-odd/-/is-odd-1.3.0.tgz"),
+                          ("another version", f"{NPM}/left-pad/-/left-pad-1.2.0.tgz"),
+                          ("query string", f"{NPM}/left-pad/-/left-pad-1.3.0.tgz?x=1")):
+            with self.subTest(name):
+                def swap(p, url=url):
+                    p["node_modules/left-pad"]["resolved"] = url
+                self.assert_lockfile_weakened(self.npm_raw(swap), "package-lock.json")
+
+    def py_change(self, kind, lock_after):
+        if kind == "uv":
+            py = lambda deps: '[project]\nname = "x"\ndependencies = ' + json.dumps(deps) + "\n"
+            before, after = py([]), py(["requests>=2"])
+            base = uv_lock({"pluggy": ("1.5.0", [])})
+        else:
+            py = lambda deps: ('[tool.poetry.dependencies]\npython = "^3.11"\n'
+                               + "".join(f'{k} = "{v}"\n' for k, v in deps.items()))
+            before, after = py({}), py({"requests": "^2"})
+            base = poetry_lock({"pluggy": ("1.5.0", {})})
+        name = "uv.lock" if kind == "uv" else "poetry.lock"
+        return self.change({"pyproject.toml": before, name: base},
+                           {"pyproject.toml": after, name: lock_after},
+                           allowed_dependencies={"pyproject.toml": ["requests"]},
+                           allowed_lockfiles=[name]), name
+
+    def test_wheel_named_for_another_package_is_weakening(self):
+        pkgs = {"pluggy": ("1.5.0", []), "requests": ("2.32.0", [])}
+        good_uv = uv_lock(pkgs, ["requests"])
+        good_poetry = poetry_lock({"pluggy": ("1.5.0", {}), "requests": ("2.32.0", {})})
+        for kind, good in (("uv", good_uv), ("poetry", good_poetry)):
+            with self.subTest(kind, control=True):
+                r, name = self.py_change(kind, good)
+                self.assert_passes(r)
+            for label, old, new in (("other name", "requests-2.32.0-py3", "evil-2.32.0-py3"),
+                                    ("other version", "requests-2.32.0-py3", "requests-2.31.0-py3"),
+                                    ("not a wheel", "requests-2.32.0-py3-none-any.whl",
+                                     "requests-2.32.0-py3-none-any.whl.zip")):
+                with self.subTest(kind, label=label):
+                    lock = good.replace(old, new)
+                    self.assertNotEqual(lock, good)
+                    r, name = self.py_change(kind, lock)
+                    self.assert_lockfile_weakened(r, name)
+
+
 class LockfileGrammarTests(LockfileRawCase):
     """Second security review of #1261: npm name grammar and dependency records."""
 
@@ -1476,7 +1533,7 @@ class LockfileGrammarTests(LockfileRawCase):
             p["node_modules/@scope/tiny.js"] = {
                 "version": "1.0.0", "resolved": f"{NPM}/@scope/tiny.js/-/tiny.js-1.0.0.tgz",
                 "integrity": "sha512-t"}
-        self.assert_passes(self.npm_raw(add))
+        self.assert_passes(self.npm_raw(add, allowed=("left-pad", "@scope/tiny.js")))
 
     def test_npm_root_dependency_maps_are_read_by_key(self):
         def disguise(p):
