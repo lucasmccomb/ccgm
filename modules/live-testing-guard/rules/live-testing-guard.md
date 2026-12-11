@@ -35,3 +35,7 @@ Headless work: builds and compiles, unit and integration tests that open no UI a
 - **Ad hoc**: a direct user instruction to run something live grants the runner, not the dev machine. With no runner available, say so and offer the headless alternative.
 
 A blocked test delays one stream; a hijacked input surface blinds ten. Uncertainty resolves toward the runner.
+
+## The Gate
+
+`live-testing-gate.py` (PreToolUse, Bash) denies the table commands (`open -a`, `open` of a `.app`, `xcrun simctl launch|boot|io|openurl`, `osascript` unless every script is an inline `return` of a literal or a `display notification`, `cliclick`, `killall` or `pkill` of a GUI app) unless the machine UUID equals `runner_uuid` in `~/.claude/live-testing.json`. With no config file the gate is off. A config that cannot be parsed denies every table command. `ccgm-machine-id` prints the UUID; `ccgm-machine-id --write-runner <uuid>` records the runner. The gate stops accidental live testing. It is not a sandbox: Bash parsing cannot fully stop an agent from deleting its own config, and the Edit and Write tools are not covered. The operator runs `--write-runner` in their own terminal. The UUID stays out of the repo.

@@ -4,11 +4,27 @@
   "description": "Keeps agent-driven live testing off the machine the operator works on. Anything that launches or relaunches an app, fires dictation, posts synthetic input events, changes focus, sets a machine-global input/audio override, or opens the mic runs only on the dedicated runner machine — and only against a permission grant recorded in the plan at planning time. Headless work (builds, unit tests, lint, read-only queries) stays on the dev machine.",
   "category": "core",
   "scope": ["global"],
-  "dependencies": [],
+  "dependencies": ["settings", "hooks"],
   "files": {
     "rules/live-testing-guard.md": {
       "target": "rules/live-testing-guard.md",
       "type": "rule",
+      "template": false
+    },
+    "hooks/live-testing-gate.py": {
+      "target": "hooks/live-testing-gate.py",
+      "type": "hook",
+      "template": false
+    },
+    "bin/ccgm-machine-id": {
+      "target": "bin/ccgm-machine-id",
+      "type": "script",
+      "template": false
+    },
+    "settings.partial.json": {
+      "target": "settings.json",
+      "type": "config",
+      "merge": true,
       "template": false
     }
   },

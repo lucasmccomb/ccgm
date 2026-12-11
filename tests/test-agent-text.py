@@ -215,6 +215,34 @@ def check_byte_budget(root):
     return errs
 
 
+# Rule texts that told an agent to do damage (Epic 4). Each row is
+# (file, pattern, why). A row fails when the text returns, fences included.
+HARMFUL_TEXT = [
+    ("modules/git-workflow/rules/git-workflow.md", re.compile(r"reset --hard origin/"),
+     "reset-before-rebase recipe orphans the unpushed commits of a feature branch"),
+    ("modules/git-workflow/rules/git-workflow.md", re.compile(r"<type>/<short-desc>"),
+     "branch name format conflicts with the {issue#}-{description} the hooks read"),
+    ("modules/autonomy/rules/autonomy.md", re.compile(r"`pkill` or `killall` the old process"),
+     "GUI relaunch belongs to the live-testing gate"),
+    ("modules/autonomy/rules/autonomy.md", re.compile(r"Whatever the platform \(web, macOS, iOS"),
+     "relaunch rows apply to headless servers and CLIs only"),
+    ("modules/code-quality/rules/code-quality.md", re.compile(r"Do not run lint, type-check, tests, or build after every"),
+     "contradicts running the targeted test while working"),
+]
+
+
+def check_harmful_text(root):
+    errs = []
+    for name, pattern, why in HARMFUL_TEXT:
+        path = root / name
+        if not path.exists():
+            continue
+        for n, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if pattern.search(line):
+                errs.append(f"{name}:{n}: removed rule text is back ({why})")
+    return errs
+
+
 CHECKS = [
     ("template-vars", check_template_vars),
     ("links", check_links),
@@ -222,6 +250,7 @@ CHECKS = [
     ("embeds", check_embeds),
     ("rule-bans", check_rule_bans),
     ("byte-budget", check_byte_budget),
+    ("harmful-text", check_harmful_text),
 ]
 
 
@@ -293,6 +322,25 @@ def self_test():
            lambda r: write(r, "modules/n/rules/new.md", "x\n"), "no budget row")
     expect("byte-budget missing file", check_byte_budget,
            lambda r: (r / RULE).unlink(), "missing or no longer always-loaded")
+
+    expect("harmful-text reset recipe", check_harmful_text,
+           lambda r: write(r, "modules/git-workflow/rules/git-workflow.md",
+                           "```bash\ngit fetch origin\ngit reset --hard origin/main\n```\n"),
+           "reset-before-rebase")
+    expect("harmful-text branch format", check_harmful_text,
+           lambda r: write(r, "modules/git-workflow/rules/git-workflow.md", "git checkout -b <type>/<short-desc> origin/main\n"),
+           "branch name format")
+    expect("harmful-text GUI relaunch", check_harmful_text,
+           lambda r: write(r, "modules/autonomy/rules/autonomy.md",
+                           "| Update a macOS app | Rebuild, `pkill` or `killall` the old process, relaunch |\n"),
+           "live-testing gate")
+    expect("harmful-text every platform", check_harmful_text,
+           lambda r: write(r, "modules/autonomy/rules/autonomy.md", "Whatever the platform (web, macOS, iOS, daemon)\n"),
+           "headless servers")
+    expect("harmful-text build verification", check_harmful_text,
+           lambda r: write(r, "modules/code-quality/rules/code-quality.md",
+                           "Do not run lint, type-check, tests, or build after every code change.\n"),
+           "targeted test")
 
     # A rule with paths: frontmatter is exempt from the budget.
     with tempfile.TemporaryDirectory() as d:
