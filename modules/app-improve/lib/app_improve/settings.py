@@ -1,7 +1,8 @@
 """Generate the per-job Claude Code settings file and the spawn argv (D3, D4, D7, D7a).
 
-The API key is never placed in the environment: `apiKeyHelper` prints it from
-the macOS keychain item `app-improve-anthropic` when Claude Code asks.
+The agent signs in with the owner's existing Claude Code login (subscription);
+no API key is involved. The runner passes USER so the login can be found in
+the keychain (docs/spike-2026-12.md).
 """
 
 from __future__ import annotations
@@ -14,11 +15,10 @@ from pathlib import Path
 from .paths import SECRET_PATHS
 
 # ---------------------------------------------------------------------------
-# Claude Code key names, flags and rule syntax.
-# verify in U0 (#1237): none of these names has been checked against a live
-# Claude Code yet. Keep every Claude-Code-specific spelling in this block so
-# the spike can correct them in one place.
-CC_API_KEY_HELPER = "apiKeyHelper"
+# Claude Code key names, flags and rule syntax, confirmed by the U0 spike
+# against SPIKED_CLAUDE_VERSION (docs/spike-2026-12.md). `doctor` warns when
+# the installed claude differs. Keep every Claude-Code-specific spelling here.
+SPIKED_CLAUDE_VERSION = "2.1.325"
 CC_PERMISSIONS = "permissions"
 CC_DENY = "deny"
 CC_DEFAULT_MODE = "defaultMode"
@@ -41,8 +41,16 @@ def bash_rules(command):
     return [f"Bash({command})", f"Bash({command} *)"]
 
 
+# The only tools the agent gets. --restricted drops Bash unless --tools names it.
+AGENT_TOOLS = "Bash,Read,Edit,Write,Glob,Grep"
+
+# No --bare: it never reads the login. --restricted confines the file tools to
+# the worktree (and --add-dir), ignores user, project and local settings files
+# and turns off auto-memory; --setting-sources and --strict-mcp-config keep
+# user hooks, plugins and MCP out even if --restricted changes.
 SPAWN_FLAGS = [
-    "-p", "--bare",
+    "-p", "--restricted",
+    "--tools", AGENT_TOOLS,
     "--settings", "{settings}",
     "--setting-sources", "project",
     "--strict-mcp-config",
@@ -52,10 +60,7 @@ SPAWN_FLAGS = [
     "--max-budget-usd", "{budget}",
     "--append-system-prompt-file", "{brief}",
 ]
-# --- end of U0-unverified block --------------------------------------------
-
-KEYCHAIN_ITEM = "app-improve-anthropic"
-API_KEY_HELPER = f"/usr/bin/security find-generic-password -s {KEYCHAIN_ITEM} -w"
+# --- end of the Claude Code block -------------------------------------------
 
 # Each secret path is denied as itself (files like ~/.npmrc) and as a folder.
 READ_EDIT_DENY = (
@@ -104,7 +109,6 @@ def build_settings(config, worktree, home):
     """Return the settings dict for one job; `home` expands the sandbox read denies."""
     home = str(home).rstrip("/")
     return {
-        CC_API_KEY_HELPER: API_KEY_HELPER,
         CC_DISABLE_ALL_HOOKS: True,
         CC_PERMISSIONS: {
             CC_DEFAULT_MODE: PERMISSION_MODE,
@@ -138,12 +142,19 @@ def write_settings(path, settings):
     return path
 
 
-def spawn_argv(claude_bin, settings_path, brief_path, remaining_budget_usd):
-    """The D7a spawn line. The budget is rounded down to whole cents."""
+def spawn_argv(claude_bin, settings_path, brief_path, remaining_budget_usd, read_dirs=()):
+    """The D7a spawn line. The budget is rounded down to whole cents.
+
+    `read_dirs` are extra folders the file tools may use (the screenshot's);
+    under --restricted nothing outside the worktree is reachable otherwise.
+    """
     if not os.path.isabs(str(claude_bin)):
         raise ValueError(f"claude binary must be an absolute path, got {claude_bin!r}")
     cents = math.floor(round(float(remaining_budget_usd) * 100, 6))
     if cents <= 0:
         raise ValueError(f"no budget left (remaining {remaining_budget_usd!r} USD)")
     values = {"settings": str(settings_path), "brief": str(brief_path), "budget": f"{cents / 100:.2f}"}
-    return [str(claude_bin)] + [values[f[1:-1]] if f.startswith("{") else f for f in SPAWN_FLAGS]
+    argv = [str(claude_bin)] + [values[f[1:-1]] if f.startswith("{") else f for f in SPAWN_FLAGS]
+    for d in read_dirs:
+        argv += ["--add-dir", str(d)]
+    return argv

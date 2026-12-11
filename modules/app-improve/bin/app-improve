@@ -8,7 +8,7 @@ Subcommands:
     uninstall-agent  Unload and remove the LaunchAgent (macOS).
     status           List recent jobs; --stats for per-app numbers.
     undo             Ask the daemon to undo a landed job.
-    doctor           Check tools, key, sandbox, state and registered apps.
+    doctor           Check tools, Claude login, agent spawn line, sandbox, state and apps.
     enable-dev-tree  Print the config change that turns on dev-tree landing.
 
 Exit codes: 0 success, 1 refused or a check failed, 2 usage error.
@@ -38,9 +38,9 @@ _HERE = _CLI.resolve().parent
 # Installed layout: ~/.claude/bin and ~/.claude/lib/app_improve/{widget,templates}.
 sys.path.insert(0, str(_HERE.parent / "lib"))
 
-from app_improve import checks, config, github, gitutil, paths, queue, registry, runner, server  # noqa: E402
+from app_improve import checks, config, github, gitutil, paths, queue, redact, registry, runner, server  # noqa: E402
+from app_improve import settings as agent_settings  # noqa: E402
 from app_improve.pipeline import JOB_ID_RE, github_slug  # noqa: E402
-from app_improve.settings import KEYCHAIN_ITEM  # noqa: E402
 
 LABEL = "com.ccgm.app-improve"
 WIDGET_FILES = ("app-improve.vite.js", "app-improve-widget.js")
@@ -53,7 +53,17 @@ SETUP = {"npm": [["npm", "ci"]], "pnpm": [["pnpm", "install", "--frozen-lockfile
 SYSTEM_PATH = ("/usr/bin", "/bin", "/usr/sbin", "/sbin")
 PACKAGE_TOOLS = ("node", "npm", "pnpm")
 MIN_PYTHON = (3, 10)
-U0_PENDING = "pending U0 (#1237): run the spike with a Console API key first"
+# The spawn line the U0 spike confirmed (docs/spike-2026-12.md).
+CONFIRMED_FLAGS = ("-p", "--restricted", "--tools", "--settings", "--setting-sources", "--strict-mcp-config",
+                   "--no-session-persistence", "--output-format", "--permission-mode", "--max-budget-usd",
+                   "--append-system-prompt-file")
+CONFIRMED_VALUES = {"--tools": "Bash,Read,Edit,Write,Glob,Grep", "--setting-sources": "project",
+                    "--permission-mode": "auto", "--output-format": "stream-json"}
+# --bare never reads the login; the other two turn off the permission layer.
+FORBIDDEN_FLAGS = ("--bare", "--dangerously-skip-permissions", "--allow-dangerously-skip-permissions")
+MAX_AGENT_TIMEOUT_S = 3600
+LIVE_BUDGET_USD = 0.25
+LIVE_TIMEOUT_S = 180
 
 
 class Refused(Exception):
@@ -699,18 +709,142 @@ def check_tools():
     return results
 
 
-def check_keychain():
-    bin_ = os.environ.get("APP_IMPROVE_SECURITY_BIN", "/usr/bin/security")
+def _claude(bin_, *args, timeout=30, **kw):
+    """Run claude with the agent's scrubbed environment, so the checks see what the agent sees."""
+    return subprocess.run([bin_, *args], env=runner.agent_env(), capture_output=True, text=True,
+                          timeout=timeout, **kw)
+
+
+def check_login(bin_):
+    """No-cost login check. Only `loggedIn` and `authMethod` are read; nothing else is printed."""
     try:
-        # No -w or -g: the key itself is never read here, and stdout is dropped.
-        proc = subprocess.run([bin_, "find-generic-password", "-s", KEYCHAIN_ITEM],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except OSError as exc:
-        return False, "keychain", f"cannot run {bin_}: {exc.strerror}"
-    if proc.returncode == 0:
-        return True, "keychain", f"item {KEYCHAIN_ITEM} exists"
-    return False, "keychain", (f"item {KEYCHAIN_ITEM} not found; store a Console API key from a "
-                               "spend-limited workspace under that name")
+        data = json.loads(_claude(bin_, "auth", "status", "--json").stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        return False, "claude login", f"`claude auth status --json` gave no answer ({type(exc).__name__})"
+    if isinstance(data, dict) and data.get("loggedIn") is True:
+        method = data.get("authMethod", "unknown method")
+        return True, "claude login", f"logged in ({method}) under the agent's environment"
+    return False, "claude login", "not logged in under the agent's environment; run `claude` and sign in with /login"
+
+
+def _spawn_line_problems(argv):
+    problems = []
+    missing = [f for f in CONFIRMED_FLAGS if f not in argv]
+    if missing:
+        problems.append("missing " + ", ".join(missing))
+    wrong = [f"{f} {argv[argv.index(f) + 1]}" for f, v in CONFIRMED_VALUES.items()
+             if f in argv and argv[argv.index(f) + 1] != v]
+    if wrong:
+        problems.append("unexpected " + ", ".join(wrong))
+    forbidden = [f for f in FORBIDDEN_FLAGS if f in argv]
+    if forbidden:
+        problems.append("forbidden " + ", ".join(forbidden))
+    return problems
+
+
+def check_spawn_line(bin_):
+    """The spawn line and settings match the U0 set, and the installed claude still offers every flag."""
+    problems = _spawn_line_problems(agent_settings.spawn_argv(bin_, "settings.json", "brief.md", 1))
+    if problems:
+        return False, "spawn line", "differs from the U0 set: " + "; ".join(problems)
+    built = agent_settings.build_settings({}, "/worktree", str(Path.home()))
+    sandbox = built.get(agent_settings.CC_SANDBOX, {})
+    if not (built.get(agent_settings.CC_DISABLE_ALL_HOOKS) is True
+            and sandbox.get(agent_settings.CC_SANDBOX_ENABLED) is True
+            and sandbox.get(agent_settings.CC_SANDBOX_FAIL_IF_UNAVAILABLE) is True
+            and sandbox.get(agent_settings.CC_SANDBOX_ALLOW_UNSANDBOXED) is False):
+        return False, "spawn line", "agent settings no longer turn off hooks and fail closed on the sandbox"
+    try:
+        help_text = _claude(bin_, "--help").stdout
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, "spawn line", f"`claude --help` did not run: {exc}"
+    # `claude --help` hides --append-system-prompt-file and lists its --append-system-prompt pair.
+    unknown = [f for f in CONFIRMED_FLAGS + ("--add-dir",) if f.removesuffix("-file") not in help_text]
+    if unknown:
+        return False, "spawn line", f"installed claude does not list {', '.join(unknown)}"
+    return True, "spawn line", "U0 flags, no --bare, sandbox fails closed; installed claude offers every flag"
+
+
+def check_claude_version(bin_):
+    try:
+        out = _claude(bin_, "--version").stdout
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return False, "claude version", f"`claude --version` did not run: {exc}"
+    m = re.match(r"\s*(\d+\.\d+\.\d+)", out)
+    if not m:
+        return False, "claude version", "could not read the version from `claude --version`"
+    spiked = agent_settings.SPIKED_CLAUDE_VERSION
+    if m.group(1) == spiked:
+        return True, "claude version", f"{spiked}, the version the U0 spike confirmed"
+    return "warn", "claude version", (f"{m.group(1)} installed; the spawn line was confirmed on {spiked}. "
+                                      "Run `app-improve doctor --live` to try it")
+
+
+def check_runner():
+    timeout = runner.DEFAULT_TIMEOUT_S
+    results = [(0 < timeout <= MAX_AGENT_TIMEOUT_S, "agent timeout",
+                f"{timeout} s wall clock per attempt, then the process group is killed")]
+    env = runner.agent_env()
+    extra = sorted(set(env) - set(runner.ENV_ALLOWLIST) - {"CCGM_ADVISOR_AUTO"})
+    missing = [k for k in ("PATH", "HOME", "USER") if k not in env]
+    detail = "agent gets only " + ", ".join(sorted(env))  # names only, never values
+    if extra:
+        detail += f"; not on the allowlist: {', '.join(extra)}"
+    if missing:
+        detail += f"; missing {', '.join(missing)} (the login lookup needs them)"
+    results.append((not extra and not missing, "agent env", detail))
+    return results
+
+
+def _stream_events(text):
+    for line in text.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict):
+            yield ev
+
+
+def check_live(bin_):
+    """One tiny real request on the spawn line under the agent's environment; spends up to LIVE_BUDGET_USD."""
+    with tempfile.TemporaryDirectory(prefix="app-improve-live-") as tmp:
+        wt = Path(tmp) / "wt"
+        wt.mkdir()
+        sp = agent_settings.write_settings(Path(tmp) / "settings.json",
+                                           agent_settings.build_settings({}, wt, Path.home()))
+        brief = Path(tmp) / "brief.md"
+        brief.write_text("Reply with the single word OK. Use no tools.\n")
+        argv = agent_settings.spawn_argv(bin_, sp, brief, LIVE_BUDGET_USD)
+        try:
+            proc = _claude(argv[0], *argv[1:], timeout=LIVE_TIMEOUT_S, input="Reply OK.", cwd=wt)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return False, "live request", f"did not finish: {type(exc).__name__}"
+    events = list(_stream_events(proc.stdout))
+    init = next((e for e in events if e.get("type") == "system" and e.get("subtype") == "init"), {})
+    result = next((e for e in reversed(events) if e.get(runner.EV_TYPE) == runner.EV_RESULT), None)
+    if result is None:
+        return False, "live request", f"no result event (exit {proc.returncode})"
+    if result.get(runner.EV_SUBTYPE) != runner.EV_SUCCESS or result.get(runner.EV_IS_ERROR):
+        text = result.get(runner.EV_RESULT_TEXT) or result.get(runner.EV_SUBTYPE)
+        return False, "live request", f"failed: {redact.redact(str(text), limit=200)}"
+    # apiKeySource "none" means no API key: the request went through the login.
+    source = init.get("apiKeySource", "none")
+    if source != "none":
+        return False, "live request", f"answered with an API key ({source}) instead of the login"
+    cost = result.get(runner.EV_COST) or 0
+    return True, "live request", f"answered through the login (cost {float(cost):.4f} USD)"
+
+
+def check_agent(live=False):
+    try:
+        bin_ = runner.resolve_claude_bin()
+    except runner.RunnerError as exc:
+        return [(False, "agent checks", f"login and spawn-line checks not run: {exc}")]
+    results = [check_login(bin_), check_spawn_line(bin_), check_claude_version(bin_)]
+    if live:
+        results.append(check_live(bin_))
+    return results
 
 
 def check_sandbox():
@@ -833,19 +967,17 @@ def check_single_user():
     return True, "single-user machine", "one login account"
 
 
-def run_doctor(out=print):
+def run_doctor(out=print, live=False):
     results = []
     ver = sys.version_info[:3]
     results.append((ver >= MIN_PYTHON, "python", ".".join(map(str, ver)) + ("" if ver >= MIN_PYTHON else " (need 3.10+)")))
     results += check_tools()
-    results.append(check_keychain())
+    results += check_agent(live=live)
+    results += check_runner()
     results.append(check_sandbox())
     results += check_state()
     results += check_apps()
     results.append(check_single_user())
-    # Placeholder for the U0 spike results (auto mode under -p, sandbox
-    # fail-closed, apiKeyHelper under -p, key hidden from Bash children).
-    results.append(("skip", "U0 spike checks", U0_PENDING))
     for ok, name, detail in results:
         label = "ok" if ok is True else "FAIL" if ok is False else ok
         out(f"{label} {name}: {detail}")
@@ -856,8 +988,8 @@ def doctor_passes(results):
     return all(ok is not False for ok, _, _ in results)  # warn and skip do not fail doctor
 
 
-def cmd_doctor(_args):
-    return 0 if doctor_passes(run_doctor()) else 1
+def cmd_doctor(args):
+    return 0 if doctor_passes(run_doctor(live=args.live)) else 1
 
 
 def cmd_enable_dev_tree(args):
@@ -914,7 +1046,10 @@ def main(argv=None):
     p.add_argument("job_id")
     p.set_defaults(func=cmd_undo)
 
-    sub.add_parser("doctor", help="check tools, key, sandbox, state and apps").set_defaults(func=cmd_doctor)
+    p = sub.add_parser("doctor", help="check tools, Claude login, spawn line, sandbox, state and apps")
+    p.add_argument("--live", action="store_true",
+                   help=f"also send one tiny real request through the login (up to {LIVE_BUDGET_USD} USD)")
+    p.set_defaults(func=cmd_doctor)
 
     p = sub.add_parser("enable-dev-tree", help="print the config change that turns on dev-tree landing")
     p.add_argument("app_id")

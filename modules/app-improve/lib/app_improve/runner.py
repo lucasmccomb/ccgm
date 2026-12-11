@@ -1,15 +1,19 @@
 """Run one agent attempt: `claude -p` in its own process group.
 
-The child gets a reset environment (PATH, HOME, LANG, TMPDIR and
+The child gets a reset environment (PATH, HOME, LANG, TMPDIR, USER and
 CCGM_ADVISOR_AUTO=false), cwd = the job worktree, and the remaining job
-budget. Cost from each stream-json result event is written to the queue as
-it arrives. A wall-clock timeout kills the whole process group.
+budget. USER lets Claude Code find the owner's login in the keychain; without
+it the agent reports "Not logged in". Any API key or token in the daemon's
+environment is dropped, so the login is the only credential. Cost from each
+stream-json result event is written to the queue as it arrives. A wall-clock
+timeout kills the whole process group.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import pwd
 import shutil
 import signal
 import subprocess
@@ -23,10 +27,10 @@ from .redact import redact
 
 DEFAULT_TIMEOUT_S = 900
 DEFAULT_KILL_GRACE_S = 5
-ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "TMPDIR")
+ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "TMPDIR", "USER")
 STDERR_CAP = 64 * 1024
 
-# --- stream-json event shape: verify in U0 (#1237) --------------------------
+# --- stream-json event shape, confirmed in the U0 spike ----------------------
 EV_TYPE = "type"
 EV_RESULT = "result"
 EV_COST = "total_cost_usd"
@@ -35,7 +39,8 @@ EV_SUCCESS = "success"
 EV_IS_ERROR = "is_error"
 EV_DENIALS = "permission_denials"
 EV_RESULT_TEXT = "result"
-# --- end of U0-unverified block --------------------------------------------
+EV_API_ERROR_STATUS = "api_error_status"
+# --- end of the event-shape block --------------------------------------------
 
 
 class RunnerError(RuntimeError):
@@ -70,6 +75,9 @@ def resolve_claude_bin():
 
 def agent_env():
     env = {k: os.environ[k] for k in ENV_ALLOWLIST if k in os.environ}
+    if "USER" not in env:
+        # Without USER the login lookup fails; never rely on launchd setting it.
+        env["USER"] = pwd.getpwuid(os.getuid()).pw_name
     env["CCGM_ADVISOR_AUTO"] = "false"
     return env
 
@@ -139,19 +147,26 @@ def _verdict(state, exit_code, timed_out):
     if r.get(EV_DENIALS):
         tools = ", ".join(sorted({str(d.get("tool_name", "?")) for d in r[EV_DENIALS] if isinstance(d, dict)}))
         return f"agent was blocked by a permission rule ({tools or 'unknown tool'})"
-    if r.get(EV_IS_ERROR) or r.get(EV_SUBTYPE) != EV_SUCCESS:
+    if r.get(EV_SUBTYPE) != EV_SUCCESS:
         return f"agent ended with {r.get(EV_SUBTYPE)!s}"
+    if r.get(EV_IS_ERROR):
+        # An API failure (such as a rejected key) ends with subtype "success"
+        # and is_error true; the status and result text name the cause.
+        status = r.get(EV_API_ERROR_STATUS)
+        where = f" (API status {status})" if status else ""
+        return f"agent ended with an error{where}: {redact(r.get(EV_RESULT_TEXT, ''), limit=300)}"
     if exit_code != 0:
         return f"agent exited with status {exit_code}"
     return None
 
 
-def run_agent(store, job_id, *, budget_usd, settings_path, brief_path, cwd,
+def run_agent(store, job_id, *, budget_usd, settings_path, brief_path, cwd, read_dirs=(),
               claude_bin=None, timeout=DEFAULT_TIMEOUT_S, kill_grace=DEFAULT_KILL_GRACE_S):
     """Run one attempt with the budget left on the job. Returns AgentResult."""
     remaining = float(budget_usd) - float(store.get(job_id)["cost_usd"])
     try:
-        argv = settings.spawn_argv(claude_bin or resolve_claude_bin(), settings_path, brief_path, remaining)
+        argv = settings.spawn_argv(claude_bin or resolve_claude_bin(), settings_path, brief_path, remaining,
+                                   read_dirs=read_dirs)
     except ValueError as exc:
         return AgentResult(ok=False, reason=f"budget exhausted: {exc}")
     store.increment_attempts(job_id)

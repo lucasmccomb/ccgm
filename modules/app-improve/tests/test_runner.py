@@ -2,6 +2,7 @@
 
 import json
 import os
+import pwd
 import signal
 import stat
 import sys
@@ -102,7 +103,8 @@ def test_spawn_line_and_stdin(fake, job):
     store, job_id, repo, tmp = job
     run(store, job_id, repo, tmp)
     seen = fake.seen()
-    assert seen["argv"][1:3] == ["-p", "--bare"]
+    assert seen["argv"][1:3] == ["-p", "--restricted"]
+    assert "--bare" not in seen["argv"]
     assert "--append-system-prompt-file" in seen["argv"]
     assert seen["stdin"] == runner.TASK_PROMPT
 
@@ -110,14 +112,23 @@ def test_spawn_line_and_stdin(fake, job):
 def test_env_is_an_allowlist(fake, job, monkeypatch):
     store, job_id, repo, tmp = job
     monkeypatch.setenv("ANTHROPIC_API_KEY", "should-not-leak")
+    monkeypatch.setenv("CLAUDE_CODE_OAUTH_TOKEN", "should-not-leak")
     monkeypatch.setenv("GH_TOKEN", "should-not-leak")
+    monkeypatch.setenv("USER", "someone")
     run(store, job_id, repo, tmp)
     env = fake.seen()["env"]
     assert env["CCGM_ADVISOR_AUTO"] == "false"
+    assert env["USER"] == "someone"  # Claude Code finds the login by it
     assert "ANTHROPIC_API_KEY" not in env and "GH_TOKEN" not in env
-    extra = set(env) - {"PATH", "HOME", "LANG", "TMPDIR", "CCGM_ADVISOR_AUTO"}
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in env
+    extra = set(env) - {"PATH", "HOME", "LANG", "TMPDIR", "USER", "CCGM_ADVISOR_AUTO"}
     # The OS may inject a few process variables; none of ours leak.
     assert not any(k.startswith(("APP_IMPROVE", "GIT_", "ANTHROPIC", "GH_")) for k in extra), extra
+
+
+def test_env_fills_in_user_when_missing(monkeypatch):
+    monkeypatch.delenv("USER", raising=False)
+    assert runner.agent_env()["USER"] == pwd.getpwuid(os.getuid()).pw_name
 
 
 def test_nonzero_exit_is_failure(fake, job):
@@ -132,6 +143,18 @@ def test_error_result_is_failure(fake, job):
     fake(lines=[INIT, result(subtype="error_max_budget_usd", is_error=True)])
     res = run(store, job_id, repo, tmp)
     assert not res.ok and "error_max_budget_usd" in res.reason
+
+
+def test_api_error_with_success_subtype_names_the_error(fake, job):
+    # Claude Code 2.1.325 with a rejected key: after 10 retries it exits 1 with
+    # subtype "success", is_error true and the API status on the event.
+    store, job_id, repo, tmp = job
+    fake(lines=[INIT, result(cost=0, is_error=True, api_error_status=401,
+                             result="Invalid API key · Fix external API key")], exit=1)
+    res = run(store, job_id, repo, tmp)
+    assert not res.ok
+    assert "success" not in res.reason
+    assert "401" in res.reason and "Invalid API key" in res.reason
 
 
 def test_permission_denial_is_failure(fake, job):

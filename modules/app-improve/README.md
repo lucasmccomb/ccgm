@@ -6,11 +6,31 @@ The module ships a daemon, a Vite dev-server plugin with the widget, and the `ap
 
 ## Setup
 
-1. **API key (human step).** In the Anthropic Console, make a workspace with a monthly spend limit and mint an API key in it. Store the key in the login keychain as item `app-improve-anthropic`, for example with `security add-generic-password -s app-improve-anthropic -a "$USER" -w`. The agent reads it through `apiKeyHelper`; it is never in the environment.
-2. **Add the box to an app.** In the app repo, run `~/.claude/bin/app-improve init --dry-run`, read the plan, then run `~/.claude/bin/app-improve init`. The `app-improve-init` skill does the same steps.
-3. **Commit** `.app-improve.json`, the `app-improve/` folder and the Vite config change on the base branch. The daemon reads the config only from the committed branch.
-4. **Start the daemon** with `~/.claude/bin/app-improve install-agent`.
-5. **Check** with `~/.claude/bin/app-improve doctor`.
+There is no key step: the agent signs in with your existing Claude Code login (see [Auth](#auth)).
+
+1. **Add the box to an app.** In the app repo, run `~/.claude/bin/app-improve init --dry-run`, read the plan, then run `~/.claude/bin/app-improve init`. The `app-improve-init` skill does the same steps.
+2. **Commit** `.app-improve.json`, the `app-improve/` folder and the Vite config change on the base branch. The daemon reads the config only from the committed branch.
+3. **Start the daemon** with `~/.claude/bin/app-improve install-agent`.
+4. **Check** with `~/.claude/bin/app-improve doctor`.
+
+## Auth
+
+The agent runs as Claude Code on your own Claude subscription login, the one `claude` already uses on this Mac. app-improve stores no key and passes no token. The runner gives the agent only `PATH`, `HOME`, `LANG`, `TMPDIR` and `USER`; Claude Code needs `USER` to find the login in the keychain. Any `ANTHROPIC_API_KEY` or other token in the daemon's environment is dropped, so the login is the only credential. Each job's budget, wall clock, hourly and daily caps still apply.
+
+The spawn line, confirmed in [the U0 spike](docs/spike-2026-12.md) on Claude Code 2.1.325:
+
+```
+claude -p --restricted --tools Bash,Read,Edit,Write,Glob,Grep
+  --settings <job>/settings.json --setting-sources project --strict-mcp-config
+  --no-session-persistence --output-format stream-json --verbose
+  --permission-mode auto --max-budget-usd <remaining>
+  --append-system-prompt-file <brief> [--add-dir <job>/attachments]
+```
+
+- No `--bare`: it never reads the login.
+- `--restricted` keeps the file tools inside the worktree, and ignores your user, project and local settings files. Your user hooks, plugins, commands, `~/.claude/CLAUDE.md` and rules stay out of the agent. It also turns off auto-memory.
+- `--setting-sources project` and `--strict-mcp-config` keep user settings and MCP servers out even if `--restricted` changes.
+- `--add-dir` appears only when the request has a screenshot; that folder holds nothing else.
 
 ## CLI
 
@@ -22,7 +42,7 @@ The module ships a daemon, a Vite dev-server plugin with the widget, and the `ap
 | `status [--app ID] [--limit N]` | Recent jobs: id, app, state, age, cost, PR URL and reason |
 | `status --stats [--app ID]` | Per app: job count, landed out of finished, median and p90 duration |
 | `undo <job-id>` | Asks the daemon to undo a landed job |
-| `doctor` | One line per check, `ok`, `FAIL`, `warn` or `skip`. Exit 0 when nothing fails |
+| `doctor [--live]` | One line per check, `ok`, `FAIL`, `warn` or `skip`. Exit 0 when nothing fails. Spends nothing unless `--live` is given |
 | `enable-dev-tree <app-id>` | Refuses while `doctor` reports a `FAIL` or `skip`, then prints the one-line config change to commit |
 
 **What init supports.** A Vite app at the repo root, or an npm or pnpm workspace with exactly one Vite app (`vite.config.{ts,mts,js,mjs}`). `--app-dir` picks one when there are several. The package manager comes from the lockfile: `package-lock.json` (npm) or `pnpm-lock.yaml` (pnpm). Init refuses anything else, including no Vite app, Yarn, Yarn PnP, Bun, no lockfile and several lockfiles.
@@ -37,14 +57,17 @@ The module ships a daemon, a Vite dev-server plugin with the widget, and the `ap
 
 - Python is 3.10 or later.
 - `claude`, `gh` and `git` resolve to absolute paths under `env -i` with the LaunchAgent's `PATH`.
-- The keychain item exists. Doctor runs `security find-generic-password` without `-w`, so it never reads the key.
+- `claude auth status` reports a login under the agent's environment. Doctor reads only `loggedIn` and `authMethod` and prints nothing else from it.
+- The spawn line has every U0 flag and no `--bare`, and the installed `claude --help` still lists each flag. The agent settings turn off hooks and fail closed on the sandbox.
+- The installed `claude --version` matches the version the spike confirmed. A different version gives a `warn`; run `doctor --live` to try it.
+- The agent's wall-clock timeout is set, and its environment holds only the allowlisted variable names.
 - The sandbox runs a command and denies it a secret folder such as `~/.ssh`.
 - The state dir is 0700, the socket is 0600, and a running daemon answers `/health`.
 - Each registered app's path exists, its `.app-improve.json` is valid at `HEAD`, and its `origin` is on GitHub.
 - A second login account on the Mac gives a `warn`, which does not fail doctor.
-- The spike checks from U0 (#1237) report `skip` until they land.
+- With `--live`, one tiny real request goes through the login on the spawn line, capped at 0.25 USD. It fails if the request errors or used an API key.
 
-**dev-tree.** Every app starts on `pr-review`. `enable-dev-tree` refuses while `doctor` reports any `FAIL` or `skip`, so dev-tree stays locked until the U0 checks exist and pass; a `warn` does not block it. Once nothing fails or skips, it prints the change from `"land": "pr-review"` to `"land": "dev-tree"`. Commit it on the base branch yourself. The CLI never writes the config, because the daemon trusts only the committed file.
+**dev-tree.** Every app starts on `pr-review`. `enable-dev-tree` refuses while `doctor` reports any `FAIL` or `skip`; a `warn` does not block it. Once nothing fails or skips, it prints the change from `"land": "pr-review"` to `"land": "dev-tree"`. Commit it on the base branch yourself. The CLI never writes the config, because the daemon trusts only the committed file.
 
 ## Widget
 
@@ -64,10 +87,14 @@ The daemon socket is 0600 in a 0700 folder, so only your user can reach it. The 
 
 app-improve assumes a single-user machine, and `doctor` warns when it finds other login accounts. The agent runs sandboxed with no network and cannot push, merge or deploy. Risky paths always go to pr-review. Those limits bound what a forged request can do.
 
+The agent's file tools reach only the worktree. Its Bash commands cannot read `~/.claude`, the keychain or any token; the spike checked each of these. The agent uses your Claude login, so it carries the same risk as your normal Claude Code use. A job spends against your subscription, within the job and daily caps.
+
 ## Limits
 
 - The agent has no network, so it cannot add a dependency.
-- macOS first: the LaunchAgent, the keychain key and `doctor`'s account check are macOS only. The daemon and checks also run on Linux with `bwrap`.
+- `--max-budget-usd` is checked after each turn, so one turn can overshoot a job's budget.
+- Sandboxed Bash can still write to the system temp folder, which Claude Code's sandbox allows by default.
+- macOS first: the LaunchAgent and `doctor`'s account check are macOS only. The daemon and checks also run on Linux with `bwrap`.
 - Vite only, with npm or pnpm.
 - The owner's own dev apps only. No deployed apps, other users or other machines.
 
@@ -84,7 +111,7 @@ Python 3 standard library only, under `lib/app_improve/`. Each file has one job:
 | `risk.py` | Paths that force a change to pr-review (fixed list plus `riskPaths`), matched without regard to case |
 | `redact.py` | Mask secrets and emails, then cap length. Applied to page captures, check output, and all GitHub and commit text. The owner's own request text is not redacted |
 | `prompt.py` | The agent brief, with owner and page data inside a nonce-delimited untrusted block |
-| `settings.py` | Per-job Claude Code settings (deny set, sandbox, `apiKeyHelper`) and the spawn argv |
+| `settings.py` | Per-job Claude Code settings (deny set, sandbox, hooks off) and the spawn argv |
 | `runner.py` | Run `claude -p` in its own process group with a reset env, timeout and budget |
 | `checks.py` | Job worktrees and branch names; setup and checks under `sandbox-exec` (macOS) or `bwrap` (Linux); the daemon-side commit of the agent's edits |
 | `land.py` | dev-tree land (fast-forward only, under a lock) or the pr-review branch |
@@ -156,7 +183,6 @@ The agent's Edit deny rules match case exactly. The risk gate ignores case, so a
 | `APP_IMPROVE_GIT_BIN` | Path to `git` (default: `git` from PATH) |
 | `APP_IMPROVE_SOCKET` | Daemon socket path the Vite plugin connects to (default `<state dir>/daemon.sock`) |
 | `APP_IMPROVE_LAUNCHCTL_BIN` | `launchctl` used by `install-agent` and `uninstall-agent` (default `/bin/launchctl`) |
-| `APP_IMPROVE_SECURITY_BIN` | `security` used by `doctor`'s keychain check (default `/usr/bin/security`) |
 | `APP_IMPROVE_DSCL_BIN` | `dscl` used by `doctor`'s account check (default `/usr/bin/dscl`) |
 | `VITE_BUILD_SHA` | Build sha the widget attaches to a request |
 | `APP_IMPROVE_TEST_NO_SANDBOX` | **Test-only.** Runs setup and checks without a sandbox, and only when `APP_IMPROVE_TESTING=1` is also set. Never set it outside the test suite |
@@ -169,4 +195,4 @@ python3 -m pytest modules/app-improve/tests -q
 
 The end-to-end test, `bash tests/e2e/test-app-improve-e2e.sh` at the repo root, runs `init`, the real daemon, Vite and headless Chromium against the fixture apps in `tests/fixtures/app-improve/`, with a fake `claude` and a recording `gh`.
 
-Land and undo tests use real git in temp repos. Runner tests use a fake `claude` script. The `sandbox-exec` tests run on macOS only. CLI tests (`test_cli.py`) run the CLI from a temp copy of the module, with fake `launchctl`, `security` and `dscl` binaries, so they never touch launchd or the keychain.
+Land and undo tests use real git in temp repos. Runner tests use a fake `claude` script. The `sandbox-exec` tests run on macOS only. CLI tests (`test_cli.py`) run the CLI from a temp copy of the module with fake `launchctl`, `claude` and `dscl` binaries. They never touch launchd or the real Claude login.

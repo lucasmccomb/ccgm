@@ -379,9 +379,14 @@ def test_screenshot_written_to_job_state_dir(make_app, start_daemon, fake_claude
     d = start_daemon()
     job_id = submit(d, screenshotPngBase64=base64.b64encode(PNG).decode())
     assert wait_done(d, job_id)["state"] == "landed"
-    shot = fake_claude.calls()[0]["shot"]
+    call = fake_claude.calls()[0]
+    shot = call["shot"]
     assert shot["png"] is True
-    assert Path(shot["path"]).parent == d.state_dir / "jobs" / job_id
+    attach_dir = d.state_dir / "jobs" / job_id / "attachments"
+    assert Path(shot["path"]).parent == attach_dir
+    # --restricted confines the file tools; only the screenshot's folder is added.
+    argv = call["argv"]
+    assert argv[argv.index("--add-dir") + 1] == str(attach_dir)
     wait_gone(shot["path"])  # job dir removed at the end
 
 
