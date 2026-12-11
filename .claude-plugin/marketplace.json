@@ -814,6 +814,19 @@
     },
     {
       "category": "workflow",
+      "description": "Diff-triggered, incident-backed checklist per repo. A repo keeps .claude/reliability-checklist.md; each item has a trigger readable from a diff (path globs, regexes over added or removed lines), a check, and the incidents behind it. A deterministic matcher reads the checklist from the base ref and selects the items a diff fires; the /reliability-checklist skill runs each matched check and reports pass, fail, or needs-human. ce-review calls the matcher when the file exists.",
+      "name": "reliability-checklist",
+      "source": "./reliability-checklist",
+      "tags": [
+        "checklist",
+        "diff-triggered",
+        "incidents",
+        "reliability",
+        "review"
+      ]
+    },
+    {
+      "category": "workflow",
       "description": "SSH access to a remote server. Adds /onremote command for health checks and remote command execution. Delegates to Haiku.",
       "name": "remote-server",
       "source": "./remote-server",
