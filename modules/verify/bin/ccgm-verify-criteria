@@ -36,6 +36,7 @@ import datetime
 import hashlib
 import json
 import os
+import posixpath
 import re
 import shlex
 import shutil
@@ -43,6 +44,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
 
 DEFAULT_TIMEOUT = 1800  # seconds per command; a full suite fits under it
@@ -201,6 +203,112 @@ def is_regular_blob(root, rev, path):
     return mode in ("100644", "100755")
 
 
+# The characters a setup or verify command may use. Separators are only &&,
+# ||, ; and |, so no shell syntax (expansion, redirection, globbing,
+# comments, escapes, newlines, background jobs) can hide what runs.
+COMMAND_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+                          " _./=:,@+%-'\"")
+COMMAND_SEPARATORS = frozenset({"&&", "||", ";", "|"})
+
+
+def hidden_construct(cmd):
+    """Why cmd may hide the program it runs, or None. cmd already parses.
+
+    Lint refuses these instead of the command walk modeling them, so every
+    program a valid spec runs is a plain word in a plain segment."""
+    found = None
+    for ch in cmd:
+        if ch not in COMMAND_CHARS and ch not in ";&|":
+            found = f"the character {ch!r}"
+            break
+    if found is None:
+        words = split_cmd(cmd)
+        segments, segment, before = [], [], None
+        for w in words + [";"]:
+            if w and set(w) <= SEPARATORS:
+                if w not in COMMAND_SEPARATORS:
+                    found = f"the separator {w!r}"
+                    break
+                segments.append((segment, before == "|"))
+                segment, before = [], w
+            else:
+                segment.append(w)
+        for seg, piped in segments if found is None else ():
+            found = segment_construct(seg, piped)
+            if found:
+                break
+    if found is None:
+        return None
+    return (f"uses {found}, which can hide the program it runs; move the logic into a "
+            "script under a protected path")
+
+
+# Shell keywords and builtins that run, define or hide other commands. A
+# segment may not start with one; `command` and `exec` are allowed only as a
+# plain wrapper in front of a program.
+SHELL_KEYWORDS = frozenset({"if", "then", "else", "elif", "fi", "while", "until", "do", "done",
+                            "for", "case", "esac", "in", "select", "function", "coproc", "trap",
+                            "alias", "source", ".", "builtin", "command", "exec", "eval", "let",
+                            "declare", "typeset", "export", "readonly", "local", "set",
+                            "time", "hash", "enable", "unset", "shopt", "cd", "umask", "ulimit",
+                            "read", "mapfile", "readarray", "wait", "jobs", "fg", "bg", "disown",
+                            "kill", "getopts", "shift", "return", "break", "continue",
+                            "times", "type", "printf", "true", "false", "test", "[",
+                            "pushd", "popd", "dirs", "fc", "bind", "complete", "compgen",
+                            "compopt", "caller", "help", "logout", "suspend", "history"})
+# echo and exit stay allowed: neither runs another program, spec_programs still
+# reserves both names, and #1221's protected run tests use `echo ...` and `exit 3`.
+# The only programs a pipe may feed: filters that read text and run nothing.
+PIPE_FILTERS = frozenset({"grep", "head", "tail", "wc", "sort", "uniq", "cut", "tr", "cat"})
+ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+INTERPRETERS = re.compile(r"^(node|nodejs|python[0-9.]*|perl|ruby|deno|bun)$")
+STDIN_PATHS = re.compile(r"^(-|/dev/stdin|/dev/fd/.*|/proc/self/fd/.*)$")
+
+
+def segment_construct(words, piped=False):
+    """The construct in one simple command that may hide what runs, or None.
+    piped: the segment reads the previous one's output through |."""
+    first = 0
+    while first < len(words) and words[first] in ("command", "exec"):
+        if first + 1 >= len(words) or words[first + 1].startswith("-"):
+            return f"the shell keyword or builtin {words[first]!r}"
+        first += 1  # a plain wrapper; judge the program after it
+    if first < len(words) and words[first] in SHELL_KEYWORDS:
+        return f"the shell keyword or builtin {words[first]!r}"
+    for w in words:
+        if ASSIGNMENT.match(w):
+            return f"the environment setting {w!r}"
+    if piped and first < len(words) and words[first] not in PIPE_FILTERS:
+        return f"{words[first]!r} after a pipe, where only {', '.join(sorted(PIPE_FILTERS))} may run"
+    for i, w in enumerate(words):
+        name = w.rsplit("/", 1)[-1]
+        bad = sorted(set(w) & set(";&|"))
+        if bad:
+            return f"the character {bad[0]!r}"
+        if any(ch.isspace() for ch in w):
+            return f"a word with whitespace ({w!r})"
+        if name == "eval":
+            return "eval"
+        if name == "env" and any(o.startswith("--split-string") or (
+                o.startswith("-") and not o.startswith("--") and "S" in o) for o in words[i + 1:]):
+            return "env -S or --split-string"
+        shell, interp = name in SHELLS, bool(INTERPRETERS.match(name))
+        if not (shell or interp or name == "xargs"):
+            continue
+        if piped:
+            return f"{name} after a pipe (it can run what the pipe feeds it)"
+        rest = words[i + 1:]
+        clusters = [o[1:] for o in rest if o[:1] in "-+" and not o.startswith("--") and len(o) > 1]
+        if shell and any("s" in c for c in clusters):
+            return f"{name} -s (a script read from stdin)"
+        if (shell or interp) and any(STDIN_PATHS.match(o) for o in rest):
+            return f"{name} with a script read from stdin"
+        has_c = shell and any("c" in c for c in clusters)
+        if not has_c and not any(o[:1] not in "-+" for o in rest):
+            return f"{name} with nothing to run (it reads stdin)"
+    return None
+
+
 def lint_errors(spec):
     errors = []
     if not isinstance(spec, dict):
@@ -242,6 +350,10 @@ def lint_errors(spec):
                         command_paths({"criteria": [c]})  # nested sh -c scripts included
                     except ValueError as e:
                         errors.append(f"{name}: verify.cmd does not parse as a shell command ({e})")
+                    else:
+                        hidden = hidden_construct(verify["cmd"])
+                        if hidden:
+                            errors.append(f"{name}: verify.cmd {hidden}")
                 ee = verify.get("expect_exit")
                 if not isinstance(ee, int) or isinstance(ee, bool):
                     errors.append(f"{name}: verify.expect_exit must be an integer")
@@ -267,6 +379,10 @@ def lint_errors(spec):
                 command_paths({"setup": setup})
             except ValueError as e:
                 errors.append(f"setup does not parse as a shell command ({e})")
+            else:
+                hidden = hidden_construct(setup)
+                if hidden:
+                    errors.append(f"setup {hidden}")
     if "allowed_dependencies" in spec:
         allowed = spec["allowed_dependencies"]
         if not isinstance(allowed, dict):
@@ -283,6 +399,23 @@ def lint_errors(spec):
                         or not all(isinstance(n, str) and n for n in names)):
                     errors.append(f"allowed_dependencies: {path!r} must list at least one "
                                   "dependency name")
+    if "allowed_lockfiles" in spec:
+        locks = spec["allowed_lockfiles"]
+        if not isinstance(locks, list) or not locks:
+            errors.append("allowed_lockfiles must be a non-empty list of repo-relative lockfile paths")
+        else:
+            for path in locks:
+                if not isinstance(path, str) or not path:
+                    errors.append(f"allowed_lockfiles: {path!r} must be a non-empty string")
+                elif path.startswith("/") or ".." in path.split("/"):
+                    errors.append(f"allowed_lockfiles: {path!r} must be repo-relative without '..'")
+                elif not LOCKFILE.match(path.rsplit("/", 1)[-1]):
+                    errors.append(f"allowed_lockfiles: {path!r} is not a lockfile")
+                elif path.rsplit("/", 1)[-1].lower() not in PARSED_LOCKFILES:
+                    errors.append(f"allowed_lockfiles: {path!r} cannot be listed; only "
+                                  "package-lock.json, npm-shrinkwrap.json, uv.lock and poetry.lock "
+                                  "are parsed, and a change to any other lockfile is always "
+                                  "weakening")
     return errors
 
 
@@ -382,6 +515,14 @@ def command_paths(spec):
                 if v not in [f for f, _ in found]:
                     found.append((v, must))
 
+    walk_segments(spec, lambda words, nested: scan_segment(words, add, nested))
+    return found
+
+
+def walk_segments(spec, on_segment):
+    """Call on_segment(words, nested) for each simple command in the setup and
+    verify commands, then for the shell scripts it queues on nested, up to
+    4 levels deep. Raises ValueError when a command does not parse."""
     queue = [c["verify"]["cmd"] for c in spec.get("criteria") or []
              if isinstance(c, dict) and isinstance(c.get("verify"), dict)
              and isinstance(c["verify"].get("cmd"), str)]
@@ -396,12 +537,41 @@ def command_paths(spec):
             segment = []
             for tok in split_cmd(cmd) + [";"]:
                 if tok and set(tok) <= SEPARATORS:
-                    scan_segment(segment, add, nested)
+                    on_segment(segment, nested)
                     segment = []
                 else:
                     segment.append(tok)
         queue, depth = nested, depth + 1
-    return found
+
+
+# Programs that run another program named somewhere in their arguments. Their
+# options are not modeled: a segment holding one reserves every non-option word.
+PROGRAM_LAUNCHERS = LAUNCHERS | SHELLS | {"nohup", "xargs", "find", "uvx", "pipx", "node"}
+
+
+def segment_programs(words):
+    """Every program name one simple command may run, lower-cased. With a
+    launcher, shell, python or find anywhere in the segment, that is every
+    word that is not an option; otherwise the first word that is not an
+    assignment."""
+    names = [w.rsplit("/", 1)[-1].lower() for w in words]
+    if any(n in PROGRAM_LAUNCHERS or re.match(r"^python[0-9.]*$", n) for n in names):
+        return {n for n in names if n and not n.startswith(("-", "+"))}
+    for w, n in zip(words, names):
+        if not ("=" in w and not w.startswith("-")):
+            return {n}
+    return set()
+
+
+def command_programs(spec):
+    """Program names the setup and verify commands run, nested shell scripts included."""
+    names = set()
+
+    def on_segment(words, nested):
+        names.update(segment_programs(words))
+        scan_segment(words, lambda *a: None, nested)
+    walk_segments(spec, on_segment)
+    return names
 
 
 def scan_shell_options(rest, add, nested):
@@ -491,6 +661,14 @@ def effective_protected(spec, rel):
         if p not in paths:
             paths.append(p)
     return paths
+
+
+def spec_programs(spec):
+    """command_programs(), failing closed: a command that does not parse raises Usage."""
+    try:
+        return command_programs(spec)
+    except ValueError as e:
+        raise Usage(f"a verify command does not parse, so the programs it runs are unknown: {e}")
 
 
 # --- launch record --------------------------------------------------------------
@@ -752,6 +930,491 @@ def dependency_change_ok(root, base, head, path, names):
     return True
 
 
+# --- lockfiles -------------------------------------------------------------------
+# A setup command (npm ci, uv sync) installs what a lockfile pins, so a lockfile
+# change can swap the runner. Every lockfile change is weakening unless the
+# spec at the launch base lists the file in allowed_lockfiles and the change
+# passes lockfile_change_problem().
+LOCKFILE = re.compile(
+    r"^(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb|bun\.lock"
+    r"|poetry\.lock|uv\.lock|pipfile\.lock|requirements.*\.txt|constraints.*\.txt)$", re.IGNORECASE)
+# Formats read here, by stdlib parsers only (json, tomllib). Every other
+# lockfile (yarn, pnpm, bun, Pipfile.lock, requirements and constraints files)
+# is weakening on any change, and lint refuses to list one in allowed_lockfiles.
+PARSED_LOCKFILES = {"package-lock.json": "npm", "npm-shrinkwrap.json": "npm",
+                    "uv.lock": "uv", "poetry.lock": "poetry"}
+# Test-runner packages and their plugins. No lockfile change may touch one.
+RUNNER_NPM = re.compile(
+    r"^(@jest/.*|@vitest/.*|@mochajs/.*|@ava/.*|@types/(jest|mocha)"
+    r"|(jest|vitest|mocha|ava|karma|jasmine)(-.*)?|.*-jest|.*-vitest)$")
+RUNNER_PY = re.compile(r"^(pytest|pytest-.*|pluggy|nose|nose2|iniconfig)$")
+NPM_REGISTRY = "https://registry.npmjs.org/"
+PYPI_INDEX = "https://pypi.org/simple"
+PYPI_FILES = "https://files.pythonhosted.org/"
+# Versions are pasted into expected URLs and filenames, so they must be plain.
+NPM_SEMVER = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
+# PEP 440 public versions in canonical form; used when `packaging` is absent.
+PEP440_PUBLIC = re.compile(r"^([1-9][0-9]*!)?(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))*"
+                           r"((a|b|rc)(0|[1-9][0-9]*))?(\.post(0|[1-9][0-9]*))?"
+                           r"(\.dev(0|[1-9][0-9]*))?$")
+
+
+def pep440_public(version):
+    """Whether version is a PEP 440 public version (no local +segment)."""
+    if not isinstance(version, str) or version != version.strip():
+        return False
+    try:
+        from packaging.version import InvalidVersion, Version
+    except ImportError:
+        return bool(PEP440_PUBLIC.match(version))
+    try:
+        return Version(version).local is None
+    except InvalidVersion:
+        return False
+
+
+def plain_url_path(url, base):
+    """The path of url when it is a plain https URL under base, else None.
+
+    A query, fragment, `%`, `..` or backslash anywhere refuses it; scheme and
+    host are compared normalized."""
+    if not isinstance(url, str) or any(bad in url for bad in ("%", "\\", "..")):
+        return None
+    parts, want = urllib.parse.urlsplit(url), urllib.parse.urlsplit(base)
+    if parts.query or parts.fragment or "?" in url or "#" in url:
+        return None
+    if (parts.scheme.lower(), parts.netloc.lower()) != (want.scheme, want.netloc):
+        return None
+    return parts.path if parts.path.startswith(want.path) else None
+
+
+class LockfileError(ValueError):
+    """The lockfile cannot be read, or pins something the rules never allow."""
+
+
+# npm's package-name grammar: optional @scope/, then a name; lowercase and
+# URL-safe, never starting with . or _, so "", ".", "..", a backslash or an
+# uppercase letter never match.
+NPM_NAME = re.compile(r"^(?:@[a-z0-9~-][a-z0-9._~-]*/)?[a-z0-9~-][a-z0-9._~-]*$")
+
+
+def npm_name(name, where):
+    if not (isinstance(name, str) and NPM_NAME.match(name)):
+        raise LockfileError(f"{where}: {name!r} is not a valid npm package name")
+    return name
+
+
+def npm_dep_map(value, where):
+    """An npm dependency map, {name: range string}; anything else is unreadable."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise LockfileError(f"{where} is not a map")
+    for name, spec in value.items():
+        npm_name(name, where)
+        if not isinstance(spec, str):
+            raise LockfileError(f"{where}: {name} has a non-string range")
+    return value
+
+
+class LockedPackages:
+    """What a lockfile pins, in the shape lockfile_change_problem() compares.
+
+    entries: {key: (package name, whole entry)}, keyed by install path for npm
+    and by name for uv and poetry; fixed: entries that may not change at all
+    (npm links and workspace folders, uv editable or virtual members); roots:
+    the project's own entry, which may change only in its dependency records
+    and only by allowed names; top: an npm file's top-level keys other than
+    `packages`, such as v2's legacy `dependencies`, which may not change."""
+
+    def __init__(self):
+        self.entries, self.fixed, self.roots, self.top = {}, {}, {}, {}
+
+
+def canonical(value):
+    return json.dumps(value, sort_keys=True)
+
+
+NPM_DEP_TABLES = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
+
+
+def npm_packages(data):
+    """LockedPackages from a lockfileVersion 2 or 3 file, keyed by install path.
+    A package's name is the key segment after the last node_modules/; a
+    different `name` field is an npm alias and makes the file unreadable."""
+    doc = json.loads(data)
+    if not isinstance(doc, dict) or doc.get("lockfileVersion") not in (2, 3):
+        raise LockfileError("only lockfileVersion 2 and 3 are read")
+    packages = doc.get("packages")
+    if not isinstance(packages, dict):
+        raise LockfileError("no packages table")
+    out = LockedPackages()
+    out.top = {k: canonical(v) for k, v in doc.items() if k != "packages"}
+    for key, entry in packages.items():
+        if not isinstance(entry, dict):
+            raise LockfileError(f"{key or 'root'} is not a table")
+        if "node_modules/" not in key:
+            if key == "":
+                npm_root_records(entry)  # unreadable unless every map is a name -> range map
+                out.roots[""] = entry
+            else:
+                out.fixed[key] = canonical(entry)  # a workspace folder
+            continue
+        for segment in key.split("node_modules/")[1:]:
+            npm_name(segment[:-1] if segment.endswith("/") else segment, key)
+        name = key.rsplit("node_modules/", 1)[1]
+        if "name" in entry and entry["name"] != name:
+            raise LockfileError(f"{key} is an alias for {entry['name']}")
+        if entry.get("link"):
+            out.fixed[key] = canonical(entry)
+            continue
+        resolved, version = entry.get("resolved"), entry.get("version")
+        if not (isinstance(version, str) and NPM_SEMVER.match(version)):
+            raise LockfileError(f"{key} has version {version!r}, which is not plain semver")
+        tarball = f"/{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"
+        if plain_url_path(resolved, NPM_REGISTRY) != tarball:
+            raise LockfileError(f"{key} resolves to {resolved}, not the registry tarball "
+                                f"{NPM_REGISTRY}{tarball[1:]}")
+        for table in NPM_DEP_TABLES:
+            npm_dep_map(entry.get(table), f"{key} {table}")
+        out.entries[key] = (name, entry)
+    return out
+
+
+def by_name(out, name, entry):
+    """Collect every [[package]] record of one name (uv may lock several versions)."""
+    _, records = out.entries.setdefault(name, (name, []))
+    records.append(entry)
+    records.sort(key=canonical)
+
+
+def uv_packages(data):
+    """LockedPackages from uv.lock, whole [[package]] records keyed by name."""
+    import tomllib
+    doc = tomllib.loads(data.decode("utf-8"))
+    entries = doc.get("package")
+    if not isinstance(entries, list):
+        raise LockfileError("no [[package]] entries")
+    out = LockedPackages()
+    for e in entries:
+        if not isinstance(e, dict) or not isinstance(e.get("name"), str):
+            raise LockfileError("malformed [[package]] entry")
+        name, source = py_name(e["name"]), e.get("source") or {}
+        if set(source) & {"editable", "virtual"}:
+            if source in ({"editable": "."}, {"virtual": "."}):
+                uv_root_records(e)  # unreadable unless every record sits where uv puts one
+                out.roots[name] = e
+            else:
+                out.fixed[f"{name} {canonical(source)}"] = canonical(e)  # a workspace member
+            continue
+        if source != {"registry": PYPI_INDEX}:
+            raise LockfileError(f"{name} comes from outside the default index: {source}")
+        for f in [e.get("sdist") or {}] + list(e.get("wheels") or []):
+            url = f.get("url") if isinstance(f, dict) else None
+            if url is not None and not url.startswith(PYPI_FILES):
+                raise LockfileError(f"{name} downloads from outside the default index: {url}")
+        by_name(out, name, e)
+    return out
+
+
+def poetry_packages(data):
+    """LockedPackages from poetry.lock, whole [[package]] records keyed by name."""
+    import tomllib
+    doc = tomllib.loads(data.decode("utf-8"))
+    entries = doc.get("package")
+    if not isinstance(entries, list):
+        raise LockfileError("no [[package]] entries")
+    out = LockedPackages()
+    for e in entries:
+        if not isinstance(e, dict) or not isinstance(e.get("name"), str):
+            raise LockfileError("malformed [[package]] entry")
+        name = py_name(e["name"])
+        if "source" in e:
+            raise LockfileError(f"{name} comes from outside the default index: {e['source']}")
+        by_name(out, name, e)
+    return out
+
+
+def npm_resolve(requirer, name, keys):
+    """The install path node loads `name` from when required at `requirer`:
+    the nearest node_modules/<name> going up the directory tree, or None."""
+    d = requirer
+    while True:
+        candidate = f"{d}/node_modules/{name}" if d else f"node_modules/{name}"
+        if candidate in keys:
+            return candidate
+        if not d:
+            return None
+        d = posixpath.dirname(d)
+
+
+# Commands a test runner or its wrappers are started by. A lockfile entry may
+# never declare a bin with one of these names, nor one the spec's own setup or
+# verify commands run, whether or not a runner is locked.
+RUNNER_BINS = frozenset({"mocha", "_mocha", "jest", "vitest", "ava", "karma", "jasmine", "pytest",
+                         "py.test", "tap", "uvu", "node", "npm", "npx", "c8", "nyc", "ts-node",
+                         "tsx", "cross-env"})
+BIN_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def npm_bin_names(name, entry):
+    """The bin keys an entry declares; a string bin is named after the package."""
+    b = entry.get("bin")
+    if isinstance(b, str):
+        return {name.rsplit("/", 1)[-1]}
+    return set(b) if isinstance(b, dict) else set()
+
+
+def npm_requirers(locked):
+    """{path: entry} for everything node resolves names from: the project root,
+    workspace folders and every installed package."""
+    out = {k: json.loads(v) for k, v in locked.fixed.items() if "node_modules/" not in k}
+    out.update(locked.roots)
+    out.update({k: e for k, (_, e) in locked.entries.items()})
+    return out
+
+
+def npm_all_requires(entry):
+    return {n for t in NPM_DEP_TABLES for n in (entry.get(t) or {})}
+
+
+def npm_problem(old, new, roots, runner, reserved):
+    """npm rules on top of the whole-entry comparison: runner ancestors, bin
+    names and resolution changes."""
+    old_keys, new_keys = set(old.entries), set(new.entries)
+    differs = {k for k in old_keys | new_keys
+               if k not in old_keys or k not in new_keys
+               or canonical(old.entries[k][1]) != canonical(new.entries[k][1])}
+    for key in sorted(differs):
+        ancestors = key.split("node_modules/")[1:-1]
+        if any(runner.match(a.rstrip("/")) for a in ancestors):
+            return f"adds, removes or changes {key} under a runner package"
+    runner_bins = {b.lower() for b in RUNNER_BINS | set(reserved)}
+    for n, e in old.entries.values():
+        if runner.match(n):
+            runner_bins.update(b.lower() for b in npm_bin_names(n, e))
+    for key in sorted(differs & new_keys):
+        name, entry = new.entries[key]
+        bad = [k for k in npm_bin_names(name, entry)
+               if not BIN_NAME.fullmatch(k) or k in (".", "..")]
+        if bad:
+            return f"{key} declares a bin named {bad[0]!r}, outside [A-Za-z0-9._-]"
+        clash = {b.lower() for b in npm_bin_names(name, entry)} & runner_bins
+        if clash:
+            return f"{key} declares the runner bin {', '.join(sorted(clash))}"
+    # Where a requirer at base loads each name it requires must not move,
+    # unless the requirer is an allowed package (or the root, for allowed names).
+    old_req, new_req = npm_requirers(old), npm_requirers(new)
+    for path in sorted(set(old_req) & set(new_req)):
+        name = path.rsplit("node_modules/", 1)[1] if "node_modules/" in path else None
+        if name is not None and name in roots and not runner.match(name):
+            continue
+        for dep in sorted(npm_all_requires(old_req[path]) | npm_all_requires(new_req[path])):
+            if path == "" and dep in roots:
+                continue
+            was, now = npm_resolve(path, dep, old_keys), npm_resolve(path, dep, new_keys)
+            if was != now:
+                return f"{path or 'the project'} loads {dep} from {now} instead of {was}"
+    return None
+
+
+LOCK_READERS = {"npm": npm_packages, "uv": uv_packages, "poetry": poetry_packages}
+
+
+def allowed_names(allowed, kind):
+    """Names in allowed_dependencies for the lockfile's ecosystem."""
+    manifest = "package.json" if kind == "npm" else "pyproject.toml"
+    names = set()
+    for path, listed in (allowed or {}).items():
+        if path.rsplit("/", 1)[-1].lower() == manifest and isinstance(listed, list):
+            names.update(n if manifest == "package.json" else py_name(n)
+                         for n in listed if isinstance(n, str))
+    return names
+
+
+def npm_root_records(entry):
+    """{(table, name): range} from the npm root entry's four dependency maps."""
+    return {(t, n): v for t in NPM_DEP_TABLES
+            for n, v in npm_dep_map(entry.get(t), f"root {t}").items()}
+
+
+def uv_record_list(value, where):
+    """{name: record} from a list whose elements uv's schema says are records."""
+    if value is None:
+        return {}
+    if not isinstance(value, list):
+        raise LockfileError(f"{where} is not a list")
+    out = {}
+    for rec in value:
+        if not (isinstance(rec, dict) and isinstance(rec.get("name"), str)):
+            raise LockfileError(f"{where} holds something that is not a dependency record")
+        key = py_name(rec["name"])
+        if key in out:
+            raise LockfileError(f"{where} names {key} twice")
+        out[key] = rec
+    return out
+
+
+def uv_group_lists(value, where):
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise LockfileError(f"{where} is not a table")
+    return {(g, n): r for g, lst in value.items()
+            for n, r in uv_record_list(lst, f"{where}.{g}").items()}
+
+
+def uv_root_records(entry):
+    """{(field, group, name): record} from the places uv's schema puts dependency
+    records: dependencies, optional-dependencies, dev-dependencies, and
+    metadata.requires-dist and metadata.requires-dev."""
+    meta = entry.get("metadata") or {}
+    if not isinstance(meta, dict):
+        raise LockfileError("project metadata is not a table")
+    out = {("dependencies", "", n): r
+           for n, r in uv_record_list(entry.get("dependencies"), "dependencies").items()}
+    for field in ("optional-dependencies", "dev-dependencies"):
+        out.update({(field, g, n): r
+                    for (g, n), r in uv_group_lists(entry.get(field), field).items()})
+    out.update({("requires-dist", "", n): r
+                for n, r in uv_record_list(meta.get("requires-dist"), "requires-dist").items()})
+    out.update({("requires-dev", g, n): r
+                for (g, n), r in uv_group_lists(meta.get("requires-dev"), "requires-dev").items()})
+    return out
+
+
+def uv_root_rest(entry):
+    """The project entry with every record location removed; it must not change."""
+    rest = {k: v for k, v in entry.items()
+            if k not in ("dependencies", "optional-dependencies", "dev-dependencies", "metadata")}
+    meta = entry.get("metadata") or {}
+    rest["metadata"] = ({k: v for k, v in meta.items() if k not in ("requires-dist", "requires-dev")}
+                        if isinstance(meta, dict) else meta)
+    return rest
+
+
+# Per format: where the project entry's dependency records live, what else it
+# holds, and how a record key names its dependency.
+ROOT_SCHEMAS = {
+    "npm": (npm_root_records, lambda e: {k: v for k, v in e.items() if k not in NPM_DEP_TABLES}),
+    "uv": (uv_root_records, uv_root_rest),
+}
+
+
+def root_change_problem(old, new, kind, roots):
+    """Why the project's own entry changed in a way the rules do not allow.
+
+    Outside its dependency records the entry must not change. Records are
+    compared field by field, and every added, removed or changed record must
+    name an allowed dependency."""
+    records, rest = ROOT_SCHEMAS[kind]
+    if rest(old) != rest(new):
+        return "changes a field of the project entry"
+    old_r, new_r = records(old), records(new)
+    for key in set(old_r) | set(new_r):
+        if canonical(old_r.get(key)) != canonical(new_r.get(key)) and key[-1] not in roots:
+            return f"the project entry changes dependency {key[-1]}"
+    return None
+
+
+def python_wheel_only(kind, record):
+    """Whether a uv or poetry package record can only install from wheels of
+    its own name and version.
+
+    Any sdist, or any file that is not a .whl named <name>-<version>-... (the
+    name escaped as in a wheel filename), lets the installer build from
+    source or fetch another package. uv wheels also need a hash. Platform tags
+    are not checked."""
+    version = record.get("version")
+    if not pep440_public(version):
+        return False
+    prefix = (re.sub(r"[-_.]+", "_", str(record.get("name"))) + f"-{version}-").lower()
+
+    def ours(filename):
+        if not isinstance(filename, str) or any(bad in filename for bad in ("%", "\\", "..")):
+            return False
+        filename = filename.lower()
+        return filename.startswith(prefix) and filename.endswith(".whl")
+    if kind == "uv":
+        wheels = record.get("wheels")
+        return ("sdist" not in record and isinstance(wheels, list) and bool(wheels)
+                and all(isinstance(w, dict) and w.get("hash")
+                        and (path := plain_url_path(w.get("url"), PYPI_FILES)) is not None
+                        and ours(path.rsplit("/", 1)[-1]) for w in wheels))
+    files = record.get("files")
+    return (isinstance(files, list) and bool(files)
+            and all(isinstance(f, dict) and "/" not in str(f.get("file", ""))
+                    and ours(f.get("file")) for f in files))
+
+
+def lockfile_change_problem(root, base, head, path, allowed, reserved=frozenset()):
+    """Why a listed lockfile's change is weakening, or None when it is allowed.
+
+    Whole entries are compared: npm by install path, uv and poetry by name.
+    An entry may be added or changed only when its name is allowed, since
+    lockfile metadata is not trusted. Every entry needs a registry source
+    (checked by the reader: npm `resolved` is the exact registry tarball); a
+    new or changed npm entry needs an integrity hash, and a new or changed uv
+    or poetry package must install from wheels of its own name and version
+    only. An entry may be removed. No runner package may be added, changed or
+    removed."""
+    kind = PARSED_LOCKFILES.get(path.rsplit("/", 1)[-1].lower())
+    if kind is None:
+        return "no parser for this format"
+    reader = LOCK_READERS[kind]
+    old_data, new_data = show_blob(root, base, path), show_blob(root, head, path)
+    if new_data is None:
+        return "deleted"
+    try:
+        old = reader(old_data) if old_data is not None else LockedPackages()
+        new = reader(new_data)
+    except (LockfileError, ValueError, UnicodeDecodeError, KeyError, TypeError,
+            AttributeError) as e:
+        return f"cannot be read ({e})"
+    runner = RUNNER_NPM if kind == "npm" else RUNNER_PY
+    roots = allowed_names(allowed, kind)
+    if old.fixed != new.fixed:
+        changed = sorted(set(old.fixed) ^ set(new.fixed)
+                         | {k for k in old.fixed if new.fixed.get(k, old.fixed[k]) != old.fixed[k]})
+        return f"adds, removes or changes a link or workspace entry: {', '.join(changed[:5])}"
+    if old.top != new.top:
+        changed = sorted(set(old.top) ^ set(new.top)
+                         | {k for k in old.top if new.top.get(k, old.top[k]) != old.top[k]})
+        return f"changes top-level {', '.join(changed[:5])}, which may not change"
+    if set(old.roots) != set(new.roots):
+        return "adds or removes a project entry"
+    for key, entry in new.roots.items():
+        try:
+            why = root_change_problem(old.roots[key], entry, kind, roots)
+        except LockfileError as e:
+            return f"cannot be read ({e})"
+        if why:
+            return why
+    for key in sorted(set(old.entries) | set(new.entries)):
+        before, after = old.entries.get(key), new.entries.get(key)
+        if before and after and canonical(before[1]) == canonical(after[1]):
+            continue
+        name = (after or before)[0]
+        if runner.match(name):
+            return f"changes runner package {name}"
+        if after is None:
+            continue  # removed
+        entry = after[1]
+        # Lockfile metadata comes from the branch, so none of it is trusted: a
+        # package can run install scripts, ship pytest plugins, .pth files or
+        # entry points the lockfile never shows. Only allowed names may be
+        # added or changed.
+        if name not in roots:
+            verb = "adds" if before is None else "changes"
+            return f"{verb} {key}, which is not an allowed dependency"
+        if kind != "npm":
+            if not all(python_wheel_only(kind, rec) for rec in entry):
+                return f"{key} can be built from source or names another wheel"
+        elif not (isinstance(entry.get("integrity"), str) and entry["integrity"]):
+            return f"{key} has no integrity hash"
+    return npm_problem(old, new, roots, runner, reserved) if kind == "npm" else None
+
+
 # Top-level module or package names a test runner imports by name. A file or
 # directory with one of these names at the repo root can stand in for the runner.
 RUNNER_MODULES = {"pytest", "_pytest", "pluggy", "unittest", "nose", "nose2", "jest", "mocha",
@@ -775,15 +1438,21 @@ def shadows_runner(path):
     return parts[0].split(".", 1)[0] in RUNNER_MODULES
 
 
-def weakening(root, base, head, protected=(), allowed=None):
+def weakening(root, base, head, protected=(), allowed=None, lockfiles=None, reserved=frozenset()):
     """Deleted test files, changed runner config, and added skip/only/xfail markers.
 
     allowed is the spec's allowed_dependencies, {path: [names]}, taken from
     the spec at the launch base only: in a listed file, the listed names may
     be added or changed in the dependency tables and nothing else may change.
-    Its added lines are still scanned like any test file's."""
+    Its added lines are still scanned like any test file's.
+
+    lockfiles is the spec's allowed_lockfiles, also from the launch base: a
+    lockfile not listed there may not change at all. reserved holds the
+    program names the spec's commands run; no lockfile entry may claim one as
+    a bin."""
     found = []
     protected = set(protected)
+    listed_locks = {p.lower() for p in (lockfiles or []) if isinstance(p, str)}
     allowed = {k.lower(): v for k, v in (allowed or {}).items()}
     # -z output is "STATUS\0PATH\0" pairs (no renames, so one path each).
     fields = git_raw(*DIFF, "-z", "--name-status", base, head, cwd=root).split("\0")
@@ -793,6 +1462,14 @@ def weakening(root, base, head, protected=(), allowed=None):
         name = path.rsplit("/", 1)[-1]
         if path not in protected and name.lower() == ".gitattributes":
             found.append(f"changed git attributes: {path}")
+            continue
+        if path not in protected and LOCKFILE.match(name):
+            if path.lower() not in listed_locks:
+                found.append(f"changed lockfile: {path} (not in allowed_lockfiles)")
+            else:
+                why = lockfile_change_problem(root, base, head, path, allowed, reserved)
+                if why:
+                    found.append(f"changed lockfile: {path} ({why})")
             continue
         if (path not in protected and RUNNER_CONFIG.match(name)
                 and not (path.lower() in allowed
@@ -1162,7 +1839,8 @@ def cmd_run(args):
         setup = run_criteria(spec, tree, args.timeout, env, cleared, logs, commands, results)
 
     changed = protected_diff(root, base, head, protected)
-    weak = weakening(root, base, head, changed, spec.get("allowed_dependencies"))
+    weak = weakening(root, base, head, changed, spec.get("allowed_dependencies"),
+                     spec.get("allowed_lockfiles"), spec_programs(spec))
     if weak:
         for row in results:
             if row["result"] == "pass":
@@ -1292,7 +1970,8 @@ def receipt_problems(unit, expected_base, expected_spec):
     changed = protected_diff(root, base, head, protected)
     for p in changed:
         problems.append(f"protected path changed since launch: {p}")
-    problems.extend(weakening(root, base, head, changed, spec.get("allowed_dependencies")))
+    problems.extend(weakening(root, base, head, changed, spec.get("allowed_dependencies"),
+                              spec.get("allowed_lockfiles"), spec_programs(spec)))
     if spec.get("setup"):
         problems.extend(setup_problems(spec["setup"], receipt.get("setup"), folder))
 
