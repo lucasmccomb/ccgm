@@ -364,22 +364,22 @@ class DisproveCommandTests(unittest.TestCase):
     def test_prompt_embeds_the_cited_pr_diffs(self):
         self.run_cmd()
         p = self.prompt()
-        self.assertIn('<diff pr="1" role="cited">', p)
+        self.assertRegex(p, r'<diff-[0-9a-f]{16} pr="1" role="cited">')
         self.assertIn("CITED_ONE", p)
-        self.assertIn('<diff pr="2" role="cited">', p)
+        self.assertRegex(p, r'<diff-[0-9a-f]{16} pr="2" role="cited">')
         self.assertIn("CITED_TWO", p)
 
     def test_prompt_embeds_clean_prs_that_touch_the_pattern_paths_only(self):
         self.run_cmd()
         p = self.prompt()
-        self.assertIn('<diff pr="3" role="sample">', p)
+        self.assertRegex(p, r'<diff-[0-9a-f]{16} pr="3" role="sample">')
         self.assertIn("CLEAN_THREE", p)
         self.assertNotIn("CLEAN_DOCS", p)  # docs/x.md is outside src/**
 
     def test_cited_and_commented_prs_never_enter_the_sample(self):
         self.run_cmd()
         self.assertNotIn('role="sample">\n' + self.diffs[1], self.prompt())
-        self.assertEqual(self.prompt().count('<diff pr="1"'), 1)
+        self.assertEqual(self.prompt().count(' pr="1" role='), 1)
 
     def test_each_diff_is_cut_at_the_byte_cap_with_a_note(self):
         self.diffs[1] = diff_for("src/client.py", "HEAD_MARK") + "z" * (M.DIFF_CAP_BYTES + 5000) + "TAIL_MARK"
