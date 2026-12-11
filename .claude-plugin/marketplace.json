@@ -837,7 +837,7 @@
     },
     {
       "category": "workflow",
-      "description": "Grade a code reviewer against known-bug changes. Builds an eval set from fix PRs and reverts (repo at the buggy change plus a one-sentence answer key), adds size-matched clean controls, runs a reviewer such as ce-review headless, and scores recall at three stages (raw, verified, final) plus the control false-positive rate, cost and time.",
+      "description": "Grade a code reviewer against known-bug changes. Builds an eval set from fix PRs and reverts (repo at the buggy change plus a one-sentence answer key), adds size-matched clean controls, runs a reviewer such as ce-review headless, and scores recall at three stages (raw, verified, final) plus the control false-positive rate, cost and time. A second skill, mine-misses, turns reverts, rejected PRs and human review comments into proposed REVIEW.md or reliability-checklist rules.",
       "name": "review-eval",
       "source": "./review-eval",
       "tags": [

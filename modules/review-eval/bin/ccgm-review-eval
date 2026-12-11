@@ -7,9 +7,14 @@
   judge     ask an LLM whether each candidate finding locates the bug
   score     recall per stage, control false-positive rate, cost and time
   outcomes  merged PRs in a window, later reverts, maintainer rejections (gh + git)
+  collect   mine-misses step 1: reverted PRs, rejected PRs and human review comments as JSON
+  support   mine-misses gate: a pattern needs 2 or more PRs and a trigger a diff can show
+  disprove  mine-misses gate: 3 tool-less disproof runs on inline diffs; keep a pattern if at most 1 succeeds
+  replay    mine-misses gate: 2 of 3 bug finders found it = detectable; a small-diff miss is a gap
+  propose   mine-misses output: one proposal file per surviving rule
 
-Everything here is deterministic except the judge step, whose prompt lives in
-skills/review-eval/references/judge-prompt.md. Python standard library only.
+Everything here is deterministic except the judge step (skills/review-eval/references/judge-prompt.md)
+and the disprove step (skills/mine-misses/references/disprove-prompt.md). Python standard library only.
 Exit codes: 0 ok, 1 a check failed, 2 usage or input error.
 """
 import argparse
@@ -39,13 +44,13 @@ _REVIEWER_BASE = ('claude -p "/ce-review mode:headless base:{base} head:{head}" 
 # Read-only git only. A bare `git *` rule lets `git -c core.pager=...`, `git -c alias.x=!cmd` and `git config`
 # run arbitrary commands. Probing claude 2.1.325 showed the allow prefixes already refuse `git -c` and
 # `--exec-path`, but `git config core.pager '!cmd'` still ran, so the deny list names those forms too.
+_GIT_DENY = ("Bash(git config:*),Bash(git -c:*),Bash(git --exec-path:*),Bash(git --config-env:*),"
+             # --output writes any path; the others run configured programs or read outside the repo.
+             "Bash(git * --output*),Bash(git * --ext-diff*),Bash(git * --textconv*),Bash(git * --no-index*)")
 DEFAULT_REVIEWER = (_REVIEWER_BASE + " --permission-mode dontAsk "
                     '--allowedTools "Read,Grep,Glob,Agent,Task,Skill,Edit(.context/**),'
                     "Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git rev-parse:*),Bash(git blame:*)\" "
-                    '--disallowedTools "Bash(git config:*),Bash(git -c:*),Bash(git --exec-path:*),'
-                    "Bash(git --config-env:*),"
-                    # --output writes any path; the others run configured programs or read outside the repo.
-                    'Bash(git * --output*),Bash(git * --ext-diff*),Bash(git * --textconv*),Bash(git * --no-index*)"')
+                    f'--disallowedTools "{_GIT_DENY}"')
 # Environment for every git process the runner and the reviewer start inside an example: no system or
 # user git config, no pager, no hooks, no fsmonitor program. GIT_CONFIG_COUNT entries override the repo's
 # own .git/config, so a hostile config cannot turn either back on for the reviewer's git calls.
@@ -59,7 +64,13 @@ GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
        "-c", "core.protectNTFS=true", "-c", "core.protectHFS=true"]
 UNSAFE_REVIEWER = _REVIEWER_BASE + " --permission-mode bypassPermissions"
 DEFAULT_JUDGE = "claude -p --output-format text --model sonnet"
+# Disproof runs get their evidence inline in the prompt (see build_evidence) and no tools at all:
+# `--tools ""` disables every built-in tool, so a run cannot read, write or reach the network.
+DEFAULT_DISPROVER = ("claude -p --output-format text --model sonnet --setting-sources user --strict-mcp-config "
+                     '--tools "" --permission-mode dontAsk')
 JUDGE_PROMPT = Path(__file__).resolve().parent.parent / "skills" / "review-eval" / "references" / "judge-prompt.md"
+DISPROVE_PROMPT = (Path(__file__).resolve().parent.parent / "skills" / "mine-misses" / "references"
+                   / "disprove-prompt.md")
 
 
 class EvalError(Exception):
@@ -785,13 +796,19 @@ CLOSED_QUERY = """query($q: String!, $cursor: String) {
 }"""
 
 
-def gh_json(*args):
-    """Run `gh` and parse its JSON output. Tests replace this function; they never touch the network."""
+def gh_text(*args):
+    """Run `gh` and return its stdout. Tests replace this and gh_json; they never touch the network."""
     p = subprocess.run(["gh", *args], capture_output=True, text=True)
     if p.returncode != 0:
         raise EvalError(f"gh {' '.join(args[:3])} failed: {p.stderr.strip()}")
+    return p.stdout
+
+
+def gh_json(*args):
+    """Run `gh` and parse its JSON output."""
+    out = gh_text(*args)
     try:
-        return json.loads(p.stdout)
+        return json.loads(out)
     except ValueError as e:
         raise EvalError(f"gh returned non-JSON output: {e}")
 
@@ -857,7 +874,8 @@ def find_reverts(prs, commits):
 
 
 def git_commits_since(path, since):
-    out = git(path, "log", "--first-parent", f"--since={since}", "--format=%H%x1f%B%x1e")
+    out = git(path, "log", "--first-parent", f"--since={since}", "--format=%H%x1f%B%x1e",
+              env={**os.environ, **GIT_SAFE_ENV})
     rows = []
     for rec in out.split("\x1e"):
         rec = rec.strip("\n")
@@ -899,13 +917,17 @@ def render_outcomes_md(o):
     return "\n".join(L) + "\n"
 
 
-def cmd_outcomes(a):
-    for name, v in (("--since", a.since), ("--until", a.until)):
+def check_window_repo(since, until, slug):
+    for name, v in (("--since", since), ("--until", until)):
         if v and not DATE_RE.match(v):
             raise EvalError(f"{name} must be YYYY-MM-DD")
-    slug = a.repo
     if not re.match(r"^[\w.-]+/[\w.-]+$", slug):
         raise EvalError("--repo must be OWNER/NAME")
+
+
+def cmd_outcomes(a):
+    check_window_repo(a.since, a.until, a.repo)
+    slug = a.repo
     merged = fetch_merged(slug, a.since, a.until)
     closed = fetch_closed_unmerged(slug, a.since, a.until)
     commits = git_commits_since(Path(a.git).resolve(), a.since)
@@ -914,6 +936,452 @@ def cmd_outcomes(a):
         write_json(Path(a.out) / "outcomes.json", o)
         (Path(a.out) / "outcomes.md").write_text(render_outcomes_md(o))
     print(json.dumps(o, indent=2, sort_keys=True) if a.json else render_outcomes_md(o), end="\n" if a.json else "")
+    return 0
+
+
+# ---------------------------------------------------------------- mine-misses
+# Thresholds from the mine-misses spec. A pattern needs MIN_PRS distinct PRs; DISPROVE_RUNS independent
+# disproof runs may succeed at most MAX_DISPROVED times; MIN_FOUND of REPLAY_RUNS bug finders must find an
+# incident for it to count as detectable; a miss on a diff under SMALL_DIFF_LINES changed lines is a gap.
+MIN_PRS = 2
+DISPROVE_RUNS = 3
+MAX_DISPROVED = 1
+REPLAY_RUNS = 3
+MIN_FOUND = 2
+SMALL_DIFF_LINES = 200
+DIFF_CAP_BYTES = 20000  # per diff embedded in a disproof prompt
+POOL_MAX = 10  # clean PRs sampled per pattern
+POOL_FETCH_LIMIT = 30  # diffs fetched while looking for them
+COMMENT_PAGE = 100
+COMMENT_PAGE_LIMIT = 20
+TARGETS = ("checklist", "review-md")
+TRIGGER_KEYS = ("paths", "added", "removed")
+PR_ID_RE = re.compile(r"^pr-(\d+)$")
+# Only these commenters are trusted as maintainers. Anyone else can write text that reaches the clustering
+# and disproof prompts, so their comments are dropped unless the caller opts in.
+TRUSTED_ASSOCIATIONS = ("OWNER", "MEMBER", "COLLABORATOR")
+
+
+def is_bot(user):
+    user = user or {}
+    return user.get("type") == "Bot" or (user.get("login") or "").endswith("[bot]")
+
+
+def fetch_review_comments(slug, since, until, include_outside=False):
+    """Human inline review comments created in the window, as (comments, outside_dropped). Bots and empty
+    bodies are dropped. Comments whose author_association is not in TRUSTED_ASSOCIATIONS (including a missing
+    one) are dropped and counted, unless include_outside is true."""
+    out, outside, page = [], 0, 1
+    while True:
+        rows = gh_json("api", f"repos/{slug}/pulls/comments?per_page={COMMENT_PAGE}&page={page}"
+                              f"&since={since}T00:00:00Z&sort=created&direction=asc")
+        for c in rows:
+            day = (c.get("created_at") or "")[:10]
+            m = re.search(r"/pulls/(\d+)$", c.get("pull_request_url") or "")
+            if (not m or is_bot(c.get("user")) or not (c.get("body") or "").strip()
+                    or day < since or (until and day > until)):
+                continue
+            if not include_outside and c.get("author_association") not in TRUSTED_ASSOCIATIONS:
+                outside += 1
+                continue
+            out.append({"pr": int(m.group(1)), "author": login(c.get("user")), "path": c.get("path"),
+                        "body": c["body"].strip(), "created_at": c.get("created_at"), "url": c.get("html_url"),
+                        "association": c.get("author_association"), "reply": c.get("in_reply_to_id") is not None})
+        if len(rows) < COMMENT_PAGE:
+            return out, outside
+        page += 1
+        if page > COMMENT_PAGE_LIMIT:
+            raise EvalError(f"review comments hit the {COMMENT_PAGE_LIMIT}-page limit; narrow the window")
+
+
+def build_candidates(slug, since, until, outcomes, comments, outside_dropped=0, include_outside=False):
+    counts = {}
+    for c in comments:
+        counts[str(c["pr"])] = counts.get(str(c["pr"]), 0) + 1
+    incident = sorted({p["number"] for p in outcomes["reverted_prs"] + outcomes["rejected_prs"]})
+    return {"repo": slug, "since": since, "until": until, "reverted_prs": outcomes["reverted_prs"],
+            "rejected_prs": outcomes["rejected_prs"], "review_comments": comments, "incident_prs": incident,
+            "outside_comments_dropped": outside_dropped, "include_outside_comments": include_outside,
+            "commented_prs": counts, "known_prs": sorted(set(incident) | {int(k) for k in counts})}
+
+
+def cmd_collect(a):
+    check_window_repo(a.since, a.until, a.repo)
+    merged = fetch_merged(a.repo, a.since, a.until)
+    closed = fetch_closed_unmerged(a.repo, a.since, a.until)
+    commits = git_commits_since(Path(a.git).resolve(), a.since)
+    o = build_outcomes(a.repo, a.since, a.until, merged, commits, closed)
+    comments, outside = fetch_review_comments(a.repo, a.since, a.until, a.include_outside_comments)
+    c = build_candidates(a.repo, a.since, a.until, o, comments, outside, a.include_outside_comments)
+    write_json(Path(a.work) / "candidates.json", c)
+    print(f"{len(c['reverted_prs'])} reverted, {len(c['rejected_prs'])} rejected, "
+          f"{len(c['review_comments'])} maintainer review comments on {len(c['commented_prs'])} PRs; "
+          f"{outside} outside comment(s) dropped; {Path(a.work) / 'candidates.json'}")
+    return 0
+
+
+def one_line(value):
+    """True for text that renders on one line and holds no backtick. The checklist parser splits text with
+    str.splitlines(), which breaks on more than \\n (\\r, \\x0b, \\x0c, \\x1c to \\x1e, \\x85, \\u2028, \\u2029),
+    so this uses the same call; a backtick would open or close a pattern span."""
+    return isinstance(value, str) and len(value.splitlines()) == 1 and "`" not in value
+
+
+def field_problem(name, value):
+    if not one_line(value) or not value.strip():
+        return f"{name} must be one line, non-empty, without backticks"
+    return None
+
+
+def pattern_problem(p):
+    """The first reason a pattern is not identifiable from a diff or cannot be rendered, or None."""
+    if not ID_RE.match(str(p.get("id", ""))):
+        return f"id {p.get('id')!r} must match {ID_RE.pattern}"
+    if p.get("target") not in TARGETS:
+        return f"target must be one of {list(TARGETS)}"
+    if (bad := field_problem("title", p.get("title"))):
+        return bad
+    if p["target"] == "review-md":
+        return field_problem("review_line", p.get("review_line"))
+    trig = p.get("trigger")
+    if not isinstance(trig, dict) or not any(trig.get(k) for k in TRIGGER_KEYS):
+        return "trigger needs at least one of paths, added, removed (a diff must show it)"
+    for k in TRIGGER_KEYS:
+        for v in trig.get(k) or []:
+            if (bad := field_problem(f"trigger {k} entry", v)):
+                return bad
+            if k != "paths":
+                try:
+                    re.compile(v)
+                except re.error as e:
+                    return f"trigger {k} regex {v!r} does not compile: {e}"
+    if (bad := field_problem("check", p.get("check"))):
+        return bad
+    if "note" in trig and (bad := field_problem("note", trig["note"])):
+        return bad
+    return None
+
+
+def support_gate(patterns, known=None, incident=None, min_prs=MIN_PRS):
+    """Keep patterns that are identifiable and cite at least min_prs distinct candidate PRs."""
+    kept, dropped, seen = [], [], set()
+    for p in patterns:
+        pid = p.get("id")
+        prs = {n for n in p.get("prs") or [] if isinstance(n, int)}
+        unknown = sorted(prs - known) if known is not None else []
+        prs -= set(unknown)
+        problem = pattern_problem(p)
+        if pid in seen:
+            problem = f"duplicate id {pid!r}"
+        seen.add(pid)
+        if problem:
+            reason = problem
+        elif len(prs) < min_prs:
+            reason = f"appears in {len(prs)} PR(s); needs {min_prs}"
+            if unknown:
+                reason += f" (PR(s) {unknown} are not in candidates.json)"
+        else:
+            kept.append({**p, "prs": sorted(prs), "incident_prs": sorted(prs & (incident or set()))})
+            continue
+        dropped.append({"id": pid, "reason": reason})
+    return kept, dropped
+
+
+def read_patterns(path):
+    data = load_json(path)
+    if not isinstance(data, dict) or not isinstance(data.get("patterns"), list):
+        raise EvalError(f"{path} needs a 'patterns' list")
+    return data["patterns"]
+
+
+def cmd_support(a):
+    w = Path(a.work)
+    patterns = read_patterns(w / "patterns.json")
+    cand = load_json(w / "candidates.json")
+    kept, dropped = support_gate(patterns, set(cand["known_prs"]), set(cand["incident_prs"]), a.min_prs)
+    write_json(w / "supported.json", {"patterns": kept, "dropped": dropped})
+    for d in dropped:
+        print(f"dropped {d['id']}: {d['reason']}")
+    print(f"{len(kept)} of {len(patterns)} pattern(s) pass; {w / 'supported.json'}")
+    return 0
+
+
+def parse_disprove(text):
+    for m in reversed(list(re.finditer(r"\{[^{}]*\}", text, re.S))):
+        try:
+            obj = json.loads(m.group(0))
+        except ValueError:
+            continue
+        if isinstance(obj.get("disproved"), bool):
+            return {"disproved": obj["disproved"], "reason": str(obj.get("reason", ""))[:500]}
+    return {"disproved": None, "reason": "output had no verdict JSON"}
+
+
+def tally_disprove(verdicts):
+    """Return (keep, reason). Keep only when all runs gave a verdict and at most MAX_DISPROVED disproved."""
+    if len(verdicts) < DISPROVE_RUNS:
+        return False, f"{len(verdicts)} of {DISPROVE_RUNS} runs; cannot confirm"
+    bad = sum(v["disproved"] is None for v in verdicts)
+    if bad:
+        return False, f"{bad} unusable verdict(s); cannot confirm"
+    n = sum(v["disproved"] for v in verdicts)
+    return n <= MAX_DISPROVED, f"{n} of {len(verdicts)} runs disproved it"
+
+
+def glob_match(glob, path):
+    """Reliability-checklist path globs: `*` and `?` stay inside a directory, `**/` spans directories."""
+    out, i = "", 0
+    while i < len(glob):
+        if glob.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif glob.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif glob[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif glob[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(glob[i]), i + 1
+    return re.match(out + r"\Z", path) is not None
+
+
+def diff_files(diff):
+    return re.findall(r"^diff --git a/.* b/(.+)$", diff, re.M)
+
+
+def cap_diff(text, cap):
+    raw = text.encode()
+    if len(raw) <= cap:
+        return text
+    return raw[:cap].decode("utf-8", "ignore") + f"\n[diff truncated at {cap} of {len(raw)} bytes]\n"
+
+
+def diff_block(pr, role, diff):
+    return f'<diff pr="{pr}" role="{role}">\n{cap_diff(diff, DIFF_CAP_BYTES)}\n</diff>'
+
+
+def build_evidence(pattern, merged, known, diff_of):
+    """Return (cited, sample): the diffs of the PRs the pattern cites, and up to POOL_MAX recent clean merged
+    PRs that touch the pattern's paths. Clean means not a candidate (no revert, rejection or review comment)."""
+    cited = "\n".join(diff_block(n, "cited", diff_of(n)) for n in pattern["prs"])
+    globs = (pattern.get("trigger") or {}).get("paths") or []
+    pool, fetched = [], 0
+    for pr in sorted((m for m in merged if m["number"] not in known), key=lambda m: m["merged_at"] or "",
+                     reverse=True):
+        if len(pool) >= POOL_MAX or fetched >= POOL_FETCH_LIMIT:
+            break
+        d = diff_of(pr["number"])
+        fetched += 1
+        if not globs or any(glob_match(g, f) for g in globs for f in diff_files(d)):
+            pool.append(diff_block(pr["number"], "sample", d))
+    return cited, "\n".join(pool) or "No clean merged PR in the window touches these paths."
+
+
+def cmd_disprove(a):
+    w = Path(a.work)
+    patterns = read_patterns(w / "supported.json")
+    cand = load_json(w / "candidates.json")
+    path = w / "disprove.json"
+    done = load_json(path) if path.exists() else {}
+    template = DISPROVE_PROMPT.read_text()
+    cache, merged = {}, []
+
+    def diff_of(n):
+        if n not in cache:
+            cache[n] = gh_text("pr", "diff", str(n), "-R", cand["repo"])
+        return cache[n]
+
+    kept = []
+    for p in patterns:
+        runs = [v for v in done.get(p["id"], []) if v["disproved"] is not None]
+        if len(runs) < DISPROVE_RUNS:
+            # The evidence is fetched here, not by the disprovers: they run with no tools.
+            merged = merged or fetch_merged(cand["repo"], cand["since"], cand.get("until"))
+            cited, sample = build_evidence(p, merged, set(cand["known_prs"]), diff_of)
+            prompt = (template.replace("{{PATTERN}}", json.dumps(p, indent=2))
+                      .replace("{{CITED}}", cited).replace("{{SAMPLE}}", sample))
+        while len(runs) < DISPROVE_RUNS:
+            try:
+                r = subprocess.run(shlex.split(a.cmd), input=prompt, capture_output=True, text=True,
+                                   timeout=a.timeout, cwd=a.repo_path)
+                v = parse_disprove(r.stdout)
+            except (subprocess.TimeoutExpired, OSError) as e:
+                v = {"disproved": None, "reason": f"run failed: {e}"}
+            runs.append(v)
+            if v["disproved"] is None:
+                break  # a failing command would repeat; leave the pattern unconfirmed
+        done[p["id"]] = runs
+        write_json(path, done)
+        keep, reason = tally_disprove(runs)
+        print(f"{p['id']}: {'kept' if keep else 'dropped'} ({reason})")
+        if keep:
+            kept.append({**p, "disproved_runs": sum(v["disproved"] for v in runs)})
+    write_json(w / "survivors.json", {"patterns": kept})
+    print(f"{len(kept)} of {len(patterns)} pattern(s) survive; {w / 'survivors.json'}")
+    return 0
+
+
+def replay_tally(run_dirs, stage, small_lines, min_found):
+    """Per bug example: how many of the runs found it, and whether a miss is a gap on a small diff."""
+    if len(run_dirs) != REPLAY_RUNS:
+        raise EvalError(f"replay needs exactly {REPLAY_RUNS} runs, got {len(run_dirs)}")
+    found_in, lines, ids = {}, {}, None
+    for rd in run_dirs:
+        run_dir, manifest, answers = load_run(rd)
+        jpath = run_dir / "judgments.json"
+        res = score_run(run_dir, manifest, answers, load_json(jpath) if jpath.exists() else {})
+        if res["unjudged"]:
+            raise EvalError(f"{run_dir.name} has {len(res['unjudged'])} unjudged finding(s); run judge first", 1)
+        st = res["stages"][stage]
+        if st["unavailable_bug_examples"]:
+            raise EvalError(f"stage {stage!r} is unavailable in {run_dir.name}; pick another --stage")
+        bug_ids = {e["id"] for e in manifest["examples"] if e["kind"] == "bug"}
+        lines = {e["id"]: e.get("lines_changed") or 0 for e in manifest["examples"] if e["kind"] == "bug"}
+        if ids is not None and ids != bug_ids:
+            raise EvalError("the runs cover different bug examples")
+        ids = bug_ids
+        # A failed run is a run that did not find it.
+        found_in[run_dir.name] = bug_ids - set(st["missed"]) - set(st["failed_bug_examples"])
+    rows = []
+    for i in sorted(ids):
+        n = sum(i in f for f in found_in.values())
+        m = PR_ID_RE.match(i)
+        status = "detectable" if n >= min_found else ("gap" if lines[i] < small_lines else "missed_large")
+        rows.append({"id": i, "pr": int(m.group(1)) if m else None, "found": n, "of": len(run_dirs),
+                     "lines_changed": lines[i], "status": status})
+    return rows
+
+
+def cmd_replay(a):
+    rows = replay_tally([Path(r) for r in a.runs], a.stage, a.small_lines, a.min_found)
+    write_json(Path(a.work) / "replay.json", {"stage": a.stage, "small_lines": a.small_lines,
+                                               "min_found": a.min_found, "examples": rows})
+    for r in rows:
+        print(f"{r['id']}: found by {r['found']} of {r['of']}, {r['lines_changed']} lines -> {r['status']}")
+    print(f"{Path(a.work) / 'replay.json'}")
+    return 0
+
+
+def render_checklist_item(p):
+    L = [f"## RC-NEW: {p['title'].strip()}", "", "- **Trigger:**"]
+    for k in TRIGGER_KEYS:
+        vals = (p["trigger"] or {}).get(k) or []
+        if vals:
+            L.append(f"  - {k}: " + ", ".join(f"`{v}`" for v in vals))
+    if p["trigger"].get("note"):
+        L.append(f"  - note: {p['trigger']['note']}")
+    L.append(f"- **Check:** {p['check'].strip()}")
+    L.append("- **Incidents:** " + ", ".join(f"#{n}" for n in p["prs"]))
+    return "\n".join(L)
+
+
+ITEM_RE = re.compile(r"^##\s+(\S+?):?\s+(.+?)\s*$")
+FIELD_RE = re.compile(r"^-\s+\*\*(Trigger|Check|Incidents):\*\*\s*(.*)$")
+SUB_RE = re.compile(r"^\s+-\s+(paths|added|removed|note):\s*(.*)$")
+SPAN_RE = re.compile(r"`([^`]+)`")
+
+
+def parse_checklist_item(text):
+    """Read one item the way the reliability-checklist matcher does (same regexes and line splitting)."""
+    item, field = None, None
+    for line in text.splitlines():
+        m = ITEM_RE.match(line)
+        if m:
+            item = {"id": m.group(1), "title": m.group(2), "paths": [], "added": [], "removed": [], "note": "",
+                    "check": "", "incidents": ""}
+            field = None
+            continue
+        if item is None:
+            continue
+        m = FIELD_RE.match(line)
+        if m:
+            field = m.group(1).lower()
+            if field != "trigger" and m.group(2):
+                item[field] = m.group(2).strip()
+        elif field == "trigger":
+            m = SUB_RE.match(line)
+            if m:
+                kind, value = m.groups()
+                if kind == "note":
+                    item["note"] = value.strip()
+                else:
+                    item[kind].extend(SPAN_RE.findall(value))
+        elif field in ("check", "incidents") and line.strip():
+            item[field] = (item[field] + " " + line.strip()).strip()
+    return item
+
+
+def expected_item(p):
+    t = p["trigger"]
+    return {"id": "RC-NEW", "title": p["title"].strip(), "paths": t.get("paths") or [],
+            "added": t.get("added") or [], "removed": t.get("removed") or [],
+            "note": (t.get("note") or "").strip(), "check": p["check"].strip(),
+            "incidents": ", ".join(f"#{n}" for n in p["prs"])}
+
+
+def render_proposal(p, evidence):
+    if p["target"] == "checklist":
+        target, body = ".claude/reliability-checklist.md", render_checklist_item(p)
+        got, want = parse_checklist_item(body), expected_item(p)
+        if got is None or any(got[k] != v for k, v in want.items()):
+            raise EvalError(f"{p['id']}: the rendered item does not round trip through the checklist format "
+                            f"(wanted {want}, parsed {got})")
+        how = "Append the item. Replace `RC-NEW` with the next free id in that file."
+    else:
+        target, body = "REVIEW.md", f"- {p['review_line'].strip()}"
+        how = "Add the bullet under the focus list in REVIEW.md."
+    prs = ", ".join(f"#{n}" for n in p["prs"])
+    return "\n".join([
+        f"# Proposal {p['id']}: {p['title'].strip()}", "",
+        f"Target file: `{target}` in the repo that owns PRs {prs}.", "",
+        "Evidence:", f"- PRs: {prs}",
+        f"- Disproof: {p.get('disproved_runs', 0)} of {DISPROVE_RUNS} runs disproved it (limit {MAX_DISPROVED})",
+        f"- Replay: {evidence}", "",
+        "Text to add:", "", "```", body, "```", "",
+        "To open the PR (only when the user asks):", "",
+        "1. Branch from the target repo's default branch; never commit to the default branch.",
+        f"2. {how}",
+        f"3. Open a PR that cites {prs}. A human reviews and merges it.", ""])
+
+
+def propose(work):
+    w = Path(work)
+    patterns = read_patterns(w / "survivors.json")
+    replay = {}
+    if (w / "replay.json").exists():
+        replay = {r["pr"]: r for r in load_json(w / "replay.json")["examples"] if r["pr"] is not None}
+    proposed, dropped = [], []
+    (w / "proposals").mkdir(parents=True, exist_ok=True)
+    for p in patterns:
+        if (bad := pattern_problem(p)):
+            raise EvalError(f"{p.get('id')}: {bad}; fix survivors.json or rerun support")
+        inc = p.get("incident_prs") or []
+        missing = [n for n in inc if n not in replay]
+        if missing:
+            raise EvalError(f"{p['id']}: incident PR(s) {missing} were never replayed; run replay first")
+        gaps = [n for n in inc if replay[n]["status"] == "gap"]
+        if inc and not gaps:
+            kinds = sorted({replay[n]["status"] for n in inc})
+            why = ("detectable: the reviewer already finds it" if kinds == ["detectable"]
+                   else f"no small-diff gap (replay: {', '.join(kinds)})")
+            dropped.append({"id": p["id"], "reason": why})
+            continue
+        evidence = (f"small-diff miss on PR(s) {', '.join(f'#{n}' for n in gaps)}" if gaps
+                    else "no incident-linked PR; replay not applicable (review-comment evidence only)")
+        (w / "proposals" / f"{p['id']}.md").write_text(render_proposal(p, evidence))
+        proposed.append({"id": p["id"], "target": p["target"], "file": str(w / "proposals" / f"{p['id']}.md")})
+    res = {"proposed": proposed, "dropped": dropped}
+    write_json(w / "proposals" / "index.json", res)
+    return res
+
+
+def cmd_propose(a):
+    res = propose(a.work)
+    for d in res["dropped"]:
+        print(f"dropped {d['id']}: {d['reason']}")
+    for p in res["proposed"]:
+        print(f"proposal {p['id']} ({p['target']}): {p['file']}")
+    print(f"{len(res['proposed'])} proposal(s). Nothing was committed; a human approves each by PR.")
     return 0
 
 
@@ -974,6 +1442,42 @@ def main(argv=None):
     o.add_argument("--out", help="directory for outcomes.json and outcomes.md")
     o.add_argument("--json", action="store_true", help="print JSON instead of the table")
     o.set_defaults(fn=cmd_outcomes)
+
+    w = "directory holding the mine-misses working files"
+    m = sub.add_parser("collect", help="reverted PRs, rejected PRs and human review comments as JSON")
+    m.add_argument("--repo", required=True, help="GitHub OWNER/NAME")
+    m.add_argument("--since", required=True, help="YYYY-MM-DD")
+    m.add_argument("--until", help="YYYY-MM-DD")
+    m.add_argument("--git", default=".", help="local clone used to find revert commits (default: cwd)")
+    m.add_argument("--include-outside-comments", action="store_true",
+                   help="also keep review comments from authors who are not OWNER, MEMBER or COLLABORATOR "
+                        "(untrusted text; off by default)")
+    m.add_argument("--work", required=True, help=w + "; writes candidates.json")
+    m.set_defaults(fn=cmd_collect)
+
+    m = sub.add_parser("support", help="keep patterns with 2+ PRs and a diff-identifiable trigger")
+    m.add_argument("--work", required=True, help=w + "; reads patterns.json and candidates.json")
+    m.add_argument("--min-prs", type=int, default=MIN_PRS)
+    m.set_defaults(fn=cmd_support)
+
+    m = sub.add_parser("disprove", help="3 tool-less disproof runs per pattern, diffs inline; keep if at most 1 succeeds")
+    m.add_argument("--work", required=True, help=w + "; reads supported.json and candidates.json, writes survivors.json")
+    m.add_argument("--repo-path", default=".", help="working directory for the disproof command (default: cwd)")
+    m.add_argument("--cmd", default=DEFAULT_DISPROVER, help="command reading the prompt on stdin")
+    m.add_argument("--timeout", type=int, default=900)
+    m.set_defaults(fn=cmd_disprove)
+
+    m = sub.add_parser("replay", help="tally 3 judged runs: 2+ finding a bug = detectable; small-diff miss = gap")
+    m.add_argument("--work", required=True, help=w + "; writes replay.json")
+    m.add_argument("--runs", nargs="+", required=True, help="three run directories of one eval set")
+    m.add_argument("--stage", default="final", choices=STAGES)
+    m.add_argument("--small-lines", type=int, default=SMALL_DIFF_LINES)
+    m.add_argument("--min-found", type=int, default=MIN_FOUND)
+    m.set_defaults(fn=cmd_replay)
+
+    m = sub.add_parser("propose", help="write one proposal file per surviving rule")
+    m.add_argument("--work", required=True, help=w + "; reads survivors.json and replay.json")
+    m.set_defaults(fn=cmd_propose)
 
     args = ap.parse_args(argv)
     try:

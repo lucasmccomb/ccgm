@@ -8,9 +8,11 @@ One end-to-end number hides where recall is lost. A reviewer can find a bug in i
 
 | Piece | What it is |
 |-------|------------|
-| `ccgm-review-eval` | Deterministic CLI: `build`, `controls`, `run`, `judge`, `score`, `outcomes`. Python standard library only. |
+| `ccgm-review-eval` | Deterministic CLI: `build`, `controls`, `run`, `judge`, `score`, `outcomes`, plus `collect`, `support`, `disprove`, `replay`, `propose` for mine-misses. Python standard library only. |
 | `skills/review-eval/SKILL.md` | The workflow, and the rules for drafting answer keys. |
 | `skills/review-eval/references/judge-prompt.md` | The prompt for the one latent step, judging a finding against a key. |
+| `skills/mine-misses/SKILL.md` | Turns reverts, rejected PRs and human review comments into proposed review rules. |
+| `skills/mine-misses/references/disprove-prompt.md` | The prompt for each disproof run. |
 
 ## Flow
 
@@ -145,6 +147,28 @@ Judging is the only latent step. Judgments are stored in `RUN/judgments.json` wi
 | Control FP rate, per stage | Control examples with at least one finding at that stage, divided by controls that ran. `--min-severity` drops weaker findings first |
 | Mean findings per control | Average finding count per control |
 | Cost and time | Per kind: example count, mean and total seconds, mean and total USD |
+
+## Mine misses
+
+`/mine-misses` turns reverts and human review comments into proposed rules. It reuses this CLI: `outcomes` finds the reverts and rejections, and `build`, `run` and `judge` are the replay harness. Working files live in one directory, `--work W`.
+
+| Command | What it does | Reads, writes |
+|---------|--------------|---------------|
+| `collect --repo O/N --since DATE [--until DATE] [--git PATH] --work W` | Reverted PRs, rejected PRs and human inline review comments (bots dropped, window by creation date) with the PRs they cite. Keeps only comments whose `author_association` is OWNER, MEMBER or COLLABORATOR (a missing value counts as outside) and records the number dropped; `--include-outside-comments` keeps the rest. Comment text is untrusted either way. Needs `gh` logged in. | writes `candidates.json` |
+| `support --work W [--min-prs 2]` | Keeps patterns that cite 2 or more distinct PRs from `candidates.json` and have a usable trigger (a path glob, or a compiling `added` or `removed` regex, for `checklist`; one `review_line` for `review-md`). Marks `incident_prs`, the cited PRs that were reverted or rejected. | reads `patterns.json`; writes `supported.json` |
+| `disprove --work W [--repo-path PATH] [--cmd CMD]` | Fetches evidence with `gh pr diff`: the diffs of the cited PRs, and up to 10 recent clean merged PRs (not in `candidates.json`) whose diffs touch the pattern's `paths` globs (any PR when there are none), at most 30 diffs fetched. Each diff is cut at 20000 bytes with a note. It embeds them in the prompt (`skills/mine-misses/references/disprove-prompt.md`) and runs 3 independent processes per pattern; the default is `claude -p --tools ""`, so the disprover has no tools. An unreadable cited diff stops the command before any model call. Keeps a pattern if at most 1 of 3 disproves it. An unparseable verdict counts against it. Resumes: stored verdicts are not re-run. | writes `disprove.json`, `survivors.json` |
+| `replay --work W --runs R1 R2 R3 [--stage final] [--small-lines 200] [--min-found 2]` | Per bug example (id `pr-<number>`): found by 2 or more of 3 judged runs is `detectable`; otherwise `gap` on a diff under 200 changed lines, `missed_large` above. A failed run did not find it. Exits 1 if any run has unjudged findings. | writes `replay.json` |
+| `propose --work W` | One proposal file per surviving rule: the text for `REVIEW.md` or a reliability-checklist item (`RC-NEW`, trigger, check, incidents), the evidence, and PR steps. Drops a rule whose incidents are all detectable or all large-diff misses. A rule with no incident PR skips replay. Errors if an incident PR was never replayed. `title`, `check`, `trigger.note`, each trigger entry and `review_line` must be one line (as `str.splitlines()` sees it) without backticks, checked in `support` and again here; each rendered checklist item is parsed back with the checklist format's regexes and must give the same fields, or the command errors. | reads `survivors.json`, `replay.json`; writes `proposals/` |
+
+Pattern format, in `patterns.json`:
+
+```json
+{"patterns": [{"id": "unbounded-retry", "title": "Retry loop has no attempt cap", "target": "checklist",
+  "prs": [1, 2], "trigger": {"paths": ["src/**"], "added": ["while True"]},
+  "check": "Does every retry loop stop after a fixed count or deadline? Name the cap."}]}
+```
+
+The checklist item matches the reliability-checklist format (`## RC-NNN: title`, then Trigger, Check, Incidents). The tool never writes to a target repo. A human adds each proposal by PR.
 
 ## Limits
 
