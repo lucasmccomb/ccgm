@@ -117,3 +117,56 @@ def test_mask_query_keeps_a_normal_key():
 
 def test_mask_query_masks_a_key_longer_than_32_chars():
     assert mask_query("/s?" + "k" * 32 + "=1&" + "k" * 33 + "=2") == "/s?" + "k" * 32 + "=…&…=…"
+
+
+# Shared with widget/app-improve-widget.test.mjs: both tables must stay identical.
+UUID = "123e4567-e89b-12d3-a456-426614174000"
+SHARED_ROUTES = [
+    ("/share/" + "a1b2c3d4e5f6g7h8i9j0k1", "/share/…"),
+    ("/share/" + UUID, "/share/…"),
+    ("/files/" + "0123456789abcdef0123456789abcdef", "/files/…"),
+    ("/files/" + "deadbeef" * 3, "/files/…"),
+    ("/u/42/orders/7", "/u/42/orders/7"),
+    ("/docs/terms-and-conditions-of-service", "/docs/terms-and-conditions-of-service"),
+    ("/a/abc123def456", "/a/abc123def456"),
+    ("/share/a1b2c3d4e5f6g7h8i9j/edit", "/share/a1b2c3d4e5f6g7h8i9j/edit"),
+    ("/share/a1b2c3d4e5f6g7h8i9j0/edit?x=1", "/share/…/edit?x=…"),
+    ("/x/" + "a1" * 10 + "/y/" + "b2" * 10, "/x/…/y/…"),
+    ("/", "/"),
+]
+
+
+@pytest.mark.parametrize("route,masked", SHARED_ROUTES)
+def test_mask_query_masks_random_path_segments(route, masked):
+    assert mask_query(route) == masked
+
+
+def test_redact_masks_password_input_value():
+    html = '<input type="password" name="pw" value="hunter2">'
+    assert redact(html) == '<input type="password" name="pw" value="[REDACTED]">'
+
+
+@pytest.mark.parametrize("html,out", [
+    ("<input value='abc' type='hidden'>", '<input value="[REDACTED]" type=\'hidden\'>'),
+    ('<INPUT TYPE=PASSWORD VALUE=plain>', '<INPUT TYPE=PASSWORD value="[REDACTED]">'),
+    ('<input name="a>b" type="hidden" value="x y">', '<input name="a>b" type="hidden" value="[REDACTED]">'),
+    ('<input type = "password" value = "p">', '<input type = "password" value="[REDACTED]">'),
+])
+def test_redact_masks_hidden_and_password_value_in_any_order_and_quote(html, out):
+    assert redact(html) == out
+
+
+def test_redact_keeps_other_input_values():
+    html = '<input type="text" value="hello"><input type="checkbox" value="on">'
+    assert redact(html) == html
+
+
+def test_redact_masks_every_input_in_a_subtree_and_keeps_markup():
+    html = '<form><input type="hidden" value="a"><p>hi</p><input type="password" value="b"></form>'
+    assert redact(html) == (
+        '<form><input type="hidden" value="[REDACTED]"><p>hi</p>'
+        '<input type="password" value="[REDACTED]"></form>')
+
+
+def test_redact_masks_value_in_a_cut_off_tag():
+    assert redact('<input type="password" value="hunter2') == '<input type="password" value="[REDACTED]"'
