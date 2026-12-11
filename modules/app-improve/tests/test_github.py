@@ -167,3 +167,17 @@ def test_close_issue_rejects_foreign_or_pr_url(gh, repo_with_remote):
     with pytest.raises(GitHubError):
         client(repo).close_issue("https://github.com/example-owner/example-app/pull/8", "c")
     assert gh.calls() == []
+
+
+def test_resolve_gh_keeps_the_symlink_folder(monkeypatch, tmp_path):
+    """A brew install (bin/gh -> Cellar/gh/<version>/bin/gh) must resolve to the stable symlink."""
+    target = tmp_path / "Cellar" / "gh" / "2.93.0" / "bin" / "gh"
+    target.parent.mkdir(parents=True)
+    target.write_text("#!/bin/sh\nexit 0\n")
+    target.chmod(0o755)
+    stable = tmp_path / "bin"
+    stable.mkdir()
+    (stable / "gh").symlink_to(target)
+    monkeypatch.delenv("APP_IMPROVE_GH_BIN", raising=False)
+    monkeypatch.setenv("PATH", str(stable))
+    assert github.resolve_gh_bin() == str(stable / "gh")

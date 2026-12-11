@@ -256,3 +256,17 @@ def test_binary_that_cannot_start_is_a_failure(job, tmp_path, monkeypatch):
     monkeypatch.setenv("APP_IMPROVE_CLAUDE_BIN", str(broken))
     res = run(store, job_id, repo, tmp)
     assert not res.ok and "could not start" in res.reason
+
+
+def test_resolve_bin_keeps_the_symlink_folder(monkeypatch, tmp_path):
+    """A versioned install (bin/claude -> versions/2.1.325) must resolve to the stable symlink."""
+    target = tmp_path / "share" / "versions" / "2.1.325"
+    target.parent.mkdir(parents=True)
+    target.write_text("#!/bin/sh\nexit 0\n")
+    target.chmod(0o755)
+    stable = tmp_path / "bin"
+    stable.mkdir()
+    (stable / "claude").symlink_to(target)
+    monkeypatch.delenv("APP_IMPROVE_CLAUDE_BIN", raising=False)
+    monkeypatch.setenv("PATH", str(stable))
+    assert runner.resolve_claude_bin() == str(stable / "claude")

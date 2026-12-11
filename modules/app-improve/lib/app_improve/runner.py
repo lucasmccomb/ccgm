@@ -70,7 +70,9 @@ def resolve_claude_bin():
     found = shutil.which("claude")
     if not found:
         raise RunnerError("claude binary not found on PATH; install Claude Code or set APP_IMPROVE_CLAUDE_BIN")
-    return os.path.realpath(found)
+    # abspath, not realpath: a versioned install links claude to a file named for
+    # the version, and its folder is useless on the LaunchAgent PATH.
+    return os.path.abspath(found)
 
 
 def agent_env():

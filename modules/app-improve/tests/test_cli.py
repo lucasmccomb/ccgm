@@ -577,6 +577,21 @@ def assert_no_account_data(out):
     assert ACCOUNT_EMAIL not in out and "Example Org" not in out and TOKEN not in out
 
 
+def test_doctor_claude_check_passes_for_a_versioned_symlink(tmp_path, mod, env, short_state):
+    """claude -> versions/2.1.325: the LaunchAgent PATH must hold the symlink's folder."""
+    fake_tools(tmp_path, env, tools=("claude",))  # no gh: its folder would put fakebin on PATH anyway
+    fakebin = Path(env["PATH"].split(":")[0])
+    versions = tmp_path / "share" / "versions"
+    versions.mkdir(parents=True)
+    (fakebin / "claude").rename(versions / "2.1.325")
+    (fakebin / "claude").symlink_to(versions / "2.1.325")
+    proc = run(mod, env, "doctor")
+    out = proc.stdout + proc.stderr
+    assert f"ok claude: {fakebin}/claude" in out, out
+    assert not [l for l in out.splitlines() if l.startswith("FAIL claude:")], out
+    assert str(versions) not in out
+
+
 @pytest.mark.real_sandbox
 def test_doctor_passes(tmp_path, mod, env, short_state):
     calls = fake_tools(tmp_path, env)

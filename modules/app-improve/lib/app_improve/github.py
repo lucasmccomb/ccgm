@@ -35,7 +35,9 @@ def resolve_gh_bin():
     found = shutil.which("gh")
     if not found:
         raise GitHubError("gh not found on PATH; install the GitHub CLI or set APP_IMPROVE_GH_BIN")
-    return os.path.realpath(found)
+    # abspath, not realpath: the realpath is a versioned Cellar folder that
+    # vanishes on `brew upgrade`; the PATH entry stays put.
+    return os.path.abspath(found)
 
 
 def _title(text):
