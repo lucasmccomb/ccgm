@@ -1495,6 +1495,40 @@ class LockfileForgedMetadataTests(LockfileRawCase):
                            allowed_dependencies={"pyproject.toml": ["requests"]},
                            allowed_lockfiles=[name]), name
 
+    def test_npm_version_outside_semver_is_weakening(self):
+        # The version is pasted into the tarball path, so it must be plain semver.
+        for version in ("1.3.0/../../is-odd/-/is-odd-1.3.0", "1.3", "v1.3.0", "1.3.0 "):
+            with self.subTest(version):
+                def bend(p, version=version):
+                    p["node_modules/left-pad"]["version"] = version
+                    p["node_modules/left-pad"]["resolved"] = f"{NPM}/left-pad/-/left-pad-{version}.tgz"
+                self.assert_lockfile_weakened(self.npm_raw(bend), "package-lock.json")
+
+    def test_python_version_outside_pep440_public_is_weakening(self):
+        for kind in ("uv", "poetry"):
+            for version in ("2.32.0+evil", "2.32.0 evil", "2.32.0/x"):
+                with self.subTest(kind, version=version):
+                    if kind == "uv":
+                        lock = uv_lock({"pluggy": ("1.5.0", []), "requests": (version, [])},
+                                       ["requests"])
+                    else:
+                        lock = poetry_lock({"pluggy": ("1.5.0", {}), "requests": (version, {})})
+                    r, name = self.py_change(kind, lock)
+                    self.assert_lockfile_weakened(r, name)
+
+    def test_wheel_url_with_extra_parts_is_weakening(self):
+        good = uv_lock({"pluggy": ("1.5.0", []), "requests": ("2.32.0", [])}, ["requests"])
+        whl = "packages/requests-2.32.0-py3-none-any.whl"
+        for label, new in (("query", whl + "?x=1.whl"), ("fragment", whl + "#x.whl"),
+                           ("percent", "packages/%2e%2e/requests-2.32.0-py3-none-any.whl"),
+                           ("dot dot", "packages/../evil/requests-2.32.0-py3-none-any.whl"),
+                           ("backslash", "packages\\requests-2.32.0-py3-none-any.whl")):
+            with self.subTest(label):
+                lock = good.replace(whl, new)
+                self.assertNotEqual(lock, good)
+                r, name = self.py_change("uv", lock)
+                self.assert_lockfile_weakened(r, name)
+
     def test_wheel_named_for_another_package_is_weakening(self):
         pkgs = {"pluggy": ("1.5.0", []), "requests": ("2.32.0", [])}
         good_uv = uv_lock(pkgs, ["requests"])

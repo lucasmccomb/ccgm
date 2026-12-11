@@ -44,6 +44,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
 
 DEFAULT_TIMEOUT = 1800  # seconds per command; a full suite fits under it
@@ -950,6 +951,41 @@ RUNNER_PY = re.compile(r"^(pytest|pytest-.*|pluggy|nose|nose2|iniconfig)$")
 NPM_REGISTRY = "https://registry.npmjs.org/"
 PYPI_INDEX = "https://pypi.org/simple"
 PYPI_FILES = "https://files.pythonhosted.org/"
+# Versions are pasted into expected URLs and filenames, so they must be plain.
+NPM_SEMVER = re.compile(r"^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$")
+# PEP 440 public versions in canonical form; used when `packaging` is absent.
+PEP440_PUBLIC = re.compile(r"^([1-9][0-9]*!)?(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*))*"
+                           r"((a|b|rc)(0|[1-9][0-9]*))?(\.post(0|[1-9][0-9]*))?"
+                           r"(\.dev(0|[1-9][0-9]*))?$")
+
+
+def pep440_public(version):
+    """Whether version is a PEP 440 public version (no local +segment)."""
+    if not isinstance(version, str) or version != version.strip():
+        return False
+    try:
+        from packaging.version import InvalidVersion, Version
+    except ImportError:
+        return bool(PEP440_PUBLIC.match(version))
+    try:
+        return Version(version).local is None
+    except InvalidVersion:
+        return False
+
+
+def plain_url_path(url, base):
+    """The path of url when it is a plain https URL under base, else None.
+
+    A query, fragment, `%`, `..` or backslash anywhere refuses it; scheme and
+    host are compared normalized."""
+    if not isinstance(url, str) or any(bad in url for bad in ("%", "\\", "..")):
+        return None
+    parts, want = urllib.parse.urlsplit(url), urllib.parse.urlsplit(base)
+    if parts.query or parts.fragment or "?" in url or "#" in url:
+        return None
+    if (parts.scheme.lower(), parts.netloc.lower()) != (want.scheme, want.netloc):
+        return None
+    return parts.path if parts.path.startswith(want.path) else None
 
 
 class LockfileError(ValueError):
@@ -1031,10 +1067,12 @@ def npm_packages(data):
             out.fixed[key] = canonical(entry)
             continue
         resolved, version = entry.get("resolved"), entry.get("version")
-        tarball = (f"{NPM_REGISTRY}{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"
-                   if isinstance(version, str) else None)
-        if resolved != tarball:
-            raise LockfileError(f"{key} resolves to {resolved}, not the registry tarball {tarball}")
+        if not (isinstance(version, str) and NPM_SEMVER.match(version)):
+            raise LockfileError(f"{key} has version {version!r}, which is not plain semver")
+        tarball = f"/{name}/-/{name.rsplit('/', 1)[-1]}-{version}.tgz"
+        if plain_url_path(resolved, NPM_REGISTRY) != tarball:
+            raise LockfileError(f"{key} resolves to {resolved}, not the registry tarball "
+                                f"{NPM_REGISTRY}{tarball[1:]}")
         for table in NPM_DEP_TABLES:
             npm_dep_map(entry.get(table), f"{key} {table}")
         out.entries[key] = (name, entry)
@@ -1285,20 +1323,26 @@ def python_wheel_only(kind, record):
     name escaped as in a wheel filename), lets the installer build from
     source or fetch another package. uv wheels also need a hash. Platform tags
     are not checked."""
-    prefix = (re.sub(r"[-_.]+", "_", str(record.get("name"))).lower()
-              + f"-{record.get('version')}-").lower()
+    version = record.get("version")
+    if not pep440_public(version):
+        return False
+    prefix = (re.sub(r"[-_.]+", "_", str(record.get("name"))) + f"-{version}-").lower()
 
     def ours(filename):
-        filename = str(filename).rsplit("/", 1)[-1].lower()
+        if not isinstance(filename, str) or any(bad in filename for bad in ("%", "\\", "..")):
+            return False
+        filename = filename.lower()
         return filename.startswith(prefix) and filename.endswith(".whl")
     if kind == "uv":
         wheels = record.get("wheels")
         return ("sdist" not in record and isinstance(wheels, list) and bool(wheels)
-                and all(isinstance(w, dict) and ours(w.get("url", "")) and w.get("hash")
-                        for w in wheels))
+                and all(isinstance(w, dict) and w.get("hash")
+                        and (path := plain_url_path(w.get("url"), PYPI_FILES)) is not None
+                        and ours(path.rsplit("/", 1)[-1]) for w in wheels))
     files = record.get("files")
     return (isinstance(files, list) and bool(files)
-            and all(isinstance(f, dict) and ours(f.get("file", "")) for f in files))
+            and all(isinstance(f, dict) and "/" not in str(f.get("file", ""))
+                    and ours(f.get("file")) for f in files))
 
 
 def lockfile_change_problem(root, base, head, path, allowed, reserved=frozenset()):
