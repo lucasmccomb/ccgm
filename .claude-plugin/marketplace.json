@@ -836,6 +836,19 @@
       ]
     },
     {
+      "category": "workflow",
+      "description": "Grade a code reviewer against known-bug changes. Builds an eval set from fix PRs and reverts (repo at the buggy change plus a one-sentence answer key), adds size-matched clean controls, runs a reviewer such as ce-review headless, and scores recall at three stages (raw, verified, final) plus the control false-positive rate, cost and time.",
+      "name": "review-eval",
+      "source": "./review-eval",
+      "tags": [
+        "ce-review",
+        "eval",
+        "recall",
+        "review",
+        "verification"
+      ]
+    },
+    {
       "category": "patterns",
       "description": "Discipline for writing rules that hold up under pressure. Treats rule authoring as TDD: pressure-test a candidate rule with adversarial scenarios, capture the rationalizations agents use to bypass it, and rewrite until the rule closes those loopholes.",
       "name": "rule-authoring",

@@ -1,0 +1,987 @@
+#!/usr/bin/env python3
+"""ccgm-review-eval: grade a code reviewer against known-bug changes.
+
+  build     materialize an eval set (one worktree per example) from a keys file
+  controls  add size-matched clean merges to a keys file
+  run       run a reviewer on every example and capture findings per stage
+  judge     ask an LLM whether each candidate finding locates the bug
+  score     recall per stage, control false-positive rate, cost and time
+  outcomes  merged PRs in a window, later reverts, maintainer rejections (gh + git)
+
+Everything here is deterministic except the judge step, whose prompt lives in
+skills/review-eval/references/judge-prompt.md. Python standard library only.
+Exit codes: 0 ok, 1 a check failed, 2 usage or input error.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+STAGES = ("raw", "verified", "final")
+SEVERITIES = ("P0", "P1", "P2", "P3")
+ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+REVERT_RE = re.compile(r"This reverts commit ([0-9a-f]{7,40})")
+FIX_RE = re.compile(r"\b(fix|fixes|fixed|revert|reverts|hotfix|regression)\b", re.I)
+# The reviewer runs inside the evaluated repo, so that repo's own .claude settings, hooks and MCP servers
+# must not load (--setting-sources user, --strict-mcp-config), and only the tools ce-review needs are allowed.
+# dontAsk denies anything outside the allow list instead of prompting.
+_REVIEWER_BASE = ('claude -p "/ce-review mode:headless base:{base} head:{head}" '
+                  "--output-format json --setting-sources user --strict-mcp-config")
+# Read-only git only. A bare `git *` rule lets `git -c core.pager=...`, `git -c alias.x=!cmd` and `git config`
+# run arbitrary commands. Probing claude 2.1.325 showed the allow prefixes already refuse `git -c` and
+# `--exec-path`, but `git config core.pager '!cmd'` still ran, so the deny list names those forms too.
+DEFAULT_REVIEWER = (_REVIEWER_BASE + " --permission-mode dontAsk "
+                    '--allowedTools "Read,Grep,Glob,Agent,Task,Skill,Edit(.context/**),'
+                    "Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git rev-parse:*),Bash(git blame:*)\" "
+                    '--disallowedTools "Bash(git config:*),Bash(git -c:*),Bash(git --exec-path:*),'
+                    "Bash(git --config-env:*),"
+                    # --output writes any path; the others run configured programs or read outside the repo.
+                    'Bash(git * --output*),Bash(git * --ext-diff*),Bash(git * --textconv*),Bash(git * --no-index*)"')
+# Environment for every git process the runner and the reviewer start inside an example: no system or
+# user git config, no pager, no hooks, no fsmonitor program. GIT_CONFIG_COUNT entries override the repo's
+# own .git/config, so a hostile config cannot turn either back on for the reviewer's git calls.
+GIT_SAFE_ENV = {"GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_PAGER": "cat",
+                "GIT_CONFIG_COUNT": "2",
+                "GIT_CONFIG_KEY_0": "core.hooksPath", "GIT_CONFIG_VALUE_0": "/dev/null",
+                "GIT_CONFIG_KEY_1": "core.fsmonitor", "GIT_CONFIG_VALUE_1": "false"}
+# Every git call the runner makes carries these, so a hook or fsmonitor program in an untrusted
+# repo never runs (worktree add runs post-checkout; reset and status consult fsmonitor).
+GIT = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+       "-c", "core.protectNTFS=true", "-c", "core.protectHFS=true"]
+UNSAFE_REVIEWER = _REVIEWER_BASE + " --permission-mode bypassPermissions"
+DEFAULT_JUDGE = "claude -p --output-format text --model sonnet"
+JUDGE_PROMPT = Path(__file__).resolve().parent.parent / "skills" / "review-eval" / "references" / "judge-prompt.md"
+
+
+class EvalError(Exception):
+    """Bad input or a failed check. The message is printed; exit code is 1 or 2."""
+
+    def __init__(self, msg, code=2):
+        super().__init__(msg)
+        self.code = code
+
+
+# ---------------------------------------------------------------- helpers
+
+def git(repo, *args, check=True, env=None):
+    p = subprocess.run([*GIT, "-C", str(repo), *args], capture_output=True, text=True, env=env)
+    if check and p.returncode != 0:
+        raise EvalError(f"git {' '.join(args)} failed in {repo}: {p.stderr.strip()}")
+    return p.stdout
+
+
+def rev(repo, ref):
+    out = subprocess.run([*GIT, "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                         capture_output=True, text=True)
+    if out.returncode != 0:
+        raise EvalError(f"{ref!r} is not a commit in {repo}")
+    return out.stdout.strip()
+
+
+def load_json(path):
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError) as e:
+        raise EvalError(f"cannot read {path}: {e}")
+
+
+def write_json(path, obj):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text(json.dumps(obj, indent=2, sort_keys=True) + "\n")
+
+
+def numstat(repo, base, head):
+    """Return (lines_changed, [files]) for base..head. Binary files count 0 lines."""
+    lines, files = 0, []
+    for row in git(repo, "diff", "--numstat", "-z", base, head).split("\0"):
+        if not row:
+            continue
+        a, d, path = (row.split("\t", 2) + ["", "", ""])[:3]
+        lines += (int(a) if a.isdigit() else 0) + (int(d) if d.isdigit() else 0)
+        files.append(path)
+    return lines, files
+
+
+def norm_path(p):
+    p = (p or "").replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p
+
+
+def paths_overlap(finding_file, key_files):
+    """True when the finding's file equals a key file or one is a path suffix of the other."""
+    f = norm_path(finding_file)
+    if not f:
+        return False
+    for k in map(norm_path, key_files):
+        if f == k or f.endswith("/" + k) or k.endswith("/" + f):
+            return True
+    return False
+
+
+def fhash(finding):
+    blob = json.dumps([norm_path(finding.get("file")), finding.get("line"), finding.get("title")],
+                      sort_keys=True)
+    return hashlib.sha1(blob.encode()).hexdigest()[:12]
+
+
+# ---------------------------------------------------------------- build
+
+def validate_keys(data):
+    if not isinstance(data, dict) or not isinstance(data.get("examples"), list) or not data["examples"]:
+        raise EvalError("keys file needs an 'examples' list")
+    seen = set()
+    for ex in data["examples"]:
+        i = ex.get("id", "")
+        if not ID_RE.match(str(i)):
+            raise EvalError(f"example id {i!r} must match {ID_RE.pattern}")
+        if i in seen:
+            raise EvalError(f"duplicate example id {i!r}")
+        seen.add(i)
+        if ex.get("split") not in ("tune", "test"):
+            raise EvalError(f"{i}: 'split' must be 'tune' or 'test'")
+        kind = ex.get("kind")
+        if kind == "bug":
+            key = ex.get("key")
+            if not isinstance(key, str) or not key.strip():
+                raise EvalError(f"{i}: bug examples need a one-sentence 'key'")
+            if "\n" in key.strip() or len(key) > 400:
+                raise EvalError(f"{i}: 'key' must be one sentence of at most 400 characters")
+            if ex.get("approved") is not True:
+                raise EvalError(f"{i}: 'approved' must be true; a human approves each key before it is scored")
+            if not ex.get("files") or not all(isinstance(f, str) for f in ex["files"]):
+                raise EvalError(f"{i}: bug examples need 'files', the paths where the bug lives")
+            if not any(ex.get(k) for k in ("buggy", "revert", "fix")):
+                raise EvalError(f"{i}: give 'buggy', 'revert' or 'fix' (fix alone blames the buggy commit)")
+        elif kind == "control":
+            if not ex.get("commit"):
+                raise EvalError(f"{i}: control examples need 'commit'")
+        else:
+            raise EvalError(f"{i}: 'kind' must be 'bug' or 'control'")
+
+
+def szz_blame(repo, fix):
+    """Vote for the commit that wrote the lines a fix removed. Returns [(sha, votes)] best first."""
+    votes = {}
+    parent = rev(repo, f"{fix}^1")
+    diff = git(repo, "diff", "-U0", "--no-renames", parent, fix)
+    path = None
+    for line in diff.splitlines():
+        if line.startswith("--- a/"):
+            path = line[6:]
+        elif line.startswith("--- "):
+            path = None
+        elif line.startswith("@@") and path:
+            m = re.match(r"@@ -(\d+)(?:,(\d+))? ", line)
+            start, count = int(m.group(1)), int(m.group(2) if m.group(2) is not None else 1)
+            if count == 0:
+                continue
+            out = git(repo, "blame", "--porcelain", "-L", f"{start},{start + count - 1}", parent, "--", path,
+                      check=False)
+            for ln in out.splitlines():
+                m2 = re.match(r"^([0-9a-f]{40}) \d+ \d+", ln)
+                if m2:
+                    votes[m2.group(1)] = votes.get(m2.group(1), 0) + 1
+    return sorted(votes.items(), key=lambda kv: (-kv[1], kv[0]))
+
+
+def resolve_bug(repo, ex):
+    """Return (head_sha, provenance dict) for a bug example."""
+    if ex.get("buggy"):
+        return rev(repo, ex["buggy"]), {"via": "buggy"}
+    if ex.get("revert"):
+        revert = rev(repo, ex["revert"])
+        m = REVERT_RE.search(git(repo, "log", "-1", "--format=%B", revert))
+        if not m:
+            raise EvalError(f"{ex['id']}: {ex['revert']} has no 'This reverts commit <sha>' line")
+        return rev(repo, m.group(1)), {"via": "revert", "revert": revert}
+    fix = rev(repo, ex["fix"])
+    ranked = szz_blame(repo, fix)
+    if not ranked:
+        raise EvalError(f"{ex['id']}: the fix removes no lines; give 'buggy' explicitly")
+    return ranked[0][0], {"via": "fix", "fix": fix, "blame_votes": ranked[:5]}
+
+
+def test_lock_hash(examples):
+    """Hash the fields that define the test split, so later edits to it are detectable."""
+    rows = sorted(
+        [e["id"], e["kind"], e["head"], e["base"], e.get("key", ""), sorted(e.get("files", []))]
+        for e in examples if e["split"] == "test")
+    return hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest()
+
+
+def materialize(repo, wt, base, head, isolate):
+    wt = Path(wt)
+    if wt.exists():
+        subprocess.run([*GIT, "-C", str(repo), "worktree", "remove", "--force", str(wt)],
+                       capture_output=True)
+        shutil.rmtree(wt, ignore_errors=True)
+    wt.parent.mkdir(parents=True, exist_ok=True)
+    if not isolate:
+        git(repo, "worktree", "add", "--detach", str(wt), head)
+        return "worktree"
+    # Isolated: a fresh two-commit repo (main = base tree, change = head tree) with no later history.
+    # Trees move by object, never by tar: git's own checkout applies verify_path, protectHFS and
+    # protectNTFS, so a tree entry named .git (any case) or a write through a symlink is refused.
+    env = {**os.environ, **GIT_SAFE_ENV, "GIT_AUTHOR_NAME": "eval", "GIT_AUTHOR_EMAIL": "eval@example.invalid",
+           "GIT_COMMITTER_NAME": "eval", "GIT_COMMITTER_EMAIL": "eval@example.invalid",
+           "GIT_AUTHOR_DATE": "2000-01-01T00:00:00Z", "GIT_COMMITTER_DATE": "2000-01-01T00:00:00Z"}
+    wt.mkdir()
+    # An empty template keeps the source's or the system's hook samples out of the new repo.
+    git(wt, "init", "-q", "-b", "main", "--template=", env=env)
+    common = Path(git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+    alt = wt / ".git" / "objects" / "info" / "alternates"
+    alt.parent.mkdir(parents=True, exist_ok=True)
+    alt.write_text(str(common / "objects") + "\n")  # borrow objects only long enough to commit the two trees
+    base_c = git(wt, "commit-tree", f"{base}^{{tree}}", "-m", "base", env=env).strip()
+    head_c = git(wt, "commit-tree", f"{head}^{{tree}}", "-p", base_c, "-m", "change", env=env).strip()
+    git(wt, "update-ref", "refs/heads/main", base_c, env=env)
+    git(wt, "update-ref", "refs/heads/change", head_c, env=env)
+    git(wt, "symbolic-ref", "HEAD", "refs/heads/change", env=env)
+    git(wt, "repack", "-a", "-d", "-q", env=env)  # copy the reachable objects in, then cut the link
+    alt.unlink()
+    git(wt, "reset", "--hard", "-q", "change", env=env)
+    return "isolated"
+
+
+def cmd_build(a):
+    data = load_json(a.keys)
+    validate_keys(data)
+    repo = Path(a.repo or data.get("repo") or "").expanduser()
+    if not (repo / ".git").exists() and not (repo / "HEAD").exists():
+        raise EvalError("give the source repo with --repo or a 'repo' field in the keys file")
+    repo = repo.resolve()
+    out = Path(a.out).resolve()
+    wts = Path(a.worktrees).resolve() if a.worktrees else out.parent / (out.name + "-worktrees")
+
+    examples, answers, heads = [], {}, {}
+    for ex in data["examples"]:
+        if ex["kind"] == "bug":
+            head, prov = resolve_bug(repo, ex)
+        else:
+            head, prov = rev(repo, ex["commit"]), {"via": "commit", "matches": ex.get("matches")}
+        if head in heads:
+            raise EvalError(f"{ex['id']} and {heads[head]} review the same commit {head[:10]}")
+        heads[head] = ex["id"]
+        base = rev(repo, f"{head}^1")
+        lines, files = numstat(repo, base, head)
+        if ex["kind"] == "bug" and not any(paths_overlap(f, files) for f in ex["files"]):
+            raise EvalError(f"{ex['id']}: none of the key files {ex['files']} appear in the buggy diff {files}")
+        row = {"id": ex["id"], "kind": ex["kind"], "split": ex["split"], "base": base, "head": head,
+               "lines_changed": lines, "diff_files": files, "provenance": prov}
+        if ex["kind"] == "bug":
+            row["key"], row["files"] = ex["key"].strip(), ex["files"]
+        examples.append(row)
+
+    manifest_path = out / "evalset.json"
+    lock = test_lock_hash(examples) if any(e["split"] == "test" for e in examples) else None
+    if manifest_path.exists():
+        old = load_json(manifest_path)
+        if old.get("test_lock") and old["test_lock"] != lock:
+            raise EvalError("the test split is frozen and these keys change it; "
+                            "edit only 'tune' examples or build a new eval set directory", code=1)
+
+    out.mkdir(parents=True, exist_ok=True)
+    for row in examples:
+        mode = materialize(repo, wts / row["id"], row["base"], row["head"], not a.no_isolate)
+        row["worktree"] = str(wts / row["id"])
+        row["review_base"] = "main" if mode == "isolated" else row["base"]
+        row["review_head"] = "change" if mode == "isolated" else row["head"]
+        diff = git(repo, "diff", row["base"], row["head"])
+        (out / "examples" / row["id"]).mkdir(parents=True, exist_ok=True)
+        (out / "examples" / row["id"] / "diff.patch").write_text(diff)
+        row["diff"] = str(out / "examples" / row["id"] / "diff.patch")
+        row["mode"] = mode
+        if row["kind"] == "bug":
+            answers[row["id"]] = {"key": row.pop("key"), "files": row.pop("files")}
+    write_json(out / "answers.json", answers)
+    write_json(manifest_path, {"repo": str(repo), "created": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                               "test_lock": lock, "examples": examples})
+    n_bug = sum(e["kind"] == "bug" for e in examples)
+    print(f"built {len(examples)} examples ({n_bug} bug, {len(examples) - n_bug} control) in {out}")
+    print(f"worktrees: {wts}")
+    return 0
+
+
+# ---------------------------------------------------------------- controls
+
+def first_parent_log(repo, ref):
+    rows = []
+    for ln in git(repo, "log", "--first-parent", "--format=%H%x09%ct%x09%P%x09%s", ref).splitlines():
+        sha, ct, parents, subj = ln.split("\t", 3)
+        rows.append({"sha": sha, "ct": int(ct), "parents": parents.split(), "subject": subj})
+    return rows  # newest first
+
+
+def is_clean(cand, log, window_s, files_of, tip_ct):
+    """A candidate is clean when its whole window is observed and nothing in it reverts or fixes it."""
+    if cand["ct"] + window_s > tip_ct:
+        return False
+    pr = re.search(r"\(#(\d+)\)|#(\d+)", cand["subject"])
+    pr = (pr.group(1) or pr.group(2)) if pr else None
+    cand_files = None
+    for later in log:
+        if later["ct"] <= cand["ct"] or later["ct"] > cand["ct"] + window_s:
+            continue
+        msg = later["msg"]
+        m = REVERT_RE.search(msg)
+        if m and cand["sha"].startswith(m.group(1)):
+            return False
+        if not FIX_RE.search(msg):
+            continue
+        if cand["sha"][:7] in msg or (pr and re.search(rf"#{pr}\b", msg)):
+            return False
+        if cand_files is None:
+            cand_files = set(files_of(cand["sha"]))
+        if cand_files & set(files_of(later["sha"])):
+            return False
+    return True
+
+
+def cmd_controls(a):
+    data = load_json(a.keys)
+    validate_keys(data)
+    repo = Path(a.repo or data.get("repo") or "").expanduser().resolve()
+    log = first_parent_log(repo, a.ref)
+    if not log:
+        raise EvalError(f"no commits on {a.ref}")
+    for row in log:
+        row["msg"] = git(repo, "log", "-1", "--format=%B", row["sha"])
+    tip_ct = log[0]["ct"]
+    cache = {}
+
+    def files_of(sha):
+        if sha not in cache:
+            p = next(r for r in log if r["sha"] == sha)
+            cache[sha] = numstat(repo, p["parents"][0], sha)[1] if p["parents"] else []
+        return cache[sha]
+
+    bugs = [e for e in data["examples"] if e["kind"] == "bug"]
+    have = {e.get("matches") for e in data["examples"] if e["kind"] == "control"}
+    used = {resolve_bug(repo, b)[0] for b in bugs} | {rev(repo, e["commit"]) for e in data["examples"]
+                                                    if e["kind"] == "control"}
+    pool = []
+    for row in log[: a.max_candidates]:
+        # A fix or revert commit is itself evidence of an earlier bug, not a clean change.
+        if row["sha"] in used or len(row["parents"]) == 0 or FIX_RE.search(row["msg"]):
+            continue
+        if is_clean(row, log, a.window_days * 86400, files_of, tip_ct):
+            pool.append({**row, "lines": numstat(repo, row["parents"][0], row["sha"])[0]})
+    added = []
+    for bug in sorted(bugs, key=lambda b: b["id"]):
+        if bug["id"] in have:
+            continue
+        head, _ = resolve_bug(repo, bug)
+        lines = numstat(repo, rev(repo, f"{head}^1"), head)[0]
+        if not pool:
+            raise EvalError(f"no clean candidate left for {bug['id']} within {a.max_candidates} commits "
+                            f"and a {a.window_days}-day window")
+        best = min(pool, key=lambda c: (abs(c["lines"] - lines), c["sha"]))
+        pool.remove(best)
+        added.append({"id": f"ctl-{bug['id']}", "kind": "control", "split": bug["split"], "commit": best["sha"],
+                      "matches": bug["id"], "lines_changed": best["lines"]})
+    data["examples"].extend(added)
+    if a.write:
+        write_json(a.keys, data)
+    else:
+        print(json.dumps(added, indent=2))
+    print(f"{len(added)} control(s) {'written to ' + str(a.keys) if a.write else 'proposed (use --write)'}",
+          file=sys.stderr)
+    return 0
+
+
+# ---------------------------------------------------------------- run
+
+def num(x):
+    return x if isinstance(x, (int, float)) and not isinstance(x, bool) else None
+
+
+def norm_finding(f):
+    if not isinstance(f, dict):
+        return None
+    return {"file": norm_path(f.get("file")), "line": f.get("line"), "severity": f.get("severity"),
+            "confidence": f.get("confidence"), "title": f.get("title") or "", "detail": f.get("detail") or "",
+            "reviewer": f.get("reviewer")}
+
+
+def read_findings(path):
+    data = load_json(path)
+    if isinstance(data, dict):
+        data = data.get("findings", [])
+    if not isinstance(data, list):
+        raise EvalError(f"{path} is not a findings array")
+    return [x for x in map(norm_finding, data) if x]
+
+
+def adapter_files(wt, outdir):
+    """Custom reviewers write raw.json, verified.json, final.json into {out}; any subset."""
+    res = {}
+    for s in STAGES:
+        p = Path(outdir) / f"{s}.json"
+        res[s] = ("ok", read_findings(p)) if p.exists() else ("unavailable", f"reviewer wrote no {s}.json")
+    return res
+
+
+def adapter_ce_review(wt, outdir):
+    """Map ce-review artifacts under {worktree}/.context/ce-review to stages.
+
+    raw       union of every reviewer artifact (reviewers/{run_id}/*.json): before merge, dedupe, confidence gate
+    verified  envelope findings the envelope marks verified (any finding with a 'verified' key); unavailable
+              when the envelope carries no 'verified' field, because ce-review has no separate verification
+              pass to read from
+    final     envelope 'findings' plus 'adversarial': the merged, gated output the user receives
+    """
+    root = Path(wt) / ".context" / "ce-review"
+    res = {}
+    reviewer_files = sorted(root.glob("reviewers/*/*.json"))
+    if reviewer_files:
+        raw = []
+        for p in reviewer_files:
+            raw += read_findings(p)
+        res["raw"] = ("ok", raw)
+    else:
+        res["raw"] = ("unavailable", "no reviewers/*/*.json under .context/ce-review")
+    envs = sorted(root.glob("*.json"), key=lambda p: p.stat().st_mtime)
+    if not envs:
+        res["verified"] = res["final"] = ("unavailable", "no envelope under .context/ce-review")
+        return res
+    env = load_json(envs[-1])
+    allf = list(env.get("findings", [])) + list(env.get("adversarial", []))
+    res["final"] = ("ok", [x for x in map(norm_finding, allf) if x])
+    if any(isinstance(f, dict) and "verified" in f for f in allf):
+        res["verified"] = ("ok", [norm_finding(f) for f in allf
+                                  if isinstance(f, dict) and f.get("verified") is True])
+    else:
+        res["verified"] = ("unavailable", "the ce-review envelope has no per-finding 'verified' field")
+    return res
+
+
+ADAPTERS = {"ce-review": adapter_ce_review, "files": adapter_files}
+
+
+def parse_usage(stdout):
+    """Pull cost and duration from `claude -p --output-format json` output when present."""
+    try:
+        obj = json.loads(stdout)
+    except ValueError:
+        return None, None
+    if isinstance(obj, list):  # stream-style array: look for the result object
+        obj = next((o for o in reversed(obj) if isinstance(o, dict) and "total_cost_usd" in o), {})
+    if not isinstance(obj, dict):
+        return None, None
+    return num(obj.get("total_cost_usd")), num(obj.get("duration_ms"))
+
+
+def prepare_context_dir(wt, env):
+    """Give the reviewer a real, untracked .context directory, or abort.
+
+    The reviewer may write under .context (Edit(.context/**)). A change under review can plant .context as
+    a symlink, or track files under it, so that those writes land outside the worktree or inside tracked
+    content. Check before every run; never follow a link.
+    """
+    wt = Path(wt)
+    ctx = wt / ".context"
+    tracked = subprocess.run([*GIT, "-C", str(wt), "ls-files", "-z", "--", ".context"], capture_output=True,
+                             text=True, env=env).stdout
+    if tracked:
+        raise EvalError(f"{wt.name}: .context is tracked in the change under review "
+                        f"({tracked.split(chr(0))[0]}); refusing to run the reviewer", code=1)
+    if os.path.lexists(ctx):
+        if os.path.islink(ctx) or not ctx.is_dir():
+            raise EvalError(f"{wt.name}: .context is a symlink or not a directory; refusing to run the reviewer",
+                            code=1)
+        shutil.rmtree(ctx)  # leftovers from an earlier run; clean -fdx normally removed them already
+    ctx.mkdir()
+    if os.path.realpath(ctx) != os.path.join(os.path.realpath(wt), ".context"):
+        raise EvalError(f"{wt.name}: .context resolves outside the worktree; refusing to run the reviewer", code=1)
+
+
+def run_example(row, outdir, cmd_template, adapter, timeout):
+    wt = Path(row["worktree"])
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, **GIT_SAFE_ENV}
+    subprocess.run([*GIT, "-C", str(wt), "reset", "--hard", "-q"], capture_output=True, env=env)
+    subprocess.run([*GIT, "-C", str(wt), "clean", "-fdxq"], capture_output=True, env=env)
+    prepare_context_dir(wt, env)
+    fields = {"worktree": str(wt), "base": row["review_base"], "head": row["review_head"], "id": row["id"],
+              "out": str(outdir), "diff": row["diff"]}
+    argv = [tok.format_map(fields) for tok in shlex.split(cmd_template)]
+    t0, timed_out, code = time.monotonic(), False, None
+    try:
+        p = subprocess.run(argv, cwd=wt, capture_output=True, text=True, timeout=timeout, env=env)
+        stdout, stderr, code = p.stdout, p.stderr, p.returncode
+    except subprocess.TimeoutExpired as e:
+        timed_out = True
+        stdout = e.stdout.decode() if isinstance(e.stdout, bytes) else (e.stdout or "")
+        stderr = e.stderr.decode() if isinstance(e.stderr, bytes) else (e.stderr or "")
+    except OSError as e:
+        stdout, stderr, code = "", f"cannot start reviewer: {e}", 127
+    elapsed = time.monotonic() - t0
+    (outdir / "stdout.txt").write_text(stdout)
+    (outdir / "stderr.txt").write_text(stderr)
+    failed = timed_out or code != 0
+    stages = {}
+    try:
+        extracted = ADAPTERS[adapter](wt, outdir)
+    except EvalError as e:
+        extracted = {s: ("unavailable", str(e)) for s in STAGES}
+    for s in STAGES:
+        status, payload = extracted.get(s, ("unavailable", "adapter does not expose this stage"))
+        if status == "ok":
+            write_json(outdir / f"stage-{s}.json", payload)
+            stages[s] = {"status": "failed" if failed else "ok", "count": len(payload)}
+        else:
+            stages[s] = {"status": "failed" if failed else "unavailable", "reason": payload}
+    cost, dur_ms = parse_usage(stdout)
+    meta = {"id": row["id"], "kind": row["kind"], "split": row["split"], "exit": code, "timed_out": timed_out,
+            "elapsed_s": round(elapsed, 3), "cost_usd": cost, "reviewer_duration_ms": dur_ms, "stages": stages}
+    write_json(outdir / "meta.json", meta)
+    return meta
+
+
+def cmd_run(a):
+    ev = Path(a.evalset).resolve()
+    manifest = load_json(ev / "evalset.json")
+    if a.unsafe_bypass:
+        if a.reviewer != DEFAULT_REVIEWER:
+            raise EvalError("--unsafe-bypass only changes the default reviewer; put your own flags in --reviewer")
+        a.reviewer = UNSAFE_REVIEWER
+    run_id = a.run_id or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    run_dir = ev / "runs" / run_id
+    if run_dir.exists():
+        raise EvalError(f"run {run_id} already exists; pick another --run-id")
+    rows = [e for e in manifest["examples"] if a.split in ("all", e["split"])
+            and (not a.only or e["id"] in a.only)]
+    if not rows:
+        raise EvalError("no examples match --split/--only")
+    if a.adapter not in ADAPTERS:
+        raise EvalError(f"--adapter must be one of {sorted(ADAPTERS)}")
+    run_dir.mkdir(parents=True)
+    write_json(run_dir / "run.json", {"run_id": run_id, "reviewer": a.reviewer, "adapter": a.adapter,
+                                      "split": a.split, "timeout": a.timeout,
+                                      "started": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+    for row in rows:
+        m = run_example(row, run_dir / row["id"], a.reviewer, a.adapter, a.timeout)
+        st = " ".join(f"{s}={m['stages'][s]['status']}" for s in STAGES)
+        print(f"{row['id']}: exit={m['exit']} {m['elapsed_s']}s cost={m['cost_usd']} {st}")
+    print(f"run dir: {run_dir}")
+    return 0
+
+
+# ---------------------------------------------------------------- judge
+
+def load_run(run_dir):
+    run_dir = Path(run_dir).resolve()
+    ev = run_dir.parent.parent
+    return run_dir, load_json(ev / "evalset.json"), load_json(ev / "answers.json")
+
+
+def stage_findings(run_dir, ex_id, stage):
+    p = run_dir / ex_id / f"stage-{stage}.json"
+    return read_findings(p) if p.exists() else None
+
+
+def candidates(run_dir, manifest, answers):
+    """Unique findings, per bug example, whose file overlaps a key file. This is the judge's input set."""
+    out = {}
+    for ex in manifest["examples"]:
+        if ex["kind"] != "bug" or not (run_dir / ex["id"]).is_dir():
+            continue
+        for s in STAGES:
+            for f in stage_findings(run_dir, ex["id"], s) or []:
+                if paths_overlap(f["file"], answers[ex["id"]]["files"]):
+                    out[f"{ex['id']}/{fhash(f)}"] = {"example": ex["id"], "key": answers[ex["id"]]["key"],
+                                                     "finding": f}
+    return out
+
+
+def parse_verdict(text):
+    for m in reversed(list(re.finditer(r"\{[^{}]*\}", text, re.S))):
+        try:
+            obj = json.loads(m.group(0))
+        except ValueError:
+            continue
+        if obj.get("verdict") in ("match", "no_match"):
+            return {"verdict": obj["verdict"], "reason": str(obj.get("reason", ""))[:500]}
+    return {"verdict": "error", "reason": "judge output had no verdict JSON"}
+
+
+def cmd_judge(a):
+    run_dir, manifest, answers = load_run(a.run)
+    cands = candidates(run_dir, manifest, answers)
+    jpath = run_dir / "judgments.json"
+    done = load_json(jpath) if jpath.exists() else {}
+    template = JUDGE_PROMPT.read_text()
+    todo = [k for k in sorted(cands) if done.get(k, {}).get("verdict") in (None, "error")]
+    for k in todo:
+        c = cands[k]
+        prompt = template.replace("{{KEY}}", c["key"]).replace("{{FINDING}}", json.dumps(c["finding"], indent=2))
+        try:
+            p = subprocess.run(shlex.split(a.judge_cmd), input=prompt, capture_output=True, text=True,
+                               timeout=a.timeout)
+            done[k] = parse_verdict(p.stdout)
+        except (subprocess.TimeoutExpired, OSError) as e:
+            done[k] = {"verdict": "error", "reason": f"judge failed: {e}"}
+        write_json(jpath, done)
+        print(f"{k}: {done[k]['verdict']}")
+    write_json(jpath, done)
+    print(f"{len(cands)} candidate finding(s), {len(todo)} judged now; {jpath}")
+    return 0
+
+
+# ---------------------------------------------------------------- score
+
+def keep(finding, min_sev):
+    if not min_sev:
+        return True
+    sev = finding.get("severity")
+    return sev not in SEVERITIES or SEVERITIES.index(sev) <= SEVERITIES.index(min_sev)
+
+
+def ratio(n, d):
+    return None if not d else round(n / d, 4)
+
+
+def mean(xs):
+    xs = [x for x in xs if x is not None]
+    return round(sum(xs) / len(xs), 4) if xs else None
+
+
+def score_run(run_dir, manifest, answers, judgments, split="all", min_sev=None):
+    bugs, ctls = [], []
+    metas = {}
+    for ex in manifest["examples"]:
+        if split not in ("all", ex["split"]) or not (run_dir / ex["id"] / "meta.json").exists():
+            continue
+        metas[ex["id"]] = load_json(run_dir / ex["id"] / "meta.json")
+        (bugs if ex["kind"] == "bug" else ctls).append(ex)
+    unjudged = []
+    stages = {}
+    for s in STAGES:
+        hits, den, unavailable, failed_ids, missed = 0, 0, 0, [], []
+        for ex in bugs:
+            st = metas[ex["id"]]["stages"][s]["status"]
+            if st == "unavailable":
+                unavailable += 1
+                continue
+            den += 1
+            if st == "failed":
+                failed_ids.append(ex["id"])
+                continue
+            found = False
+            for f in stage_findings(run_dir, ex["id"], s) or []:
+                if not keep(f, min_sev) or not paths_overlap(f["file"], answers[ex["id"]]["files"]):
+                    continue
+                j = judgments.get(f"{ex['id']}/{fhash(f)}")
+                if j is None or j["verdict"] == "error":
+                    unjudged.append(f"{ex['id']}/{fhash(f)}")
+                elif j["verdict"] == "match":
+                    found = True
+            hits += found
+            if not found:
+                missed.append(ex["id"])
+        flagged, cden, cunavail, nfind, cfailed = 0, 0, 0, [], []
+        for ex in ctls:
+            st = metas[ex["id"]]["stages"][s]["status"]
+            if st == "unavailable":
+                cunavail += 1
+            elif st == "failed":
+                cfailed.append(ex["id"])
+            else:
+                fs = [f for f in stage_findings(run_dir, ex["id"], s) or [] if keep(f, min_sev)]
+                cden += 1
+                flagged += bool(fs)
+                nfind.append(len(fs))
+        stages[s] = {"recall": ratio(hits, den), "hits": hits, "bug_examples": den,
+                     "unavailable_bug_examples": unavailable, "failed_bug_examples": failed_ids,
+                     "missed": missed,
+                     "control_false_positive_rate": ratio(flagged, cden), "controls_flagged": flagged,
+                     "control_examples": cden, "unavailable_controls": cunavail, "failed_controls": cfailed,
+                     "mean_findings_per_control": mean(nfind)}
+    cost = {}
+    for kind, group in (("bug", bugs), ("control", ctls)):
+        ms = [metas[e["id"]] for e in group]
+        costs = [m["cost_usd"] for m in ms if m["cost_usd"] is not None]
+        cost[kind] = {"examples": len(ms), "total_elapsed_s": round(sum(m["elapsed_s"] for m in ms), 3),
+                      "mean_elapsed_s": mean([m["elapsed_s"] for m in ms]),
+                      "total_cost_usd": round(sum(costs), 6) if costs else None,
+                      "mean_cost_usd": mean(costs), "examples_with_cost": len(costs)}
+    return {"split": split, "min_severity": min_sev, "stages": stages, "cost": cost,
+            "unjudged": sorted(set(unjudged))}
+
+
+def fmt(x, pct=False):
+    if x is None:
+        return "n/a"
+    return f"{x * 100:.0f}%" if pct else f"{x}"
+
+
+def render_md(res):
+    L = [f"Split: {res['split']}" + (f", min severity {res['min_severity']}" if res["min_severity"] else ""), "",
+         "| Stage | Recall | Bugs found | Bugs unavailable | Control FP rate | Controls flagged | Mean findings per control |",
+         "|-------|--------|------------|------------------|-----------------|------------------|--------------------------|"]
+    for s in STAGES:
+        r = res["stages"][s]
+        L.append(f"| {s} | {fmt(r['recall'], True)} | {r['hits']}/{r['bug_examples']} | "
+                 f"{r['unavailable_bug_examples']} | {fmt(r['control_false_positive_rate'], True)} | "
+                 f"{r['controls_flagged']}/{r['control_examples']} | {fmt(r['mean_findings_per_control'])} |")
+    L += ["", "| Kind | Examples | Mean seconds | Total seconds | Mean cost (USD) | Total cost (USD) |",
+          "|------|----------|--------------|---------------|-----------------|------------------|"]
+    for k, c in res["cost"].items():
+        L.append(f"| {k} | {c['examples']} | {fmt(c['mean_elapsed_s'])} | {fmt(c['total_elapsed_s'])} | "
+                 f"{fmt(c['mean_cost_usd'])} | {fmt(c['total_cost_usd'])} |")
+    notes = []
+    for s in STAGES:
+        r = res["stages"][s]
+        if r["failed_bug_examples"]:
+            notes.append(f"{s}: failed runs counted as misses: {', '.join(r['failed_bug_examples'])}")
+        if r["failed_controls"]:
+            notes.append(f"{s}: failed control runs excluded: {', '.join(r['failed_controls'])}")
+        if r["unavailable_bug_examples"] or r["unavailable_controls"]:
+            notes.append(f"{s}: stage not exposed by the reviewer for some examples (n/a, not zero)")
+    if notes:
+        L += [""] + [f"- {n}" for n in notes]
+    return "\n".join(L) + "\n"
+
+
+def cmd_score(a):
+    run_dir, manifest, answers = load_run(a.run)
+    jpath = run_dir / "judgments.json"
+    judgments = load_json(jpath) if jpath.exists() else {}
+    res = score_run(run_dir, manifest, answers, judgments, a.split, a.min_severity)
+    if res["unjudged"]:
+        raise EvalError(f"{len(res['unjudged'])} candidate finding(s) have no judgment; run 'judge' first: "
+                        + ", ".join(res["unjudged"][:5]), code=1)
+    write_json(run_dir / "score.json", res)
+    md = render_md(res)
+    (run_dir / "score.md").write_text(md)
+    print(md, end="")
+    return 0
+
+
+# ---------------------------------------------------------------- outcomes
+
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+PR_LIMIT = 1000
+CLOSED_QUERY = """query($q: String!, $cursor: String) {
+  search(query: $q, type: ISSUE, first: 100, after: $cursor) {
+    pageInfo { hasNextPage endCursor }
+    nodes { ... on PullRequest {
+      number title closedAt author { login }
+      timelineItems(last: 1, itemTypes: [CLOSED_EVENT]) { nodes { ... on ClosedEvent { actor { login } } } }
+    } }
+  }
+}"""
+
+
+def gh_json(*args):
+    """Run `gh` and parse its JSON output. Tests replace this function; they never touch the network."""
+    p = subprocess.run(["gh", *args], capture_output=True, text=True)
+    if p.returncode != 0:
+        raise EvalError(f"gh {' '.join(args[:3])} failed: {p.stderr.strip()}")
+    try:
+        return json.loads(p.stdout)
+    except ValueError as e:
+        raise EvalError(f"gh returned non-JSON output: {e}")
+
+
+def window(field, since, until):
+    return f"{field}:{since}..{until}" if until else f"{field}:>={since}"
+
+
+def login(obj):
+    return ((obj or {}).get("login") or "").lower()
+
+
+def fetch_merged(slug, since, until):
+    prs = gh_json("pr", "list", "-R", slug, "--state", "merged", "--search", window("merged", since, until),
+                  "--limit", str(PR_LIMIT), "--json", "number,title,author,mergedAt,mergeCommit")
+    if len(prs) >= PR_LIMIT:
+        raise EvalError(f"{len(prs)} merged PRs hit the {PR_LIMIT} limit; narrow the window with --until")
+    return [{"number": p["number"], "title": p.get("title", ""), "author": login(p.get("author")),
+             "merged_at": p.get("mergedAt"), "sha": (p.get("mergeCommit") or {}).get("oid")} for p in prs]
+
+
+def fetch_closed_unmerged(slug, since, until):
+    q = f"repo:{slug} is:pr is:closed is:unmerged " + window("closed", since, until)
+    out, cursor = [], None
+    while True:
+        args = ["api", "graphql", "-f", f"query={CLOSED_QUERY}", "-f", f"q={q}"]
+        if cursor:
+            args += ["-f", f"cursor={cursor}"]
+        res = gh_json(*args)["data"]["search"]
+        for n in res["nodes"]:
+            if not n:
+                continue
+            events = (n.get("timelineItems") or {}).get("nodes") or []
+            closer = login((events[-1] or {}).get("actor")) if events else ""
+            out.append({"number": n["number"], "title": n.get("title", ""), "author": login(n.get("author")),
+                        "closed_at": n.get("closedAt"), "closed_by": closer})
+        if not res["pageInfo"]["hasNextPage"]:
+            return out
+        cursor = res["pageInfo"]["endCursor"]
+
+
+def classify_rejections(closed):
+    """Split closed-unmerged PRs: rejected = closed by someone other than the author."""
+    rejected = [c for c in closed if c["closed_by"] and c["closed_by"] != c["author"]]
+    unknown = [c for c in closed if not c["closed_by"]]
+    return rejected, unknown
+
+
+def find_reverts(prs, commits):
+    """Map PR number -> revert commit shas. A revert names the PR's merge commit ('This reverts commit <sha>')
+    or has a 'Revert' subject that cites '#<number>'."""
+    found = {}
+    for pr in prs:
+        for c in commits:
+            msg = c["message"]
+            subject = msg.splitlines()[0] if msg else ""
+            m = REVERT_RE.search(msg)
+            by_sha = bool(m and pr["sha"] and (pr["sha"].startswith(m.group(1)) or m.group(1).startswith(pr["sha"])))
+            by_num = bool(re.match(r"revert\b", subject, re.I) and re.search(rf"#{pr['number']}\b", subject))
+            if by_sha or by_num:
+                found.setdefault(pr["number"], []).append(c["sha"])
+    return found
+
+
+def git_commits_since(path, since):
+    out = git(path, "log", "--first-parent", f"--since={since}", "--format=%H%x1f%B%x1e")
+    rows = []
+    for rec in out.split("\x1e"):
+        rec = rec.strip("\n")
+        if rec:
+            sha, _, msg = rec.partition("\x1f")
+            rows.append({"sha": sha.strip(), "message": msg})
+    return rows
+
+
+def build_outcomes(slug, since, until, merged, commits, closed):
+    reverts = find_reverts(merged, commits)
+    rejected, unknown = classify_rejections(closed)
+    reverted = [{"number": p["number"], "title": p["title"], "reverts": reverts[p["number"]]}
+                for p in merged if p["number"] in reverts]
+    return {"repo": slug, "since": since, "until": until,
+            "merged": len(merged), "reverted": len(reverted), "reverted_prs": reverted,
+            "revert_rate": ratio(len(reverted), len(merged)),
+            "rejected": len(rejected), "rejected_prs": [
+                {"number": c["number"], "title": c["title"], "author": c["author"], "closed_by": c["closed_by"]}
+                for c in rejected],
+            "closed_unmerged": len(closed), "closer_unknown": len(unknown)}
+
+
+def render_outcomes_md(o):
+    span = f"{o['since']} to {o['until']}" if o["until"] else f"since {o['since']}"
+    L = [f"Outcomes for {o['repo']}, PRs {span}", "",
+         "| Outcome | Count |", "|---------|-------|",
+         f"| Merged | {o['merged']} |",
+         f"| Later reverted | {o['reverted']} ({fmt(o['revert_rate'], True)}) |",
+         f"| Closed unmerged by someone other than the author | {o['rejected']} of {o['closed_unmerged']} closed |"]
+    if o["reverted_prs"]:
+        L += ["", "Reverted:"] + [f"- #{p['number']} {p['title']} (by {', '.join(s[:10] for s in p['reverts'])})"
+                                  for p in o["reverted_prs"]]
+    if o["rejected_prs"]:
+        L += ["", "Rejected:"] + [f"- #{p['number']} {p['title']} (closed by {p['closed_by']})"
+                                  for p in o["rejected_prs"]]
+    if o["closer_unknown"]:
+        L += ["", f"{o['closer_unknown']} closed PR(s) had no close event and are not counted as rejections."]
+    return "\n".join(L) + "\n"
+
+
+def cmd_outcomes(a):
+    for name, v in (("--since", a.since), ("--until", a.until)):
+        if v and not DATE_RE.match(v):
+            raise EvalError(f"{name} must be YYYY-MM-DD")
+    slug = a.repo
+    if not re.match(r"^[\w.-]+/[\w.-]+$", slug):
+        raise EvalError("--repo must be OWNER/NAME")
+    merged = fetch_merged(slug, a.since, a.until)
+    closed = fetch_closed_unmerged(slug, a.since, a.until)
+    commits = git_commits_since(Path(a.git).resolve(), a.since)
+    o = build_outcomes(slug, a.since, a.until, merged, commits, closed)
+    if a.out:
+        write_json(Path(a.out) / "outcomes.json", o)
+        (Path(a.out) / "outcomes.md").write_text(render_outcomes_md(o))
+    print(json.dumps(o, indent=2, sort_keys=True) if a.json else render_outcomes_md(o), end="\n" if a.json else "")
+    return 0
+
+
+# ---------------------------------------------------------------- cli
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="ccgm-review-eval", description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    b = sub.add_parser("build", help="materialize the eval set")
+    b.add_argument("--keys", required=True, help="keys JSON file")
+    b.add_argument("--out", required=True, help="eval set directory (manifest, answers, diffs)")
+    b.add_argument("--repo", help="source repo (overrides 'repo' in the keys file)")
+    b.add_argument("--worktrees", help="where worktrees go (default: <out>-worktrees)")
+    b.add_argument("--no-isolate", action="store_true",
+                   help="use git worktrees that share the source repo's history and config; trusted repos only")
+    b.set_defaults(fn=cmd_build)
+
+    c = sub.add_parser("controls", help="add size-matched clean merges to a keys file")
+    c.add_argument("--keys", required=True)
+    c.add_argument("--repo")
+    c.add_argument("--ref", default="HEAD")
+    c.add_argument("--window-days", type=int, default=30, help="days a candidate must stay free of a revert or fix")
+    c.add_argument("--max-candidates", type=int, default=500)
+    c.add_argument("--write", action="store_true", help="write controls into the keys file")
+    c.set_defaults(fn=cmd_controls)
+
+    r = sub.add_parser("run", help="run a reviewer on each example")
+    r.add_argument("--evalset", required=True)
+    r.add_argument("--reviewer", default=DEFAULT_REVIEWER,
+                   help="command template; fields {worktree} {base} {head} {id} {out} {diff}")
+    r.add_argument("--unsafe-bypass", action="store_true",
+                   help="run the default reviewer with bypassPermissions; only inside a container or VM")
+    r.add_argument("--adapter", default="ce-review", help="ce-review or files")
+    r.add_argument("--split", default="tune", choices=["tune", "test", "all"])
+    r.add_argument("--only", nargs="*", help="example ids")
+    r.add_argument("--timeout", type=int, default=1800)
+    r.add_argument("--run-id")
+    r.set_defaults(fn=cmd_run)
+
+    j = sub.add_parser("judge", help="LLM-judge candidate findings against the answer keys")
+    j.add_argument("--run", required=True, help="run directory")
+    j.add_argument("--judge-cmd", default=DEFAULT_JUDGE, help="command reading the prompt on stdin")
+    j.add_argument("--timeout", type=int, default=300)
+    j.set_defaults(fn=cmd_judge)
+
+    s = sub.add_parser("score", help="compute recall, false-positive rate, cost")
+    s.add_argument("--run", required=True)
+    s.add_argument("--split", default="all", choices=["tune", "test", "all"])
+    s.add_argument("--min-severity", choices=SEVERITIES, help="ignore findings below this severity")
+    s.set_defaults(fn=cmd_score)
+
+    o = sub.add_parser("outcomes", help="count merged PRs, later reverts and maintainer rejections")
+    o.add_argument("--repo", required=True, help="GitHub OWNER/NAME")
+    o.add_argument("--since", required=True, help="YYYY-MM-DD")
+    o.add_argument("--until", help="YYYY-MM-DD (default: no upper bound)")
+    o.add_argument("--git", default=".", help="local clone used to find revert commits (default: cwd)")
+    o.add_argument("--out", help="directory for outcomes.json and outcomes.md")
+    o.add_argument("--json", action="store_true", help="print JSON instead of the table")
+    o.set_defaults(fn=cmd_outcomes)
+
+    args = ap.parse_args(argv)
+    try:
+        return args.fn(args)
+    except EvalError as e:
+        print(f"ccgm-review-eval: {e}", file=sys.stderr)
+        return e.code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

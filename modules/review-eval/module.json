@@ -1,0 +1,15 @@
+{
+  "name": "review-eval",
+  "displayName": "Review Eval",
+  "description": "Grade a code reviewer against known-bug changes. Builds an eval set from fix PRs and reverts (repo at the buggy change plus a one-sentence answer key), adds size-matched clean controls, runs a reviewer such as ce-review headless, and scores recall at three stages (raw, verified, final) plus the control false-positive rate, cost and time.",
+  "category": "workflow",
+  "scope": ["global"],
+  "dependencies": [],
+  "files": {
+    "bin/ccgm-review-eval": { "target": "bin/ccgm-review-eval", "type": "script", "template": false },
+    "skills/review-eval/SKILL.md": { "target": "skills/review-eval/SKILL.md", "type": "skill", "template": false },
+    "skills/review-eval/references/judge-prompt.md": { "target": "skills/review-eval/references/judge-prompt.md", "type": "doc", "template": false }
+  },
+  "tags": ["review", "eval", "recall", "ce-review", "verification"],
+  "configPrompts": []
+}
