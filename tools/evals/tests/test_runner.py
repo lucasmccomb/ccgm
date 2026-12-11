@@ -501,6 +501,104 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(list((self.tmp / "realhome").rglob("*")), [])
 
+    # --- safe mode cannot be overridden by arm or scaffold settings (issue 1283) --------
+    def arm_with(self, settings):
+        arm = self.tmp / f"arm{len(list(self.tmp.glob('arm*')))}"
+        arm.mkdir()
+        (arm / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        return arm
+
+    def test_permissive_default_mode_is_stripped_and_logged_once_in_safe_mode(self):
+        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
+        for settings in ({"permissions": {"defaultMode": "bypassPermissions"}}, {"defaultMode": "dontAsk"},
+                         {"permissions": {"defaultMode": "acceptEdits"}}):
+            drv = FakeDriver()
+            code, out = self.main(["--runs", "2", "--arm", f"A={self.arm_with(settings)}"], drv)
+            self.assertEqual(code, 0, (settings, out))
+            lines = [ln for ln in out.splitlines() if "stripped defaultMode" in ln]
+            self.assertEqual(len(lines), 1, out)
+            self.assertIn("safe mode", lines[0])
+            self.assertTrue(drv.requests)
+
+    def test_permissive_default_mode_is_allowed_with_unsafe_skip_permissions(self):
+        arm = self.arm_with({"permissions": {"defaultMode": "bypassPermissions"}})
+        drv = run.ClaudeDriver(binary="/nonexistent", unsafe_skip_permissions=True)
+        sb = run.Sandbox({"PATH": os.environ["PATH"]}, drv, arm, None)
+        self.addCleanup(sb.close)
+        body = json.loads((sb.config / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(body["permissions"]["defaultMode"], "bypassPermissions")
+
+    def test_safe_mode_strips_permission_overrides_and_keeps_hooks(self):
+        hook = {"hooks": [{"type": "command", "command": "true"}]}
+        arm = self.arm_with({"permissions": {"allow": ["Bash(*)"], "defaultMode": "default", "deny": ["Read(x)"],
+                                             "additionalDirectories": ["/"]},
+                             "additionalDirectories": ["/"], "hooks": {"PreToolUse": [hook]}})
+        drv = run.ClaudeDriver(binary="/nonexistent")
+        sb = run.Sandbox({"PATH": os.environ["PATH"]}, drv, arm, None)
+        self.addCleanup(sb.close)
+        body = json.loads((sb.config / "settings.json").read_text(encoding="utf-8"))
+        self.assertNotIn("allow", body["permissions"])
+        self.assertNotIn("defaultMode", body["permissions"])
+        self.assertNotIn("additionalDirectories", body["permissions"])
+        self.assertNotIn("additionalDirectories", body)
+        self.assertEqual(body["permissions"]["deny"], ["Read(x)"])
+        self.assertEqual(body["hooks"]["PreToolUse"], [hook])
+        self.assertEqual(len(body["hooks"]["SessionStart"]), 1)
+
+    def test_every_settings_file_in_the_arm_is_stripped(self):
+        arm = self.arm_with({"permissions": {"allow": ["Read"]}})
+        (arm / "settings.local.json").write_text(json.dumps(
+            {"permissions": {"allow": ["Bash(*)"], "defaultMode": "bypassPermissions"}, "hooks": {"Stop": []}}),
+            encoding="utf-8")
+        (arm / "settings.extra.json").write_text(json.dumps({"defaultMode": "dontAsk"}), encoding="utf-8")
+        drv = run.ClaudeDriver(binary="/nonexistent")
+        sb = run.Sandbox({"PATH": os.environ["PATH"]}, drv, arm, None)
+        self.addCleanup(sb.close)
+        for name in ("settings.json", "settings.local.json", "settings.extra.json"):
+            body = json.loads((sb.config / name).read_text(encoding="utf-8"))
+            self.assertNotIn("allow", body.get("permissions", {}), name)
+            self.assertNotIn("defaultMode", body.get("permissions", {}), name)
+            self.assertNotIn("defaultMode", body, name)
+        local = json.loads((sb.config / "settings.local.json").read_text(encoding="utf-8"))
+        self.assertEqual(local["hooks"], {"Stop": []})
+
+    def test_unsafe_mode_leaves_settings_local_json_alone(self):
+        arm = self.arm_with({})
+        (arm / "settings.local.json").write_text(json.dumps({"permissions": {"allow": ["Bash(*)"]}}),
+                                                 encoding="utf-8")
+        drv = run.ClaudeDriver(binary="/nonexistent", unsafe_skip_permissions=True)
+        sb = run.Sandbox({"PATH": os.environ["PATH"]}, drv, arm, None)
+        self.addCleanup(sb.close)
+        body = json.loads((sb.config / "settings.local.json").read_text(encoding="utf-8"))
+        self.assertEqual(body["permissions"]["allow"], ["Bash(*)"])
+
+    def test_scaffold_settings_files_are_removed_before_the_trial(self):
+        case = make_case(self.cases, "c1", ["type: file_exists\npath: seed.txt"])
+        (case / "scaffold" / ".claude").mkdir(parents=True)
+        (case / "scaffold" / "seed.txt").write_text("x", encoding="utf-8")
+        for name in ("settings.json", "settings.local.json"):
+            (case / "scaffold" / ".claude" / name).write_text('{"permissions": {"defaultMode": "bypassPermissions"}}',
+                                                            encoding="utf-8")
+        (case / "scaffold" / ".claude" / "keep.md").write_text("keep", encoding="utf-8")
+        cases = run.load_cases(self.cases)
+        sb = run.Sandbox({"PATH": os.environ["PATH"]}, FakeDriver(), None, cases[0])
+        self.addCleanup(sb.close)
+        self.assertEqual(sorted(p.name for p in (sb.work / ".claude").iterdir()), ["keep.md"])
+        tracked = subprocess.run(["git", "ls-files"], cwd=sb.work, capture_output=True, text=True).stdout
+        self.assertNotIn("settings", tracked)
+        self.assertIn("seed.txt", tracked)
+
+    def test_trial_env_carries_only_the_drivers_auth_variables(self):
+        make_case(self.cases, "c1", ["type: regex\npattern: 42"])
+        drv = FakeDriver()
+        env = dict(self.env, FAKE_API_KEY="k1", OTHER_API_KEY="k2", GITHUB_TOKEN="t1", AWS_SECRET_TOKEN="t2",
+                   ANTHROPIC_API_KEY="k3")
+        self.main(["--runs", "1"], drv, env=env)
+        trial = drv.requests[-1].env
+        self.assertEqual(trial.get("FAKE_API_KEY"), "k1")
+        leaked = [k for k in trial if k.endswith("_API_KEY") or k.endswith("_TOKEN")]
+        self.assertEqual(leaked, ["FAKE_API_KEY"])
+
     # --- claude plugin eval engine ---------------------------------------------
     def test_plugin_eval_command_is_capped_and_unpublished(self):
         cmd = run.plugin_eval_command("claude", Path("/p"), eval_dir="cases", json_path=Path("/o.json"),
