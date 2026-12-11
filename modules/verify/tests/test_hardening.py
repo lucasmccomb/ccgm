@@ -1495,6 +1495,29 @@ class LockfileForgedMetadataTests(LockfileRawCase):
                            allowed_dependencies={"pyproject.toml": ["requests"]},
                            allowed_lockfiles=[name]), name
 
+    def test_npm_top_level_keys_outside_packages_are_held_still(self):
+        manifest = json.dumps({"name": "x", "dependencies": {}}) + "\n"
+        base = json.loads(npm_lock(self.BASE_NPM))
+        base["lockfileVersion"] = 2
+        base["requires"] = True
+        base["dependencies"] = {"jest": {"version": "29.7.0"}}
+        for label, edit in (
+                ("legacy dependencies", lambda d: d["dependencies"].update(
+                    {"jest": {"version": "29.7.0", "resolved": f"{NPM}/evil/-/evil-1.0.0.tgz"}})),
+                ("name", lambda d: d.update(name="other")),
+                ("requires", lambda d: d.update(requires=False)),
+                ("new key", lambda d: d.update(extra=1)),
+                ("lockfileVersion", lambda d: d.update(lockfileVersion=3))):
+            with self.subTest(label):
+                after = json.loads(json.dumps(base))
+                edit(after)
+                self.assertEqual(after["packages"], base["packages"])
+                r = self.change({"package.json": manifest, "package-lock.json": json.dumps(base)},
+                                {"package.json": manifest, "package-lock.json": json.dumps(after)},
+                                allowed_dependencies={"package.json": ["left-pad"]},
+                                allowed_lockfiles=["package-lock.json"])
+                self.assert_lockfile_weakened(r, "package-lock.json")
+
     def test_npm_version_outside_semver_is_weakening(self):
         # The version is pasted into the tarball path, so it must be plain semver.
         for version in ("1.3.0/../../is-odd/-/is-odd-1.3.0", "1.3", "v1.3.0", "1.3.0 "):

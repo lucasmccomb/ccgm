@@ -78,6 +78,7 @@ A listed lockfile is parsed at base and HEAD, and whole entries are compared. np
 Entries that are not registry packages are held still:
 
 - **npm names.** A package's name is the part of its key after the last `node_modules/`. A different `name` field is an npm alias, which makes the file unreadable. Every `node_modules/` segment and dependency name must follow npm's name grammar: an optional `@scope/`, lowercase, no backslash, no leading `.` or `_`.
+- **npm top-level keys.** Every top-level key except `packages` must match the base lockfile. That covers `name`, `lockfileVersion`, `requires` and v2's legacy `dependencies` section.
 - **Links and workspaces.** npm `link` entries, npm keys outside `node_modules/`, and uv editable or virtual workspace members must match the base lockfile exactly.
 - **The project entry.** npm's root `""` entry and uv's `"."` entry may change only in their dependency records, and only for allowed names. Records are read where the format puts them: npm's four dependency maps, key by key, and uv's dependency lists and `metadata.requires-dist` and `requires-dev`. Each record is compared field by field. Anything else in the entry must not change.
 

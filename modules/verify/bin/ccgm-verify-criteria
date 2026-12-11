@@ -1024,10 +1024,11 @@ class LockedPackages:
     and by name for uv and poetry; fixed: entries that may not change at all
     (npm links and workspace folders, uv editable or virtual members); roots:
     the project's own entry, which may change only in its dependency records
-    and only by allowed names."""
+    and only by allowed names; top: an npm file's top-level keys other than
+    `packages`, such as v2's legacy `dependencies`, which may not change."""
 
     def __init__(self):
-        self.entries, self.fixed, self.roots = {}, {}, {}
+        self.entries, self.fixed, self.roots, self.top = {}, {}, {}, {}
 
 
 def canonical(value):
@@ -1048,6 +1049,7 @@ def npm_packages(data):
     if not isinstance(packages, dict):
         raise LockfileError("no packages table")
     out = LockedPackages()
+    out.top = {k: canonical(v) for k, v in doc.items() if k != "packages"}
     for key, entry in packages.items():
         if not isinstance(entry, dict):
             raise LockfileError(f"{key or 'root'} is not a table")
@@ -1375,6 +1377,10 @@ def lockfile_change_problem(root, base, head, path, allowed, reserved=frozenset(
         changed = sorted(set(old.fixed) ^ set(new.fixed)
                          | {k for k in old.fixed if new.fixed.get(k, old.fixed[k]) != old.fixed[k]})
         return f"adds, removes or changes a link or workspace entry: {', '.join(changed[:5])}"
+    if old.top != new.top:
+        changed = sorted(set(old.top) ^ set(new.top)
+                         | {k for k in old.top if new.top.get(k, old.top[k]) != old.top[k]})
+        return f"changes top-level {', '.join(changed[:5])}, which may not change"
     if set(old.roots) != set(new.roots):
         return "adds or removes a project entry"
     for key, entry in new.roots.items():
