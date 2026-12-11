@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import {
-  buildPayload, capBytes, cssSelector, safeRoute, isAllowedLink, ringBuffer, renderEvent, isHotkey, hotkeyLabel,
+  buildPayload, capBytes, cssSelector, safeRoute, pickedHtml, isAllowedLink, ringBuffer, renderEvent, isHotkey, hotkeyLabel,
   CAPS, SCREENSHOT_MAX_BYTES,
 } from './app-improve-widget.js';
 
@@ -250,4 +250,61 @@ test('safeRoute masks a token used as a key', () => {
 
 test('safeRoute keeps a normal key', () => {
   assert.equal(safeRoute('/list', '?page=3'), '/list?page=…');
+});
+
+// Shared with tests/test_redact.py: both tables must stay identical.
+const UUID = '123e4567-e89b-12d3-a456-426614174000';
+const SHARED_ROUTES = [
+  ['/share/' + 'a1b2c3d4e5f6g7h8i9j0k1', '/share/…'],
+  ['/share/' + UUID, '/share/…'],
+  ['/files/' + '0123456789abcdef0123456789abcdef', '/files/…'],
+  ['/files/' + 'deadbeef'.repeat(3), '/files/…'],
+  ['/u/42/orders/7', '/u/42/orders/7'],
+  ['/docs/terms-and-conditions-of-service', '/docs/terms-and-conditions-of-service'],
+  ['/a/abc123def456', '/a/abc123def456'],
+  ['/share/a1b2c3d4e5f6g7h8i9j/edit', '/share/a1b2c3d4e5f6g7h8i9j/edit'],
+  ['/share/a1b2c3d4e5f6g7h8i9j0/edit?x=1', '/share/…/edit?x=…'],
+  ['/x/' + 'a1'.repeat(10) + '/y/' + 'b2'.repeat(10), '/x/…/y/…'],
+  ['/', '/'],
+];
+
+for (const [route, masked] of SHARED_ROUTES) {
+  test(`safeRoute masks random path segments: ${route.slice(0, 40)}`, () => {
+    const i = route.indexOf('?');
+    assert.equal(i < 0 ? safeRoute(route, '') : safeRoute(route.slice(0, i), route.slice(i)), masked);
+  });
+}
+
+// A fake element: just enough of the DOM for pickedHtml().
+function fakeEl(tag, attrs = {}, children = []) {
+  const el = {
+    tagName: tag.toUpperCase(),
+    attrs: { ...attrs },
+    children,
+    getAttribute: (k) => (k in el.attrs ? el.attrs[k] : null),
+    setAttribute: (k, v) => { el.attrs[k] = v; },
+    querySelectorAll: () => children.flatMap((c) => [c, ...c.querySelectorAll('input')]).filter((c) => c.tagName === 'INPUT'),
+    cloneNode: () => fakeEl(tag, el.attrs, children.map((c) => c.cloneNode())),
+    get outerHTML() {
+      const a = Object.entries(el.attrs).map(([k, v]) => ` ${k}="${v}"`).join('');
+      return `<${tag}${a}>${children.map((c) => c.outerHTML).join('')}</${tag}>`;
+    },
+  };
+  return el;
+}
+
+test('pickedHtml clears password and hidden input values, keeps others, leaves the original', () => {
+  const pw = fakeEl('input', { type: 'password', value: 'hunter2' });
+  const hid = fakeEl('input', { value: 'csrf-123', type: 'HIDDEN' });
+  const txt = fakeEl('input', { type: 'text', value: 'hello' });
+  const form = fakeEl('form', {}, [pw, hid, txt]);
+  const html = pickedHtml(form);
+  assert.ok(!html.includes('hunter2'));
+  assert.ok(!html.includes('csrf-123'));
+  assert.ok(html.includes('value="hello"'));
+  assert.equal(pw.attrs.value, 'hunter2');
+});
+
+test('pickedHtml clears the value when the picked element is itself a password input', () => {
+  assert.ok(!pickedHtml(fakeEl('input', { type: 'password', value: 'secret-pw' })).includes('secret-pw'));
 });

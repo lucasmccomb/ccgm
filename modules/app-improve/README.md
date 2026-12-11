@@ -109,7 +109,7 @@ Python 3 standard library only, under `lib/app_improve/`. Each file has one job:
 | `queue.py` | sqlite job store with the state machine, cost and attempt counts, hourly rate limit, daily spend |
 | `paths.py` | The one list of home secret paths that the agent settings and the check sandbox both deny |
 | `risk.py` | Paths that force a change to pr-review (fixed list plus `riskPaths`), matched without regard to case |
-| `redact.py` | Mask secrets and emails, then cap length. Applied to page captures, check output, and all GitHub and commit text. The owner's own request text is not redacted |
+| `redact.py` | Mask secrets, emails, and the `value` of password and hidden inputs, then cap length. `mask_query` also masks query values and random-looking path segments (20+ characters, a UUID, hex, or letters mixed with digits). Applied to page captures, check output, and all GitHub and commit text. The owner's own request text is not redacted |
 | `prompt.py` | The agent brief, with owner and page data inside a nonce-delimited untrusted block |
 | `settings.py` | Per-job Claude Code settings (deny set, sandbox, hooks off) and the spawn argv |
 | `runner.py` | Run `claude -p` in its own process group with a reset env, timeout and budget |

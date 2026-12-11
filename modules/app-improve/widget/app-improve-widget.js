@@ -42,11 +42,37 @@ const SAFE_QUERY_KEY = /^[A-Za-z0-9_.\-[\]]{1,32}$/;
 // codes, magic-link tokens and session ids, and the route ends up in a GitHub
 // issue. Same output as redact.py's mask_query().
 export function safeRoute(pathname, search) {
+  pathname = String(pathname).split('/').map(maskSegment).join('/');
   const query = String(search ?? '').split('#')[0];
   const names = [...new URLSearchParams(query).keys()];
   if (names.length === 0) return pathname;
   const shown = names.map((k) => (SAFE_QUERY_KEY.test(k) ? encodeURIComponent(k) : '…'));
   return `${pathname}?${shown.map((k) => `${k}=…`).join('&')}`;
+}
+
+// `…` for a path segment of 20+ characters that looks random: a UUID, a hex
+// string, or letters mixed with digits. Same rule as redact.py's _mask_segment().
+const UUID_SEGMENT = /^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$/;
+const HEX_SEGMENT = /^[0-9A-Fa-f]{20,}$/;
+function maskSegment(seg) {
+  if ([...seg].length < 20) return seg;
+  if (UUID_SEGMENT.test(seg) || HEX_SEGMENT.test(seg) || (/[A-Za-z]/.test(seg) && /[0-9]/.test(seg))) return '…';
+  return seg;
+}
+
+// The picked element's HTML with the value of every password and hidden
+// input blanked, on a clone so the page keeps its values. The daemon masks
+// them again in redact.py.
+export function pickedHtml(el) {
+  const clone = el.cloneNode(true);
+  for (const input of [clone, ...clone.querySelectorAll('input')]) {
+    if (String(input.tagName).toUpperCase() !== 'INPUT') continue;
+    const type = String(input.getAttribute('type') ?? '').trim().toLowerCase();
+    if ((type === 'password' || type === 'hidden') && input.getAttribute('value') !== null) {
+      input.setAttribute('value', '');
+    }
+  }
+  return clone.outerHTML;
 }
 
 function base64DecodedLength(b64) {
@@ -400,7 +426,7 @@ function defineElement() {
         e.preventDefault();
         e.stopPropagation();
         const el = e.target;
-        this.picked = { selector: cssSelector(el), domSubtree: capBytes(el.outerHTML, CAPS.domSubtree) };
+        this.picked = { selector: cssSelector(el), domSubtree: capBytes(pickedHtml(el), CAPS.domSubtree) };
         this.stopPick();
         this.note(`Picked ${this.picked.selector}`);
       };
