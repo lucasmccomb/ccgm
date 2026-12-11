@@ -78,11 +78,11 @@ class Env(unittest.TestCase):
         with open(path) as fh:
             return [json.loads(line) for line in fh if line.strip()]
 
-    def run_hook(self, command, session="s1", bypass=True, transcript=True):
+    def run_hook(self, command, session="s1", bypass=True, transcript=True, mode=None):
         payload = {
             "tool_name": "Bash", "tool_input": {"command": command, "description": "d"},
             "cwd": self.repo, "session_id": session, "tool_use_id": "current",
-            "permission_mode": "bypassPermissions" if bypass else "default",
+            "permission_mode": mode or ("bypassPermissions" if bypass else "default"),
         }
         if transcript:
             payload["transcript_path"] = self.transcript
@@ -288,6 +288,17 @@ class VerdictRecheck(Env):
     def test_bypass_pass_verdict_unchanged_keeps_rewrite(self):
         out = self.decision(self.run_hook(COMMIT, bypass=True))
         self.assertIn("updatedInput", out)
+
+    def test_pass_verdict_rewrite_allowed_only_in_bypass_permissions(self):
+        out = self.decision(self.run_hook(COMMIT, mode="bypassPermissions"))
+        self.assertEqual(out["permissionDecision"], "allow")
+        self.assertIn("Verified: verify", out["updatedInput"]["command"])
+
+    def test_pass_verdict_rewrite_dropped_in_other_modes(self):
+        for mode in ("auto", "dontAsk", "default", "acceptEdits"):
+            proc = self.run_hook(COMMIT, mode=mode)
+            self.assertEqual(proc.returncode, 0, mode)
+            self.assertEqual(proc.stdout.strip(), "", mode)
 
     def test_rewrite_is_still_logged_once(self):
         self.settings(allow=["git commit -m:*"])
