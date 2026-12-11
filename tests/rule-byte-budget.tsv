@@ -16,7 +16,6 @@ modules/code-quality/rules/receiving-code-review.md	2802
 modules/code-quality/rules/spec-is-the-artifact.md	4824
 modules/common-mistakes/rules/common-mistakes.md	3791
 modules/git-workflow/rules/git-workflow.md	3129
-modules/github-protocols/rules/github-protocols.md	1170
 modules/identity/rules/human-context.md	1622
 modules/identity/rules/soul.md	1782
 modules/live-testing-guard/rules/live-testing-guard.md	5269

@@ -1,6 +1,6 @@
 # Commands Reference
 
-CCGM installs slash commands as `.md` files in `~/.claude/commands/` and skills as `SKILL.md` files in `~/.claude/skills/`. Type `/name` in a Claude Code session to run one. The catalog lists <!-- ccgm:generated command-count -->111<!-- /ccgm:generated command-count --> commands and skills, grouped by the module that installs them.
+CCGM installs slash commands as `.md` files in `~/.claude/commands/` and skills as `SKILL.md` files in `~/.claude/skills/`. Type `/name` in a Claude Code session to run one. The catalog lists <!-- ccgm:generated command-count -->110<!-- /ccgm:generated command-count --> commands and skills, grouped by the module that installs them.
 
 Unlike commands, skills may carry supporting assets (sub-docs, scripts, reference material) next to the `SKILL.md` entry point. A few names ship as both a command and a skill; the catalog counts each name once per module.
 
@@ -18,12 +18,6 @@ The tables are generated from each file's frontmatter `description` (first sente
 | Name | Description |
 |------|-------------|
 | `/advisor` | Toggle advisor mode for THIS session - the orchestrator delegates implementation to cheaper agents and reviews their work; a hard PreToolUse gate blocks its own edits while the mode is on |
-
-### agent-manager
-
-| Name | Description |
-|------|-------------|
-| `/agents` | Launch the CCGM Agent Manager TUI for managing Claude Code agent processes |
 
 ### agent-native
 
@@ -256,7 +250,6 @@ The tables are generated from each file's frontmatter `description` (first sente
 
 | Name | Description |
 |------|-------------|
-| `/onboarding` | Generate a structured ONBOARDING.md for the current repo from a code inventory. |
 | `/onboarding` | Generate a structured ONBOARDING.md for the current repository. |
 
 ### orrery

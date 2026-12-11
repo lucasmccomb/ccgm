@@ -341,7 +341,7 @@ may not interpret them. Plain text, one signal per line.
 
 ## Integration Points
 
-- `/cpm` (github-protocols module) can call `/ship-ready mode:strict` before
+- `/cpm` (commands-core module) can call `/ship-ready mode:strict` before
   initiating the commit/PR/merge flow. Not wired by this command - that
   integration is a separate concern.
 - `/ce-review` (ce-review module) provides the envelope files that feed

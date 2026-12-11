@@ -698,7 +698,7 @@ class DailyChainTest(unittest.TestCase):
 
 
 class StatuslineSegmentTest(unittest.TestCase):
-    STATUSLINE = MODULE.parents[1] / "lib" / "statusline.sh"
+    STATUSLINE = MODULE.parent / "statusline" / "statusline.sh"
 
     def render(self, status):
         with tempfile.TemporaryDirectory() as home:

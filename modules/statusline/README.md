@@ -18,11 +18,9 @@ Consumes the statusline JSON Claude Code pipes to the script on stdin and render
 
 Every field is optional: a missing JSON key simply drops its section, so the bar degrades gracefully on older Claude Code versions.
 
-## Relationship to `lib/statusline.sh` and `commands-utility`
+## History
 
-CCGM has long shipped a statusline script inside the `commands-utility` module (mirrored as `lib/statusline.sh`), but it was never wired to the `statusLine` setting — installing it left the user to configure `settings.json` by hand, and it did not surface clone identity, session cost, or an explicit compaction warning.
-
-This module packages the statusline as a **first-class, installable unit**: it ships the script *and* a `settings.partial.json` that registers the `statusLine` setting, so `start.sh --add statusline` produces a working statusline with zero manual configuration. It is a superset of the `commands-utility` script (adds `⛓ clone`, `$cost`, and `⚠ COMPACT SOON`).
+An older copy of this script shipped inside `commands-utility` and as `lib/statusline.sh`. Both are removed; this module is the one copy. It also carries the dreaming-health segment: `dream:red` or `dream:yellow` shows when `~/.claude/dreaming/state/health.json` reports a failing nightly pipeline, and nothing shows when it is green or absent.
 
 ## Manual Installation
 

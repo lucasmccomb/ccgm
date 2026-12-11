@@ -1,7 +1,7 @@
 {
   "name": "commands-utility",
   "displayName": "Utility Commands",
-  "description": "Utility commands and scripts: /cws-submit, /ccgm-sync (reverse-sync local config to CCGM), /user-test, statusline, agent-team launcher.",
+  "description": "Utility commands and scripts: /cws-submit, /ccgm-sync (reverse-sync local config to CCGM), /user-test, agent-team launcher.",
   "category": "commands",
   "scope": ["global"],
   "dependencies": [],
@@ -9,10 +9,9 @@
 "commands/cws-submit.md": { "target": "commands/cws-submit.md", "type": "command", "template": false },
     "commands/ccgm-sync.md": { "target": "commands/ccgm-sync.md", "type": "command", "template": false },
     "commands/user-test.md": { "target": "commands/user-test.md", "type": "command", "template": false },
-    "statusline-command.sh": { "target": "statusline-command.sh", "type": "script", "template": false },
     "scripts/ccgm-sync.sh": { "target": "scripts/ccgm-sync.sh", "type": "script", "template": false },
     "scripts/agent-team": { "target": "scripts/agent-team", "type": "script", "template": false }
   },
-  "tags": ["commands", "utility", "git", "browser", "testing", "statusline", "tmux"],
+  "tags": ["commands", "utility", "git", "browser", "testing", "tmux"],
   "configPrompts": []
 }

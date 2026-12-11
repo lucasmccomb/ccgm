@@ -52,7 +52,6 @@ Hooks are registered in `settings.json` under the `hooks` key. Each hook specifi
 | `enforce-git-workflow.py` | hooks | - |
 | `enforce-issue-workflow.py` | hooks | UserPromptSubmit |
 | `failure-logger.py` | autoheal | PostToolUseFailure |
-| `inject-preamble.py` | commands-preamble | UserPromptSubmit |
 | `instructions-loaded-log.py` | relevance-injection | InstructionsLoaded |
 | `learnings-inject.py` | self-improving | SessionStart |
 | `live-testing-gate.py` | live-testing-guard | PreToolUse |
@@ -68,9 +67,9 @@ Hooks are registered in `settings.json` under the `hooks` key. Each hook specifi
 | `reflection-trigger.py` | self-improving | PostToolUse |
 | `relevance-inject.py` | relevance-injection | SessionStart |
 | `session-log-ingest.py` | session-log | SessionEnd, SessionStart |
-| `subagent-stop-check.py` | subagent-patterns | SubagentStop |
+| `subagent-stop-check.py` | subagent-patterns | - |
 | `sync-ccgm-canonical.py` | hooks | PostToolUse |
-| `task-completed-check.py` | subagent-patterns | TaskCompleted |
+| `task-completed-check.py` | subagent-patterns | - |
 | `user-correction-detector.py` | autoheal | UserPromptSubmit |
 <!-- /ccgm:generated hooks-table -->
 
@@ -515,20 +514,6 @@ Fires only when `source == "startup"`. It stays silent on `resume` on purpose, s
 
 ---
 
-### inject-preamble.py
-
-**Type**: UserPromptSubmit
-**Module**: commands-preamble
-**Can block**: No (context injection only)
-
-Experimental, opt-in, off by default. Prepends a compact preamble of iron-law principles to slash-command prompts.
-
-Rules in `~/.claude/rules/` cover the main conversation thread, but a slash command expands into its own context and can drift from principles that should be active from the first token rather than whenever the agent next rereads `CLAUDE.md`. This hook puts a distilled version in front of the command at invocation time.
-
-**Enable**: `touch ~/.claude/preamble.enabled`. Remove that file to disable; without it the hook exits silently and the prompt is unchanged. Content lives at `~/.claude/preamble/preamble.md` and is read at runtime, so edits take effect with no rebuild.
-
----
-
 ### relevance-inject.py
 
 **Type**: SessionStart (matcher `startup`)
@@ -561,7 +546,7 @@ Deterministic measurement oracle for the rest of the dynamic rule-loading work: 
 
 ### subagent-stop-check.py
 
-**Type**: SubagentStop
+**Type**: SubagentStop (not registered; the file ships until a later change deletes it)
 **Module**: subagent-patterns
 **Can block**: Yes (one narrow case)
 
@@ -573,13 +558,13 @@ An earlier version called Haiku on every subagent stop to judge whether the agen
 
 ### task-completed-check.py
 
-**Type**: TaskCompleted
+**Type**: TaskCompleted (not registered; the file ships until a later change deletes it)
 **Module**: subagent-patterns
 **Can block**: No (always allows)
 
 Always allows completion. Writes a stderr warning when the task description is empty or placeholder-like (`todo`, `tbd`, `wip`, and similar), but never blocks on it.
 
-The slot is kept registered so deterministic logic can be added later — telemetry, description linting — without a new registration. Like `subagent-stop-check.py`, this replaced a Haiku-backed version that blocked legitimate completions from inputs (`task_subject`, `task_description`) that cannot support the judgment.
+The slot is no longer registered; the file stays until a later change deletes it. Like `subagent-stop-check.py`, this replaced a Haiku-backed version that blocked legitimate completions from inputs (`task_subject`, `task_description`) that cannot support the judgment.
 
 ---
 

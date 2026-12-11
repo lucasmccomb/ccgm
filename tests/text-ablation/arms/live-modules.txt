@@ -14,7 +14,6 @@ cloudflare
 code-quality
 commands-core
 commands-extra
-commands-preamble
 commands-utility
 common-mistakes
 copycat
@@ -28,7 +27,6 @@ editorial-critique
 frontend-design
 git-workflow
 git-worktrees
-github-protocols
 global-claude-md
 hooks
 ideate
