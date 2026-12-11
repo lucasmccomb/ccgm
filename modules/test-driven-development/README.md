@@ -35,5 +35,5 @@ cp rules/generative-testing.md .claude/rules/generative-testing.md
 | File | Description |
 |------|-------------|
 | `rules/test-driven-development.md` | TDD methodology with cycle rules, quality standards, and skip criteria |
-| `rules/testing-anti-patterns.md` | Five testing mistakes agents default to under pressure, each with a Gate Function |
+| `rules/testing-anti-patterns.md` | Five testing mistakes agents default to under pressure, each with a Gate Function, plus a flake policy (no skip, sleep, or retry-until-green) |
 | `rules/generative-testing.md` | Property tests (round-trip, invariant, idempotency, equivalence) and differential tests for migrations and rewrites |
