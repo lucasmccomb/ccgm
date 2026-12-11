@@ -22,6 +22,7 @@ import hashlib
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -590,6 +591,40 @@ def cmd_run(a):
     return 0
 
 
+# ---------------------------------------------------------------- prompt safety
+
+def fill_template(template, values):
+    """Fill every {{NAME}} slot in one pass, so inserted text is never re-scanned. An unknown slot is a KeyError."""
+    return re.sub(r"\{\{([A-Z_]+)\}\}", lambda m: values[m.group(1)], template)
+
+
+def new_nonce():
+    return secrets.token_hex(8)
+
+
+def wrap(tag, nonce, body, attrs=""):
+    """Wrap untrusted text in <tag-NONCE> ... </tag-NONCE>. The nonce is random per run; any copy of it in the
+    body is neutralized, so the body cannot close its own block."""
+    body = body.replace(nonce, "[nonce]")
+    return f"<{tag}-{nonce}{attrs}>\n{body}\n</{tag}-{nonce}>"
+
+
+def last_json_object(text, key):
+    """The last top-level JSON object in text that has `key`, or None. Scans each `{` with raw_decode and skips
+    past a decoded object, so objects nested inside another are not top-level."""
+    dec, i, found = json.JSONDecoder(), text.find("{"), None
+    while i != -1:
+        try:
+            obj, end = dec.raw_decode(text, i)
+        except ValueError:
+            i = text.find("{", i + 1)
+            continue
+        if isinstance(obj, dict) and key in obj:
+            found = obj
+        i = text.find("{", end)
+    return found
+
+
 # ---------------------------------------------------------------- judge
 
 def load_run(run_dir):
@@ -618,14 +653,15 @@ def candidates(run_dir, manifest, answers):
 
 
 def parse_verdict(text):
-    for m in reversed(list(re.finditer(r"\{[^{}]*\}", text, re.S))):
-        try:
-            obj = json.loads(m.group(0))
-        except ValueError:
-            continue
-        if obj.get("verdict") in ("match", "no_match"):
-            return {"verdict": obj["verdict"], "reason": str(obj.get("reason", ""))[:500]}
+    obj = last_json_object(text, "verdict")
+    if obj and obj["verdict"] in ("match", "no_match"):
+        return {"verdict": obj["verdict"], "reason": str(obj.get("reason", ""))[:500]}
     return {"verdict": "error", "reason": "judge output had no verdict JSON"}
+
+
+def judge_prompt(template, key, finding, nonce):
+    return fill_template(template, {"NONCE": nonce, "KEY": wrap("key", nonce, key),
+                                    "FINDING": wrap("finding", nonce, json.dumps(finding, indent=2))})
 
 
 def cmd_judge(a):
@@ -634,10 +670,11 @@ def cmd_judge(a):
     jpath = run_dir / "judgments.json"
     done = load_json(jpath) if jpath.exists() else {}
     template = JUDGE_PROMPT.read_text()
+    nonce = new_nonce()
     todo = [k for k in sorted(cands) if done.get(k, {}).get("verdict") in (None, "error")]
     for k in todo:
         c = cands[k]
-        prompt = template.replace("{{KEY}}", c["key"]).replace("{{FINDING}}", json.dumps(c["finding"], indent=2))
+        prompt = judge_prompt(template, c["key"], c["finding"], nonce)
         try:
             p = subprocess.run(shlex.split(a.judge_cmd), input=prompt, capture_output=True, text=True,
                                timeout=a.timeout)
@@ -1107,14 +1144,15 @@ def cmd_support(a):
 
 
 def parse_disprove(text):
-    for m in reversed(list(re.finditer(r"\{[^{}]*\}", text, re.S))):
-        try:
-            obj = json.loads(m.group(0))
-        except ValueError:
-            continue
-        if isinstance(obj.get("disproved"), bool):
-            return {"disproved": obj["disproved"], "reason": str(obj.get("reason", ""))[:500]}
+    obj = last_json_object(text, "disproved")
+    if obj and isinstance(obj["disproved"], bool):
+        return {"disproved": obj["disproved"], "reason": str(obj.get("reason", ""))[:500]}
     return {"disproved": None, "reason": "output had no verdict JSON"}
+
+
+def disprove_prompt(template, pattern, cited, sample, nonce):
+    return fill_template(template, {"NONCE": nonce, "PATTERN": wrap("pattern", nonce, json.dumps(pattern, indent=2)),
+                                    "CITED": cited, "SAMPLE": sample})
 
 
 def tally_disprove(verdicts):
@@ -1156,14 +1194,14 @@ def cap_diff(text, cap):
     return raw[:cap].decode("utf-8", "ignore") + f"\n[diff truncated at {cap} of {len(raw)} bytes]\n"
 
 
-def diff_block(pr, role, diff):
-    return f'<diff pr="{pr}" role="{role}">\n{cap_diff(diff, DIFF_CAP_BYTES)}\n</diff>'
+def diff_block(pr, role, diff, nonce):
+    return wrap("diff", nonce, cap_diff(diff, DIFF_CAP_BYTES), f' pr="{pr}" role="{role}"')
 
 
-def build_evidence(pattern, merged, known, diff_of):
+def build_evidence(pattern, merged, known, diff_of, nonce):
     """Return (cited, sample): the diffs of the PRs the pattern cites, and up to POOL_MAX recent clean merged
     PRs that touch the pattern's paths. Clean means not a candidate (no revert, rejection or review comment)."""
-    cited = "\n".join(diff_block(n, "cited", diff_of(n)) for n in pattern["prs"])
+    cited = "\n".join(diff_block(n, "cited", diff_of(n), nonce) for n in pattern["prs"])
     globs = (pattern.get("trigger") or {}).get("paths") or []
     pool, fetched = [], 0
     for pr in sorted((m for m in merged if m["number"] not in known), key=lambda m: m["merged_at"] or "",
@@ -1173,7 +1211,7 @@ def build_evidence(pattern, merged, known, diff_of):
         d = diff_of(pr["number"])
         fetched += 1
         if not globs or any(glob_match(g, f) for g in globs for f in diff_files(d)):
-            pool.append(diff_block(pr["number"], "sample", d))
+            pool.append(diff_block(pr["number"], "sample", d, nonce))
     return cited, "\n".join(pool) or "No clean merged PR in the window touches these paths."
 
 
@@ -1184,6 +1222,7 @@ def cmd_disprove(a):
     path = w / "disprove.json"
     done = load_json(path) if path.exists() else {}
     template = DISPROVE_PROMPT.read_text()
+    nonce = new_nonce()
     cache, merged = {}, []
 
     def diff_of(n):
@@ -1197,9 +1236,8 @@ def cmd_disprove(a):
         if len(runs) < DISPROVE_RUNS:
             # The evidence is fetched here, not by the disprovers: they run with no tools.
             merged = merged or fetch_merged(cand["repo"], cand["since"], cand.get("until"))
-            cited, sample = build_evidence(p, merged, set(cand["known_prs"]), diff_of)
-            prompt = (template.replace("{{PATTERN}}", json.dumps(p, indent=2))
-                      .replace("{{CITED}}", cited).replace("{{SAMPLE}}", sample))
+            cited, sample = build_evidence(p, merged, set(cand["known_prs"]), diff_of, nonce)
+            prompt = disprove_prompt(template, p, cited, sample, nonce)
         while len(runs) < DISPROVE_RUNS:
             try:
                 r = subprocess.run(shlex.split(a.cmd), input=prompt, capture_output=True, text=True,

@@ -137,7 +137,7 @@ A finding counts only when both hold:
 1. Its file overlaps a key file (path equality or a path-suffix match).
 2. The judge answers `match` for the finding against the one-sentence key. `references/judge-prompt.md` holds the prompt. Same file alone is not a match.
 
-Judging is the only latent step. Judgments are stored in `RUN/judgments.json` with the judge's one-line reason, so a human can audit them. A judge that returns no parseable verdict records `error` and `score` treats the finding as unjudged.
+Judging is the only latent step. Judgments are stored in `RUN/judgments.json` with the judge's one-line reason, so a human can audit them. A judge that returns no parseable verdict records `error` and `score` treats the finding as unjudged. Prompts fill every `{{SLOT}}` in one pass, wrap the answer key, finding, rule and diffs in tags that carry a random per-run code (`<diff-CODE ...>`), and read the verdict as the last top-level JSON object in the output, so text planted in a diff or finding cannot expand a slot, close its block or supply the verdict.
 
 ## Metrics
 
